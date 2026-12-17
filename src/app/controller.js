@@ -89,6 +89,19 @@ export class Controller {
       }
     }
     const faceHit = this.view.pickFace(ndc);
+    // Reference planes are pickable in Object mode only; in the
+    // element modes clicks pass through them to the model. Precedence
+    // follows the plane's depth setting: 'front' planes win the click
+    // (they overlay the model), 'behind' planes yield to any model
+    // hit, 'normal' planes compete by distance.
+    if (mode === 'object') {
+      const refHit = this.view.pickReference(ndc);
+      if (refHit && (!faceHit || refHit.depth === 'front'
+        || (refHit.depth === 'normal'
+          && refHit.distance < faceHit.point.distanceTo(this.rig.camera.position)))) {
+        return { kind: 'object', nodeId: refHit.nodeId, index: -1, point: refHit.point };
+      }
+    }
     if (faceHit) {
       // faceIndex -1 is mask-cavity surface in a Rendered pane: it
       // belongs to the target object but is not an editable face.
@@ -106,7 +119,11 @@ export class Controller {
   // existing, and without descendants of other dragged nodes (a group
   // plus one of its children would move the child twice).
   draggableIds(ids) {
-    const unique = [...new Set(ids)].filter((id) => this.store.scene.nodes[id]);
+    // Locked reference planes never drag (even selected via outliner).
+    const unique = [...new Set(ids)].filter((id) => {
+      const node = this.store.scene.nodes[id];
+      return node && !(node.kind === 'reference' && node.locked);
+    });
     const isDescendantOf = (id, ancestor) => {
       let parent = parentOf(this.store.scene, id);
       while (parent) {

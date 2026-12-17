@@ -1,16 +1,19 @@
 // Central application state + actions. The store owns the scene model,
-// selection, edit mode, grid settings, per-view reference images and the
-// undo history. `view` is the ACTIVE pane's view type (the four panes
-// themselves live in modeler-app; see src/view/layout.js) — panels such
-// as the reference panel act on it. Components and the view subscribe to 'change' events whose
-// detail.kind says what moved ('scene', 'selection', 'view', 'mode',
-// 'grid', 'reference', 'status', 'history') so they can re-render cheaply.
+// selection, edit mode, grid settings and the undo history. Reference
+// images are scene nodes (kind 'reference', see src/model/reference.js),
+// so they ride the same history/serialization as everything else.
+// `view` is the ACTIVE pane's view type (the four panes themselves live
+// in modeler-app; see src/view/layout.js). Components and the view
+// subscribe to 'change' events whose detail.kind says what moved
+// ('scene', 'selection', 'view', 'mode', 'grid', 'status', 'history')
+// so they can re-render cheaply.
 
 import {
-  createStarterScene, addBox, addSphere, addCylinder, groupNodes, ungroupNode,
-  duplicateNode, deleteNode,
+  createStarterScene, addBox, addSphere, addCylinder, addReference,
+  groupNodes, ungroupNode, duplicateNode, deleteNode,
   translateNodeWorld, serializeScene, deserializeScene, descendantsOf, parentOf,
 } from '../model/scene-model.js';
+import { normalizeReference, referenceRotationForView } from '../model/reference.js';
 import { splitFace, extrudeFace } from '../model/operations.js';
 
 export const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
@@ -27,7 +30,10 @@ export class Store extends EventTarget {
     this.selection = emptySelection();
     this.grid = { cell: 1, snap: true };
     this.extrudeDistance = 1;
-    this.references = Object.fromEntries(VIEWS.map((v) => [v, null]));
+    // Set by modeler-app: () => ({ view, viewHeight }) for the active
+    // pane, so a new reference plane can face that view fitted to its
+    // visible height. Null in standalone/test use (front, 9m).
+    this.activePaneInfo = null;
     this.status = '';
     this.undoStack = [];
     this.redoStack = [];
@@ -210,7 +216,9 @@ export class Store extends EventTarget {
   setMaskFor(maskId, targetId) {
     const mask = this.scene.nodes[maskId];
     if (mask?.kind !== 'object') return;
-    if (targetId && (targetId === maskId || !this.scene.nodes[targetId])) return;
+    // Reference planes can be neither masks nor mask targets.
+    if (targetId && (targetId === maskId || !this.scene.nodes[targetId]
+      || this.scene.nodes[targetId].kind === 'reference')) return;
     if ((mask.maskFor ?? null) === (targetId ?? null)) return;
     this.mutate((scene) => { scene.nodes[maskId].maskFor = targetId ?? null; });
     this.setStatus(targetId
@@ -308,9 +316,15 @@ export class Store extends EventTarget {
   }
 
   moveSelectedWorld(delta) {
-    if (!this.selection.nodes.length) return;
+    // Locked reference planes don't move, even when selected via the
+    // outliner (a group containing one still moves as a unit).
+    const ids = this.selection.nodes.filter((id) => {
+      const node = this.scene.nodes[id];
+      return node && !(node.kind === 'reference' && node.locked);
+    });
+    if (!ids.length) return;
     this.mutate((scene) => {
-      for (const id of this.selection.nodes) translateNodeWorld(scene, id, delta);
+      for (const id of ids) translateNodeWorld(scene, id, delta);
     });
   }
 
@@ -331,12 +345,52 @@ export class Store extends EventTarget {
     );
   }
 
-  // --- reference images ---------------------------------------------------------
-  setReference(view, patch) {
-    const current = this.references[view]
-      ?? { dataUrl: null, opacity: 0.5, scale: 1, offsetX: 0, offsetY: 0 };
-    this.references[view] = patch === null ? null : { ...current, ...patch };
-    this.emit('reference');
+  // --- reference image planes ---------------------------------------------------
+  // Add a plane from a loaded image ({ image: dataUrl, aspect }),
+  // facing the active pane's view (front when that pane is the
+  // perspective view), centered at the origin, height fitted to the
+  // active pane's visible height so the whole image is in frame.
+  addReferencePlane({ image, aspect }) {
+    const info = this.activePaneInfo?.() ?? { view: this.view, viewHeight: 9 };
+    const view = info.view === 'perspective' ? 'front' : info.view;
+    const height = Number.isFinite(info.viewHeight) && info.viewHeight > 0
+      ? info.viewHeight : 9;
+    const width = Math.min(50, Math.max(0.5, height * (aspect > 0 ? aspect : 1)));
+    const id = this.mutate((scene) => addReference(scene, {
+      image, aspect, width, view,
+    }));
+    this.selectNodes([id]);
+    this.setStatus(
+      `Added ${this.scene.nodes[id].name} facing the ${view} view — `
+      + 'drag to position, lock it in the outliner when placed',
+    );
+    return id;
+  }
+
+  // Settings edit (width/opacity/depth/side/flags/image). One undo
+  // step, unless `transient` — the opacity slider begins history once
+  // at drag start and streams transient updates.
+  updateReference(id, patch, { transient = false } = {}) {
+    if (this.scene.nodes[id]?.kind !== 'reference') return;
+    const apply = (scene) => normalizeReference(
+      Object.assign(scene.nodes[id], patch),
+    );
+    if (transient) {
+      this.mutateTransient(apply);
+      this.emit('selection'); // inspector readouts follow the slider
+    } else {
+      this.mutate(apply);
+    }
+  }
+
+  // Re-orient a plane to face a view, keeping its position.
+  alignReference(id, view) {
+    const node = this.scene.nodes[id];
+    if (node?.kind !== 'reference') return;
+    this.mutate((scene) => {
+      scene.nodes[id].rotationDeg = referenceRotationForView(view);
+    });
+    this.setStatus(`${node.name} aligned to the ${view} view`);
   }
 
   // --- import / export ------------------------------------------------------------

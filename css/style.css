@@ -129,8 +129,7 @@ tool-panel {
 }
 
 scene-outliner,
-inspector-panel,
-reference-panel {
+inspector-panel {
   display: block;
   padding: 12px;
   border-bottom: 1px solid var(--border);
@@ -344,16 +343,6 @@ view-pane {
     radial-gradient(120% 120% at 50% 40%, #1e2531 0%, var(--bg) 70%);
   touch-action: none;
 
-  & .reference-image {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    max-width: 92%;
-    max-height: 92%;
-    pointer-events: none;
-    user-select: none;
-  }
-
   & .canvas-host {
     position: absolute;
     inset: 0;
@@ -384,6 +373,15 @@ view-pane {
     padding: 0;
   }
 
+  & .outliner-row-wrap {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+
+    & .outliner-row { flex: 1; min-width: 0; }
+    & sed-button[variant="icon"] svg { width: 15px; height: 15px; }
+  }
+
   & .outliner-row {
     width: 100%;
     --sed-row-indent: calc(8px + var(--depth) * 18px);
@@ -403,6 +401,16 @@ view-pane {
     border-radius: 3px;
     flex: none;
     border: 1px solid rgb(255 255 255 / 0.25);
+  }
+
+  & .reference-swatch {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--accent);
+    border: none;
+
+    & svg { width: 15px; height: 15px; }
   }
 
   & .group-swatch {
@@ -488,4 +496,20 @@ fieldset {
     & sed-button { font-size: 11px; --sed-button-padding: 5px 4px; }
     & sed-button kbd { display: none; }
   }
+}
+
+/* Reference plane controls (inspector) + add button (tool panel). */
+.checkbox-stack {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+inspector-panel fieldset sed-file-button {
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.button-grid [data-add-reference] {
+  grid-column: span 2;
 }

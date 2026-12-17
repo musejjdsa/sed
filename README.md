@@ -6,7 +6,7 @@ any of five orthographic views (Front, Right, Rear, Left, Top) or a free
 perspective camera. Editable mesh topology (shared vertices + polygon
 faces), grid snapping, face split/extrude, grouping, rotation,
 per-pane Rendered/Solids/Wireframe rendering, mask objects (boolean
-difference in Rendered panes), and per-view reference images.
+difference in Rendered panes), and reference image planes.
 
 No build step. Modern JavaScript ES modules, custom web elements, native
 CSS nesting with custom properties. Three.js is pinned via an import map
@@ -47,9 +47,11 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   operations.js             snap math, split face, extrude face, pull vertices
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
+  reference.js              reference image planes: defaults, orientation
 src/app/
   store.js                  state, selection, actions, undo history
   controller.js             per-pane pointer/keyboard: picking, dragging
+  reference-image.js        load/downscale reference image files
 src/view/
   layout.js                 pure 4-pane layout/separator math (tested)
   render-modes.js           per-pane Rendered/Solids/Wireframe (tested)
@@ -75,8 +77,7 @@ src/components/             custom web elements (light DOM panels)
   tool-panel.js             modes, object/face actions, grid settings
   scene-outliner.js         object/group tree, click + Shift-click select
   inspector-panel.js        numeric position/rotation, move up/down
-  reference-panel.js        per-view reference image + opacity/scale/offset
-tests/                      node --test suites (model, layout, render modes, CSG/masks, version)
+tests/                      node --test suites (model, layout, render modes, CSG/masks, reference, version)
 preview/                    verification screenshots (local only, gitignored)
 ```
 
@@ -113,8 +114,8 @@ orbit) and editing works in every pane.
 
 Click a pane to make it the active pane (accent frame + lit dot in its
 header). The toolbar view buttons, keys `1` Front, `2` Right, `3` Rear,
-`4` Left, `5` Top, `6` Perspective, `F` (frame scene) and the reference
-panel all act on the active pane / its view type.
+`4` Left, `5` Top, `6` Perspective and `F` (frame scene) act on the
+active pane / its view type.
 
 Separators: drag the vertical separator to resize the left column vs
 the large pane; drag either horizontal separator to resize the two
@@ -188,11 +189,22 @@ leaves the outer surface intact (the cavity is enclosed); the mask
 must reach a surface to open it. A mask that is itself masked renders
 cut by its own mask; mutual masks cut each other.
 
-Reference images: in the right panel, load a JPEG/PNG for the active
-pane's view type. It sits fixed behind the transparent canvas of every
-pane set to that view (so two Front panes share the Front reference);
-opacity, scale and X/Y offset sliders align it. Each of the six view
-types keeps its own image.
+Reference image planes: **Add Reference Image…** (Objects section)
+loads a JPEG/PNG as a flat plane in the scene, facing the active
+pane's view, fitted to its visible height — it pans and zooms with
+the environment in every pane. Several planes can coexist (front +
+side + top blueprint setup). Select one (Object mode; Vertex/Edge/
+Face clicks pass through it) to drag it with grid snapping, or edit
+it in the inspector: replace image, width in metres (height follows
+the aspect ratio), opacity, depth (behind model / normal 3D
+occlusion / in front for tracing), side (front only / both), show in
+Perspective, flip horizontal/vertical, locked, visible, and
+align-to-view buttons. Eye/lock toggles also sit on its Scene-list
+row; a locked plane ignores viewport clicks (select it in the list
+to unlock). Planes group, duplicate and delete like objects, are
+saved in Export/Import JSON (image embedded, downscaled to at most
+2048px), and old scenes with per-view reference images import as
+planes facing their views.
 
 Undo/redo: `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`). Export/Import JSON
 in the toolbar saves/loads the whole scene (`sed-scene.json`; scene
