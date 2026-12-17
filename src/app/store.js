@@ -5,7 +5,8 @@
 // `view` is the ACTIVE pane's view type (the four panes themselves live
 // in modeler-app; see src/view/layout.js). Components and the view
 // subscribe to 'change' events whose detail.kind says what moved
-// ('scene', 'selection', 'view', 'mode', 'grid', 'status', 'history')
+// ('scene', 'selection', 'view', 'mode', 'grid', 'status', 'history',
+// 'normals')
 // so they can re-render cheaply.
 
 import {
@@ -32,6 +33,7 @@ export class Store extends EventTarget {
     this.mode = 'object';
     this.selection = emptySelection();
     this.grid = { cell: 1, snap: true };
+    this.showNormals = false; // face-normal arrows (toolbar checkbox)
     this.extrudeDistance = 1;
     // Set by modeler-app: () => ({ view, viewHeight, center }) for
     // the active pane, so a new reference plane can face that view,
@@ -70,6 +72,13 @@ export class Store extends EventTarget {
   setGrid(patch) {
     this.grid = { ...this.grid, ...patch };
     this.emit('grid');
+  }
+
+  setShowNormals(show) {
+    const value = Boolean(show);
+    if (value === this.showNormals) return;
+    this.showNormals = value;
+    this.emit('normals');
   }
 
   setExtrudeDistance(distance) {

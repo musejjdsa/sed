@@ -5,8 +5,8 @@
 // and editing are independent per pane. Clicking a pane makes it active:
 // keyboard shortcuts, the toolbar view buttons, Frame and the reference
 // panel then act on that pane / its view type. Pane view choices,
-// rendering modes, separator positions and the active pane persist in
-// localStorage.
+// rendering modes, separator positions, the active pane and the
+// Normals checkbox persist in localStorage.
 
 import { Store, VIEWS } from '../app/store.js';
 import { Controller, MODE_HINTS } from '../app/controller.js';
@@ -69,6 +69,8 @@ export class ModelerApp extends HTMLElement {
 
     this.store = new Store();
     this.layout = loadLayout();
+    // Before panes/toolbar are built, so first render honours it.
+    this.store.showNormals = this.layout.showNormals;
     this.layoutEl = this.querySelector('[data-pane-layout]');
     this.columnEl = this.querySelector('[data-pane-column]');
     this.panes = this.buildPanes();
@@ -383,6 +385,13 @@ export class ModelerApp extends HTMLElement {
       for (const pane of this.panes) pane.view.rebuild();
     } else if (kind === 'grid') {
       for (const pane of this.panes) pane.view.rebuildGrid();
+    } else if (kind === 'normals') {
+      this.layout.showNormals = this.store.showNormals;
+      this.saveLayout();
+      for (const pane of this.panes) {
+        pane.view.rebuildOverlay();
+        pane.view.requestRender();
+      }
     } else if (kind === 'status') {
       this.updateStatus(this.store.status);
     }

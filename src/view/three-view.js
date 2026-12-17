@@ -28,10 +28,12 @@ import {
   GRID_EXTENT_SCALE, gridViewState, needsGridRebuild,
 } from './grid-coverage.js';
 import { isRenderMode } from './render-modes.js';
+import { normalLinePositions } from './normals.js';
 
 const ACCENT = '#ffb454';
 const HOVER = '#ffe1b0';
 const MASK_TINT = '#ff5fd2'; // masks read magenta in Solids/Wireframe
+const NORMAL_COLOR = '#2ee66b'; // face-normal arrows, distinct from both
 
 const toVector3 = ([x, y, z]) => new THREE.Vector3(x, y, z);
 
@@ -486,6 +488,29 @@ export class ThreeView {
         .map((v) => toVector3(v).applyMatrix4(matrix));
     };
     const objectIds = this.pickableObjectIds();
+
+    // Face-normal arrows (toolbar checkbox), derived fresh from the
+    // model so they track moves/rotations/edits live. Drawn for the
+    // objects visible in this pane: pickableObjectIds already drops
+    // pure masks in Rendered panes (hidden there) while keeping the
+    // ghosted masks of Solids/Wireframe and mask-cut targets (whose
+    // underlying mesh normals are shown, not the cut surface's).
+    // No depth test, so inward-pointing arrows inside a solid — the
+    // inverted-winding tell — stay visible.
+    if (this.store.showNormals) {
+      const positions = normalLinePositions(scene, objectIds);
+      if (positions.length) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute(
+          'position', new THREE.Float32BufferAttribute(positions, 3),
+        );
+        const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+          color: NORMAL_COLOR, transparent: true, opacity: 0.9, depthTest: false,
+        }));
+        lines.renderOrder = 7;
+        this.overlayGroup.add(lines);
+      }
+    }
 
     if (mode === 'vertex') {
       const positions = [];
