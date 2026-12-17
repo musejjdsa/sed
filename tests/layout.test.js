@@ -79,6 +79,7 @@ test('normalizeLayout falls back per-part and renormalizes rows', () => {
     columnFraction: 0.5,
     rowFractions: [1 / 3, 1 / 3, 1 / 3],
     renderModes: ['solids', 'solids', 'solids', 'rendered'],
+    showNormals: false,
   });
   const restored = normalizeLayout({
     views: ['rear', 'bogus', 'front', 'front'], // duplicates allowed

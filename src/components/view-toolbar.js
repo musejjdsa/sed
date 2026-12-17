@@ -1,5 +1,6 @@
 // <view-toolbar> — sets the ACTIVE pane's view (5 ortho + perspective;
-// each pane also has its own header buttons), Frame, undo/redo, and scene
+// each pane also has its own header buttons), Frame, undo/redo, the
+// Normals checkbox (face-normal arrows in every pane), and scene
 // export/import. The app listens for the bubbling 'set-active-view',
 // 'frame', 'export-scene' and 'import-scene' events.
 
@@ -34,6 +35,10 @@ export class ViewToolbar extends HTMLElement {
           title="Redo (Ctrl+Shift+Z)">Redo</sed-button>
       </div>
       <div class="toolbar-group">
+        <sed-checkbox data-normals ${store.showNormals ? 'checked' : ''}
+          title="Show face normals">Normals</sed-checkbox>
+      </div>
+      <div class="toolbar-group">
         <sed-button data-action="export" title="Download scene as JSON">Export JSON</sed-button>
         <sed-file-button data-action="import" accept="application/json,.json"
           title="Load a scene JSON file">Import JSON</sed-file-button>
@@ -50,6 +55,11 @@ export class ViewToolbar extends HTMLElement {
     });
     this.querySelector('[data-action="undo"]').addEventListener('click', () => store.undo());
     this.querySelector('[data-action="redo"]').addEventListener('click', () => store.redo());
+    // No toolbar re-render on 'normals': the checkbox already shows
+    // the state the user just set, and re-creating it would drop focus.
+    this.querySelector('[data-normals]').addEventListener('change', (event) => {
+      store.setShowNormals(event.target.checked);
+    });
     this.querySelector('[data-action="export"]').addEventListener('click', () => {
       this.dispatchEvent(new CustomEvent('export-scene', { bubbles: true }));
     });

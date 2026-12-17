@@ -87,6 +87,7 @@ view-toolbar {
   & .toolbar-group {
     display: flex;
     gap: 4px;
+    align-items: center;
   }
 }
 

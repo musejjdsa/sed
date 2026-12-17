@@ -28,6 +28,7 @@ export const DEFAULT_LAYOUT = Object.freeze({
   columnFraction: 0.5, // left column share of the width
   rowFractions: Object.freeze([1 / 3, 1 / 3, 1 / 3]), // left column heights
   renderModes: DEFAULT_RENDER_MODES, // per pane: solids x3 + rendered
+  showNormals: false, // face-normal arrows (toolbar checkbox)
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -112,6 +113,7 @@ export const normalizeLayout = (raw, validViews) => {
     columnFraction: DEFAULT_LAYOUT.columnFraction,
     rowFractions: [...DEFAULT_LAYOUT.rowFractions],
     renderModes: [...DEFAULT_LAYOUT.renderModes],
+    showNormals: DEFAULT_LAYOUT.showNormals,
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -135,5 +137,8 @@ export const normalizeLayout = (raw, validViews) => {
   // Layouts saved before render modes existed have no renderModes:
   // normalizeRenderModes fills in the per-pane defaults.
   fallback.renderModes = normalizeRenderModes(raw.renderModes);
+  if (typeof raw.showNormals === 'boolean') {
+    fallback.showNormals = raw.showNormals;
+  }
   return fallback;
 };
