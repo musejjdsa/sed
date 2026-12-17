@@ -92,7 +92,55 @@ export class InspectorPanel extends HTMLElement {
             .map((n) => `<sed-option value="${n.id}">`
               + `${escapeHtml(n.name)} (${n.kind})</sed-option>`).join('')}
         </sed-select>
-      </label>
+      </label>`
+      : '';
+    const maskedBy = Object.values(scene.nodes)
+      .filter((n) => n.kind === 'object' && n.maskFor === node.id)
+      .map((n) => n.name);
+    // Reference plane settings. Height is derived (width / aspect).
+    const checkbox = (attr, label, checked) => `
+      <sed-checkbox data-ref-${attr} data-focus-key="ref-${attr}"
+        ${checked ? 'checked' : ''}>${label}</sed-checkbox>`;
+    const referenceField = node.kind === 'reference' ? `
+      <fieldset>
+        <legend>Reference image</legend>
+        <sed-file-button data-ref-replace accept="image/png,image/jpeg">
+          Replace image…</sed-file-button>
+        <label class="field">
+          <span>Width (m) <span>height ${round(referenceHeight(node))} m</span></span>
+          <sed-input type="number" min="0.01" step="0.25" data-ref-width
+            aria-label="Reference width (m)" value="${round(node.width)}"></sed-input>
+        </label>
+        <label class="field">
+          <span>Opacity <span data-ref-opacity-out>${Math.round(node.opacity * 100)}%</span></span>
+          <sed-slider min="0" max="1" step="0.01" data-ref-opacity
+            aria-label="Reference opacity" value="${node.opacity}"></sed-slider>
+        </label>
+        <label class="field">
+          <span>Depth</span>
+          <sed-select data-ref-depth data-focus-key="ref-depth"
+            aria-label="Reference depth" value="${node.depth}">
+            <sed-option value="behind">Behind model</sed-option>
+            <sed-option value="normal">Normal (3D occlusion)</sed-option>
+            <sed-option value="front">In front (tracing)</sed-option>
+          </sed-select>
+        </label>
+        <label class="field">
+          <span>Side</span>
+          <sed-select data-ref-side data-focus-key="ref-side"
+            aria-label="Reference side" value="${node.side}">
+            <sed-option value="front">Front only</sed-option>
+            <sed-option value="both">Both sides</sed-option>
+          </sed-select>
+        </label>
+        <div class="checkbox-stack">
+          ${checkbox('perspective', 'Show in Perspective', node.showInPerspective)}
+          ${checkbox('flip-h', 'Flip Horizontal', node.flipH)}
+          ${checkbox('flip-v', 'Flip Vertical', node.flipV)}
+          ${checkbox('locked', 'Locked (clicks pass through)', node.locked)}
+          ${checkbox('visible', 'Visible', node.visible)}
+        </div>
+        <p class="hint">Align to view (keeps position):</p>
         <div class="button-grid">
           ${ALIGN_VIEWS.map(([view, label]) => `
             <sed-button data-ref-align="${view}" data-focus-key="align-${view}">${label}</sed-button>`).join('')}
