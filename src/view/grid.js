@@ -21,19 +21,25 @@ const lineSegments = (positions, colors) => {
   return new THREE.LineSegments(geometry, material);
 };
 
-export const buildGrid = ({ def, center, frustumHeight, aspect, cell }) => {
+// extentScale > 1 builds margin around the frustum so panning can
+// reuse this grid until the view leaves the covered rect (see
+// grid-coverage.js). The drawn step is still chosen for the frustum
+// itself, so line density/major colouring match the visible view.
+export const buildGrid = ({
+  def, center, frustumHeight, aspect, cell, extentScale = 1,
+}) => {
   const group = new THREE.Group();
   if (!(cell > 0)) return group;
   const u = new THREE.Vector3(...def.u);
   const v = new THREE.Vector3(...def.v);
-  const halfH = frustumHeight / 2;
+  const halfH = (frustumHeight / 2) * extentScale;
   const halfW = halfH * aspect;
   const centreU = center.dot(u);
   const centreV = center.dot(v);
 
   // Drawn step: cell, doubled until at most ~160 lines span the view.
   let step = cell;
-  while ((2 * Math.max(halfW, halfH)) / step > 160) step *= 2;
+  while ((frustumHeight * Math.max(aspect, 1)) / step > 160) step *= 2;
   const majorEvery = Math.max(1, Math.round((cell * 5) / step));
 
   const positions = [];

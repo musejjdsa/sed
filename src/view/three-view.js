@@ -24,6 +24,9 @@ import { isReferencePickable, referenceHeight } from '../model/reference.js';
 import { transformPoint } from '../model/mat4.js';
 import { subtractMeshes } from '../model/csg.js';
 import { buildGrid, disposeObject } from './grid.js';
+import {
+  GRID_EXTENT_SCALE, gridViewState, needsGridRebuild,
+} from './grid-coverage.js';
 import { isRenderMode } from './render-modes.js';
 
 const ACCENT = '#ffb454';
@@ -78,6 +81,10 @@ export class ThreeView {
     this.textureCache = new Map(); // image data URL -> THREE.Texture
     this.renderQueued = false;
     this.csgCache = new Map(); // world-geometry key -> subtractMeshes result
+    this.gridState = null; // gridViewState the current grid was built for
+    this.cachedWidth = 0; // CSS px, refreshed in resize() — reading
+    this.cachedHeight = 0; // clientWidth/Height per pointermove can
+    // force layout, so pan/drag math uses these instead.
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     this.renderer.setClearColor(0x000000, 0); // transparent over the pane backdrop
@@ -170,15 +177,17 @@ export class ThreeView {
   resize() {
     const { clientWidth: w, clientHeight: h } = this.container;
     if (!w || !h) return;
+    this.cachedWidth = w;
+    this.cachedHeight = h;
     this.renderer.setSize(w, h);
     this.rig.setAspect(w / h);
     this.rebuildGrid();
     this.requestRender();
   }
 
-  get width() { return this.container.clientWidth; }
+  get width() { return this.cachedWidth || this.container.clientWidth; }
 
-  get height() { return this.container.clientHeight; }
+  get height() { return this.cachedHeight || this.container.clientHeight; }
 
   requestRender() {
     if (this.renderQueued) return;
@@ -189,22 +198,50 @@ export class ThreeView {
     });
   }
 
+  // Rebuild the grid only when the cached one no longer covers the
+  // view (grid-coverage.js). This runs on every pan pointermove, so
+  // the common case must be a cheap state comparison — rebuilding
+  // fresh geometry/materials per move (and leaking the old GPU
+  // buffers) was the jumpy-panning bug. The grid is built covering
+  // GRID_EXTENT_SCALE x the frustum, so ordinary pans reuse it.
   rebuildGrid() {
-    this.gridGroup.clear();
-    if (this.rig.isOrtho) {
-      const grid = buildGrid({
-        def: this.rig.def,
-        center: this.rig.center,
-        frustumHeight: this.rig.frustumHeight,
-        aspect: this.rig.aspect,
-        cell: this.store.grid.cell,
-      });
-      // renderOrder does not propagate from a Group to its children,
-      // so stamp it on the LineSegments themselves: transparent pass,
-      // after 'behind' reference planes (-2), over the opaque model.
-      grid.traverse((child) => { child.renderOrder = -1; });
-      this.gridGroup.add(grid);
+    if (!this.rig.isOrtho) {
+      if (this.gridState) {
+        for (const child of [...this.gridGroup.children]) disposeObject(child);
+        this.gridGroup.clear();
+        this.gridState = null;
+      }
+      this.requestRender();
+      return;
     }
+    const next = gridViewState({
+      view: this.rig.view,
+      def: this.rig.def,
+      center: this.rig.center,
+      frustumHeight: this.rig.frustumHeight,
+      aspect: this.rig.aspect,
+      cell: this.store.grid.cell,
+    });
+    if (!needsGridRebuild(this.gridState, next)) {
+      this.requestRender();
+      return;
+    }
+    for (const child of [...this.gridGroup.children]) disposeObject(child);
+    this.gridGroup.clear();
+    const grid = buildGrid({
+      def: this.rig.def,
+      center: this.rig.center,
+      frustumHeight: this.rig.frustumHeight,
+      aspect: this.rig.aspect,
+      cell: this.store.grid.cell,
+      extentScale: GRID_EXTENT_SCALE,
+    });
+    // renderOrder does not propagate from a Group to its children,
+    // so stamp it on the LineSegments themselves: transparent pass,
+    // after 'behind' reference planes (-2), over the opaque model.
+    grid.traverse((child) => { child.renderOrder = -1; });
+    this.gridGroup.add(grid);
+    this.gridState = next;
     this.requestRender();
   }
 

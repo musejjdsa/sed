@@ -57,6 +57,7 @@ src/view/
   render-modes.js           per-pane Rendered/Solids/Wireframe (tested)
   cameras.js                5 ortho views + perspective orbit rig
   grid.js                   configurable grid + coloured axis lines
+  grid-coverage.js          pure grid-rebuild decision (pan reuse, tested)
   three-view.js             Three.js rendering, overlays, picking helpers
 src/components/             custom web elements (light DOM panels)
   controls/                 SED control library (shadow DOM, themed)
