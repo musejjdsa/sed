@@ -191,7 +191,8 @@ cut by its own mask; mutual masks cut each other.
 
 Reference image planes: **Add Reference Image…** (Objects section)
 loads a JPEG/PNG as a flat plane in the scene, facing the active
-pane's view, fitted to its visible height — it pans and zooms with
+pane's view, fitted to 90% of its visible height and centered on
+the view — it pans and zooms with
 the environment in every pane. Several planes can coexist (front +
 side + top blueprint setup). Select one (Object mode; Vertex/Edge/
 Face clicks pass through it) to drag it with grid snapping, or edit

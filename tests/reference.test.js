@@ -8,9 +8,9 @@ import {
   serializeScene, deserializeScene, worldMatrix,
 } from '../src/model/scene-model.js';
 import {
-  REFERENCE_VIEW_ROTATIONS, aspectFromDataUrl, imageSizeFromDataUrl,
-  isReferencePickable, normalizeReference, referenceHeight,
-  referenceRotationForView,
+  REFERENCE_VIEW_ROTATIONS, aspectFromDataUrl, fitReference,
+  imageSizeFromDataUrl, isReferencePickable, normalizeReference,
+  referenceHeight, referenceRotationForView,
 } from '../src/model/reference.js';
 import { compose, transformDirection } from '../src/model/mat4.js';
 
@@ -218,4 +218,51 @@ test('duplicate + group work; masks never target a reference', () => {
   scene.nodes[boxId].maskFor = refId;
   const restored = deserializeScene(serializeScene(scene));
   assert.equal(restored.nodes[boxId].maskFor, null);
+});
+
+test('fitReference: 90% of view height, centered on the view center', () => {
+  // Front: x/y from the view center, z projected to the origin plane.
+  const front = fitReference({
+    view: 'front', viewHeight: 10, center: [2, 3, 7], aspect: 2,
+  });
+  assert.equal(front.height, 9); // 90% of 10, margin top and bottom
+  assert.equal(front.width, 18);
+  assert.deepEqual(front.position, [2, 3, 0]);
+  // Rear shares the front plane.
+  assert.deepEqual(
+    fitReference({ view: 'rear', viewHeight: 10, center: [-2, 3, -7], aspect: 1 }).position,
+    [-2, 3, 0],
+  );
+  // Right/left: z/y kept (world coords, no sign flip), x zeroed.
+  assert.deepEqual(
+    fitReference({ view: 'right', viewHeight: 10, center: [5, 3, -4], aspect: 1 }).position,
+    [0, 3, -4],
+  );
+  assert.deepEqual(
+    fitReference({ view: 'left', viewHeight: 10, center: [-5, 3, 4], aspect: 1 }).position,
+    [0, 3, 4],
+  );
+  // Top: x/z kept, y zeroed.
+  assert.deepEqual(
+    fitReference({ view: 'top', viewHeight: 10, center: [2, 9, -3], aspect: 1 }).position,
+    [2, 0, -3],
+  );
+  // Perspective/unknown face front; missing center falls back to origin.
+  assert.deepEqual(
+    fitReference({ view: 'perspective', viewHeight: 10, center: [1, 2, 3], aspect: 1 }).position,
+    [1, 2, 0],
+  );
+  assert.deepEqual(fitReference({ view: 'front', viewHeight: 10, aspect: 1 }).position, [0, 0, 0]);
+});
+
+test('fitReference: width clamp 0.5-50, height follows aspect; junk sanitized', () => {
+  const wide = fitReference({ view: 'front', viewHeight: 100, center: [0, 0, 0], aspect: 2 });
+  assert.equal(wide.width, 50);
+  assert.equal(wide.height, 25); // clamped width, aspect preserved
+  const tiny = fitReference({ view: 'front', viewHeight: 0.1, center: [0, 0, 0], aspect: 0.5 });
+  assert.equal(tiny.width, 0.5);
+  assert.equal(tiny.height, 1);
+  const junk = fitReference({ view: 'front', viewHeight: NaN, center: [NaN, 2], aspect: -1 });
+  assert.equal(junk.width, 0.9 * 9); // 9m fallback height, aspect 1
+  assert.deepEqual(junk.position, [0, 2, 0]);
 });

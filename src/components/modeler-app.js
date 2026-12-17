@@ -119,14 +119,16 @@ export class ModelerApp extends HTMLElement {
     });
 
     this.store.addEventListener('change', ({ detail }) => this.onStoreChange(detail.kind));
-    // New reference planes face the active pane's view, fitted to its
-    // visible height (perspective: frustum height at the orbit target).
+    // New reference planes face the active pane's view, fitted to
+    // 90% of its visible height and centered on its view center
+    // (perspective: frustum height / orbit target).
     this.store.activePaneInfo = () => {
       const { rig, viewType } = this.activePane();
       const viewHeight = rig.isOrtho
         ? rig.frustumHeight
         : 2 * rig.orbitRadius * Math.tan((rig.perspCamera.fov / 2) * Math.PI / 180);
-      return { view: viewType, viewHeight };
+      const center = (rig.isOrtho ? rig.center : rig.orbitTarget).toArray();
+      return { view: viewType, viewHeight, center };
     };
     this.activatePane(this.layout.activePane, { force: true });
     this.updateStatus(MODE_HINTS[this.store.mode]);

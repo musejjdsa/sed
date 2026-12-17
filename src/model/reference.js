@@ -72,6 +72,27 @@ export const normalizeReference = (node) => {
 // Height is always derived from width + aspect, never stored.
 export const referenceHeight = (node) => node.width / node.aspect;
 
+// Placement for a newly added plane: height = 90% of the active
+// pane's visible height (a margin so nothing clips at the pane
+// edges), centered on that pane's view center projected onto the
+// facing plane through the origin — the view-normal coordinate is
+// zeroed, the two in-plane world coordinates are kept as-is (they
+// are world coords, so no sign flips: e.g. in the right view the
+// plane sits at the center's world Z and reads centered on screen).
+// Width clamps to 0.5–50m; when clamped, height follows the aspect.
+const VIEW_NORMAL_AXIS = { front: 2, rear: 2, right: 0, left: 0, top: 1 };
+
+export const fitReference = ({ view, viewHeight, center, aspect } = {}) => {
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+  const safeHeight = Number.isFinite(viewHeight) && viewHeight > 0 ? viewHeight : 9;
+  const width = clamp(0.9 * safeHeight * safeAspect, 0.5, 50);
+  const position = [0, 1, 2].map((axis) => (
+    Number.isFinite(center?.[axis]) ? center[axis] : 0
+  ));
+  position[VIEW_NORMAL_AXIS[view] ?? 2] = 0; // perspective/unknown face front
+  return { width, height: width / safeAspect, position };
+};
+
 // Whether a viewport click may select/drag this plane: Object mode
 // only (Vertex/Edge/Face clicks pass through to the model), never
 // when locked (clicks pass through; unlock via the outliner) or
