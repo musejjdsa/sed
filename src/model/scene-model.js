@@ -6,12 +6,21 @@
 // in Rendered panes the target renders as target-minus-this-volume
 // and the mask itself is not drawn (see src/model/csg.js).
 //   group  node = { id, kind:'group',  name, children:[id,...], position, rotationDeg }
+//   reference node = { id, kind:'reference', name, position, rotationDeg,
+//                      width, aspect, image (data URL), opacity, depth,
+//                      side, showInPerspective, locked, visible,
+//                      flipH, flipV } — a flat image plane in the scene
+// (see src/model/reference.js); height is width / aspect, derived.
 // A node's position/rotationDeg are local to its parent group (or world at
 // the root). All functions are pure-ish: they mutate the scene passed in
 // (the app snapshots via serialize() for undo) and return useful values.
 
 import { compose, multiply, invert, decompose, identity } from './mat4.js';
 import { createBoxMesh, createSphereMesh, createCylinderMesh, cloneMesh } from './mesh-data.js';
+import {
+  REFERENCE_DEFAULTS, REFERENCE_VIEWS, aspectFromDataUrl,
+  normalizeReference, referenceRotationForView,
+} from './reference.js';
 
 const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8', '#9a7ff2', '#f26464'];
 
@@ -62,6 +71,31 @@ export const addCylinder = (scene, { name, position = [0, 1, 0], radius = 1, hei
     position,
   })
 );
+
+// Add a reference image plane. `view` orients it facing that view
+// (front/right/rear/left/top; anything else faces front); an explicit
+// rotationDeg wins. Centered at the origin unless position is given.
+export const addReference = (scene, {
+  name, image = '', aspect, width, view = 'front',
+  position = [0, 0, 0], rotationDeg, ...settings
+} = {}) => {
+  const id = allocId(scene);
+  const count = Object.values(scene.nodes).filter((n) => n.kind === 'reference').length;
+  scene.nodes[id] = normalizeReference({
+    ...REFERENCE_DEFAULTS,
+    ...settings,
+    id,
+    kind: 'reference',
+    name: name ?? `Reference ${count + 1}`,
+    image,
+    aspect: aspect ?? aspectFromDataUrl(image),
+    width: width ?? REFERENCE_DEFAULTS.width,
+    position: [...position],
+    rotationDeg: rotationDeg ? [...rotationDeg] : referenceRotationForView(view),
+  });
+  scene.roots.push(id);
+  return id;
+};
 
 export const parentOf = (scene, id) => Object.values(scene.nodes)
   .find((node) => node.kind === 'group' && node.children.includes(id))?.id ?? null;
@@ -199,6 +233,16 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
     if (source.kind === 'group') {
       scene.nodes[copyId] = { ...source, id: copyId, name: `${source.name} copy`, children: [] };
       scene.nodes[copyId].children = source.children.map(copySubtree);
+    } else if (source.kind === 'reference') {
+      // Plain data only (image data URL shared by reference — strings
+      // are immutable, so the copy can diverge safely).
+      scene.nodes[copyId] = {
+        ...source,
+        id: copyId,
+        name: `${source.name} copy`,
+        position: [...source.position],
+        rotationDeg: [...source.rotationDeg],
+      };
     } else {
       scene.nodes[copyId] = {
         ...source,
@@ -251,9 +295,32 @@ export const deserializeScene = (json) => {
   }
   const scene = { nodes: data.nodes, roots: data.roots, nextId: data.nextId ?? 1 };
   for (const node of Object.values(scene.nodes)) {
+    if (node.kind === 'reference') normalizeReference(node);
     if (node.kind !== 'object') continue;
-    if (!node.maskFor || node.maskFor === node.id || !scene.nodes[node.maskFor]) {
+    // Masks target objects/groups only — never reference planes.
+    if (!node.maskFor || node.maskFor === node.id || !scene.nodes[node.maskFor]
+      || scene.nodes[node.maskFor].kind === 'reference') {
       node.maskFor = null;
+    }
+  }
+  // Legacy scenes (pre-1.1) stored screen-space reference images per
+  // view type at top level: { references: { front: {dataUrl, opacity,
+  // scale, offsetX, offsetY}, ... } }. Convert each to a reference
+  // plane facing that view at the origin; width approximates the old
+  // screen scale (4m at scale 1), opacity carries over, pixel offsets
+  // have no world meaning and are dropped. The key is not re-exported.
+  if (data.references && typeof data.references === 'object') {
+    // A legacy Perspective-view image has no plane orientation; it
+    // migrates as a front-facing plane rather than being lost.
+    for (const view of [...REFERENCE_VIEWS, 'perspective']) {
+      const legacy = data.references[view];
+      if (!legacy?.dataUrl) continue;
+      addReference(scene, {
+        image: legacy.dataUrl,
+        view: view === 'perspective' ? 'front' : view,
+        width: 4 * (Number.isFinite(legacy.scale) && legacy.scale > 0 ? legacy.scale : 1),
+        opacity: legacy.opacity,
+      });
     }
   }
   return scene;

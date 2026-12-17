@@ -58,6 +58,33 @@ export const PANE_ACTION_ICONS = {
     <rect x="9.5" y="9.5" width="5" height="5" fill="currentColor"/>`),
 };
 
+// Reference-plane icons: image frame (outliner), eye / eye-off
+// (visible toggle), padlock closed / open (locked toggle).
+export const REFERENCE_ICON = svg(`
+  <rect x="3" y="5" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <circle cx="8.5" cy="10" r="1.8" fill="currentColor"/>
+  <path d="M4 17l5-4.5 3.5 3L16 12l4 3.5" fill="none" stroke="currentColor"
+    stroke-width="1.8" stroke-linejoin="round"/>`);
+
+export const EYE_ICON = svg(`
+  <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"
+    fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="12" cy="12" r="3" fill="currentColor"/>`);
+
+export const EYE_OFF_ICON = svg(`
+  <path d="M4 5l16 14M9.9 6.2A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3.2 3.6M6.1 8A16.4 16.4 0 0 0 2.5 12S6 18 12 18c1.2 0 2.3-.3 3.3-.7"
+    fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`);
+
+export const LOCK_ICON = svg(`
+  <rect x="5.5" y="10.5" width="13" height="9.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <circle cx="12" cy="15.2" r="1.7" fill="currentColor"/>`);
+
+export const UNLOCK_ICON = svg(`
+  <rect x="5.5" y="10.5" width="13" height="9.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <path d="M8.5 10.5V8a3.5 3.5 0 0 1 6.9-.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="12" cy="15.2" r="1.7" fill="currentColor"/>`);
+
 // Edit-mode icons. Vertex dot radius 1.7 in the 24-unit viewBox
 // (~2.3px at the 16px render size), matching the dot used for the
 // Vertex mode icon Sampson referenced.

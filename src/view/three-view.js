@@ -1,12 +1,17 @@
 // Three.js rendering of the model + picking helpers.
 // The model (src/model) is the source of truth; this view rebuilds a
 // disposable Three scene graph from it on every change (scenes here are
-// small, so a full rebuild is simpler and always correct). The canvas is
-// transparent so a reference image can sit behind it in the page.
+// small, so a full rebuild is simpler and always correct). Reference
+// image planes are scene nodes drawn as unlit textured planes in every
+// render mode; their depth setting orders them against grid + model:
+// 'behind' (renderOrder -2, no depth test) sits under the grid (-1)
+// and the model, 'front' (renderOrder 7, no depth test) overlays the
+// model for tracing, 'normal' depth-tests like any transparent object.
 
 import * as THREE from 'three';
 import { edgesOf } from '../model/mesh-data.js';
 import { isMask, masksApplyingTo, worldMatrix } from '../model/scene-model.js';
+import { isReferencePickable, referenceHeight } from '../model/reference.js';
 import { transformPoint } from '../model/mat4.js';
 import { subtractMeshes } from '../model/csg.js';
 import { buildGrid, disposeObject } from './grid.js';
@@ -60,11 +65,13 @@ export class ThreeView {
     this.hover = null; // {kind:'vertex'|'edge'|'face'|'object', ...} or null
     this.raycaster = new THREE.Raycaster();
     this.pickMeshes = []; // face meshes with userData.nodeId
+    this.referencePickMeshes = []; // pickable reference planes only
+    this.textureCache = new Map(); // image data URL -> THREE.Texture
     this.renderQueued = false;
     this.csgCache = new Map(); // world-geometry key -> subtractMeshes result
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    this.renderer.setClearColor(0x000000, 0); // transparent: reference shows through
+    this.renderer.setClearColor(0x000000, 0); // transparent over the pane backdrop
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     container.append(this.renderer.domElement);
 
@@ -263,11 +270,85 @@ export class ThreeView {
     ));
   }
 
+  // Cached texture per image data URL (rebuilds happen on every
+  // change; re-decoding the image each time would flicker). Textures
+  // whose image left the scene are disposed in rebuild().
+  textureFor(image) {
+    let texture = this.textureCache.get(image);
+    if (!texture) {
+      texture = new THREE.TextureLoader().load(image, () => this.requestRender());
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = 4;
+      this.textureCache.set(image, texture);
+    }
+    return texture;
+  }
+
+  // One reference plane: unlit textured quad + border (accent when
+  // selected, faint otherwise so a white image still shows its extent).
+  // Flip is baked into the geometry UVs, not the shared texture, so
+  // two planes sharing an image can flip independently.
+  buildReference(node, selected) {
+    const group = new THREE.Group();
+    const height = referenceHeight(node);
+    const geometry = new THREE.PlaneGeometry(node.width, height);
+    const uv = geometry.getAttribute('uv');
+    for (let i = 0; i < uv.count; i += 1) {
+      if (node.flipH) uv.setX(i, 1 - uv.getX(i));
+      if (node.flipV) uv.setY(i, 1 - uv.getY(i));
+    }
+    const depth = node.depth;
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+      map: node.image ? this.textureFor(node.image) : null,
+      color: node.image ? 0xffffff : 0x59637a,
+      transparent: true,
+      opacity: node.opacity,
+      side: node.side === 'both' ? THREE.DoubleSide : THREE.FrontSide,
+      depthTest: depth === 'normal',
+      depthWrite: false,
+      toneMapped: false, // blueprint colours stay true
+    }));
+    mesh.renderOrder = depth === 'behind' ? -2 : depth === 'front' ? 7 : 1;
+    mesh.userData.nodeId = node.id;
+    if (isReferencePickable(node, {
+      mode: this.store.mode, perspective: !this.rig.isOrtho,
+    })) {
+      this.referencePickMeshes.push(mesh);
+    }
+    const w = node.width / 2;
+    const h = height / 2;
+    const borderGeometry = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-w, -h, 0), new THREE.Vector3(w, -h, 0),
+      new THREE.Vector3(w, h, 0), new THREE.Vector3(-w, h, 0),
+    ]);
+    const border = new THREE.LineLoop(borderGeometry, new THREE.LineBasicMaterial({
+      color: selected ? ACCENT : '#59637a',
+      transparent: true,
+      opacity: selected ? 1 : 0.55,
+      depthTest: depth === 'normal',
+    }));
+    border.renderOrder = mesh.renderOrder + 0.5;
+    group.add(mesh, border);
+    return group;
+  }
+
   // Full rebuild from the model: node hierarchy, meshes, selection overlays.
   rebuild() {
     for (const child of [...this.modelGroup.children]) disposeObject(child);
     this.modelGroup.clear();
     this.pickMeshes = [];
+    this.referencePickMeshes = [];
+    // Dispose cached textures no longer referenced by the scene
+    // (plane deleted / image replaced / scene imported).
+    const liveImages = new Set(Object.values(this.store.scene.nodes)
+      .filter((n) => n.kind === 'reference' && n.image)
+      .map((n) => n.image));
+    for (const [image, texture] of this.textureCache) {
+      if (!liveImages.has(image)) {
+        texture.dispose();
+        this.textureCache.delete(image);
+      }
+    }
     const { scene } = this.store;
     const maskedObjects = []; // world-space CSG results, added at root
     const buildNode = (id) => {
@@ -277,6 +358,12 @@ export class ThreeView {
       object.rotation.set(...node.rotationDeg.map((d) => d * Math.PI / 180));
       if (node.kind === 'group') {
         node.children.forEach((child) => object.add(buildNode(child)));
+      } else if (node.kind === 'reference') {
+        // Shown in every render mode; hidden when toggled off, or in
+        // perspective panes the plane opts out of.
+        if (node.visible && (this.rig.isOrtho || node.showInPerspective)) {
+          object.add(this.buildReference(node, this.store.isInSelection(id)));
+        }
       } else if (this.renderMode === 'rendered' && masksApplyingTo(scene, id).length) {
         // Masked target: draw the cut result (world space, root level).
         maskedObjects.push(this.buildMaskedObject(
@@ -431,6 +518,23 @@ export class ThreeView {
     };
   }
 
+  // Raycast reference planes (Object mode only — the pick list is
+  // built that way; locked/hidden planes never enter it, so clicks
+  // pass through them). Returns {nodeId, point, distance, depth}.
+  pickReference(ndc) {
+    if (!this.referencePickMeshes.length) return null;
+    this.raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), this.rig.camera);
+    const [hit] = this.raycaster.intersectObjects(this.referencePickMeshes, false);
+    if (!hit) return null;
+    const nodeId = hit.object.userData.nodeId;
+    return {
+      nodeId,
+      point: hit.point,
+      distance: hit.distance,
+      depth: this.store.scene.nodes[nodeId].depth,
+    };
+  }
+
   project(worldPoint) {
     const ndc = worldPoint.clone().project(this.rig.camera);
     return {
@@ -498,11 +602,21 @@ export class ThreeView {
     return best;
   }
 
-  // World-space bounds of everything (for Frame).
+  // World-space bounds of everything (for Frame), reference plane
+  // corners included so framing shows the blueprint too.
   sceneBounds() {
     const box = new THREE.Box3();
     for (const nodeId of this.objectIds()) {
       this.worldVertices(nodeId).forEach((p) => box.expandByPoint(p));
+    }
+    for (const node of Object.values(this.store.scene.nodes)) {
+      if (node.kind !== 'reference' || !node.visible) continue;
+      const matrix = new THREE.Matrix4().fromArray(worldMatrix(this.store.scene, node.id));
+      const w = node.width / 2;
+      const h = referenceHeight(node) / 2;
+      for (const [x, y] of [[-w, -h], [w, -h], [w, h], [-w, h]]) {
+        box.expandByPoint(new THREE.Vector3(x, y, 0).applyMatrix4(matrix));
+      }
     }
     if (box.isEmpty()) box.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1));
     return box;

@@ -64,7 +64,6 @@ export class ModelerApp extends HTMLElement {
         <aside>
           <scene-outliner></scene-outliner>
           <inspector-panel></inspector-panel>
-          <reference-panel></reference-panel>
         </aside>
       </main>`;
 
@@ -80,7 +79,7 @@ export class ModelerApp extends HTMLElement {
     new ResizeObserver(() => this.applyLayout()).observe(this.layoutEl);
 
     for (const selector of ['view-toolbar', 'tool-panel', 'scene-outliner',
-      'inspector-panel', 'reference-panel']) {
+      'inspector-panel']) {
       this.querySelector(selector).store = this.store;
     }
 
@@ -120,8 +119,16 @@ export class ModelerApp extends HTMLElement {
     });
 
     this.store.addEventListener('change', ({ detail }) => this.onStoreChange(detail.kind));
+    // New reference planes face the active pane's view, fitted to its
+    // visible height (perspective: frustum height at the orbit target).
+    this.store.activePaneInfo = () => {
+      const { rig, viewType } = this.activePane();
+      const viewHeight = rig.isOrtho
+        ? rig.frustumHeight
+        : 2 * rig.orbitRadius * Math.tan((rig.perspCamera.fov / 2) * Math.PI / 180);
+      return { view: viewType, viewHeight };
+    };
     this.activatePane(this.layout.activePane, { force: true });
-    this.updateReferences();
     this.updateStatus(MODE_HINTS[this.store.mode]);
 
     // Frame the starter scene in every pane once sizes are known, so the
@@ -184,8 +191,8 @@ export class ModelerApp extends HTMLElement {
     const changed = this.layout.activePane !== id;
     this.layout.activePane = id;
     for (const pane of this.panes) pane.element.setActive(pane.id === id);
-    // Panels (reference image, toolbar highlight) follow the active
-    // pane's view type through the store.
+    // The toolbar highlight follows the active pane's view type
+    // through the store.
     this.store.setView(this.panes[id].viewType);
     if (changed || force) {
       this.updateStatus(MODE_HINTS[this.store.mode]);
@@ -203,7 +210,6 @@ export class ModelerApp extends HTMLElement {
     pane.view.rebuildGrid();
     pane.view.rebuildOverlay();
     pane.view.requestRender();
-    pane.element.updateReference(this.store.references[viewType]);
     if (id === this.layout.activePane) this.store.setView(viewType);
     this.saveLayout();
   }
@@ -367,7 +373,6 @@ export class ModelerApp extends HTMLElement {
   // --- store changes --------------------------------------------------------------
   onStoreChange(kind) {
     if (kind === 'view') {
-      this.updateReferences();
       this.updateStatus(MODE_HINTS[this.store.mode]);
     } else if (kind === 'mode') {
       for (const pane of this.panes) pane.view.rebuild();
@@ -376,8 +381,6 @@ export class ModelerApp extends HTMLElement {
       for (const pane of this.panes) pane.view.rebuild();
     } else if (kind === 'grid') {
       for (const pane of this.panes) pane.view.rebuildGrid();
-    } else if (kind === 'reference') {
-      this.updateReferences();
     } else if (kind === 'status') {
       this.updateStatus(this.store.status);
     }
@@ -387,13 +390,6 @@ export class ModelerApp extends HTMLElement {
     this.querySelector('[data-status]').textContent = text;
   }
 
-  // Reference images are keyed by view type, so every pane showing that
-  // view type displays the same image.
-  updateReferences() {
-    for (const pane of this.panes) {
-      pane.element.updateReference(this.store.references[pane.viewType]);
-    }
-  }
 
   exportScene() {
     const blob = new Blob([this.store.exportScene()], { type: 'application/json' });

@@ -2,6 +2,7 @@
 // and grid settings (cell size + snap toggle).
 
 import { MODE_ICONS } from './icons.js';
+import { loadReferenceImageFile } from '../app/reference-image.js';
 
 const MODES = [
   ['object', 'Object', 'O'],
@@ -52,7 +53,15 @@ export class ToolPanel extends HTMLElement {
             title="Group selected top-level items (Ctrl+G)">Group<kbd>Ctrl+G</kbd></sed-button>
           <sed-button data-action="ungroup" ${singleGroup ? '' : 'disabled'}
             title="Ungroup (Ctrl+Shift+G)">Ungroup</sed-button>
+          <sed-file-button data-add-reference accept="image/png,image/jpeg"
+            title="Add a reference image plane facing the active pane's view">
+            Add Reference Image…</sed-file-button>
         </div>
+        <p class="hint">Reference images are flat planes in the scene:
+          they pan/zoom with the environment, can be dragged (Object
+          mode), sized in metres, faded, layered behind/in front of the
+          model, and locked so clicks pass through — see the inspector
+          when one is selected, eye/lock toggles in the Scene list.</p>
         <p class="hint">Shift-click objects (viewport or outliner) to select
           several, then Group. Shift-drag an object to add it to the
           selection and move the whole selection together.</p>
@@ -97,8 +106,8 @@ export class ToolPanel extends HTMLElement {
           allowed) and, after the separator, its rendering — Rendered
           (lit), Solids (flat fill) or Wireframe (edges only); hover an
           icon for its name. Zoom/frame buttons sit at the top-right.
-          Click a pane to make it active — keys 1–6, Frame and the
-          reference panel act on the active pane. Drag the separators
+          Click a pane to make it active — keys 1–6 and Frame act on
+          the active pane. Drag the separators
           to resize; double-click one to reset it. Layout and rendering
           modes are remembered.</p>
       </section>`;
@@ -118,6 +127,15 @@ export class ToolPanel extends HTMLElement {
     };
     this.querySelectorAll('[data-action]').forEach((button) => {
       button.addEventListener('click', actions[button.dataset.action]);
+    });
+    this.querySelector('[data-add-reference]').addEventListener('change', async (event) => {
+      const [file] = event.detail.files;
+      if (!file) return;
+      try {
+        store.addReferencePlane(await loadReferenceImageFile(file));
+      } catch (error) {
+        store.setStatus(`Reference image failed: ${error.message}`);
+      }
     });
     this.querySelector('[data-extrude-distance]').addEventListener('change', (event) => {
       const value = Number.parseFloat(event.target.value);

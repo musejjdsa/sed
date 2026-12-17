@@ -7,7 +7,6 @@ import { ViewToolbar } from './view-toolbar.js';
 import { ToolPanel } from './tool-panel.js';
 import { SceneOutliner } from './scene-outliner.js';
 import { InspectorPanel } from './inspector-panel.js';
-import { ReferencePanel } from './reference-panel.js';
 import { ViewPane } from './view-pane.js';
 
 // Order matters: children first. Defining <modeler-app> upgrades the
@@ -19,7 +18,6 @@ const ELEMENTS = {
   'tool-panel': ToolPanel,
   'scene-outliner': SceneOutliner,
   'inspector-panel': InspectorPanel,
-  'reference-panel': ReferencePanel,
   'view-pane': ViewPane,
   'modeler-app': ModelerApp,
 };

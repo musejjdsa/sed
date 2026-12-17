@@ -2,8 +2,8 @@
 // buttons (view options Front/Right/Rear/Left/Top/Perspective,
 // duplicates allowed, then a separator, then rendering style
 // Rendered/Solids/Wireframe — selected bright, unselected dimmed),
-// zoom/frame buttons at the top-right, over a viewport holding the
-// reference image behind the transparent Three.js canvas. The pane
+// zoom/frame buttons at the top-right, over the Three.js viewport.
+// Reference images are scene planes now, drawn by ThreeView. The pane
 // itself owns no camera/renderer — modeler-app creates a CameraRig +
 // ThreeView + Controller per pane and wires them to the elements
 // exposed here (`viewport`, `canvasHost`).
@@ -60,12 +60,10 @@ export class ViewPane extends HTMLElement {
         </div>
       </div>
       <div class="viewport" data-viewport>
-        <img class="reference-image" data-reference alt="" hidden>
         <div class="canvas-host" data-canvas-host></div>
       </div>`;
     this.viewport = this.querySelector('[data-viewport]');
     this.canvasHost = this.querySelector('[data-canvas-host]');
-    this.referenceImage = this.querySelector('[data-reference]');
 
     // Any pointer press in the pane makes it the active pane (capture, so
     // it happens before the controller starts a drag / a button clicks).
@@ -126,20 +124,4 @@ export class ViewPane extends HTMLElement {
     this.classList.toggle('active', active);
   }
 
-  // Reference images are keyed by view type: modeler-app passes the
-  // reference for this pane's current view (or null).
-  updateReference(ref) {
-    const img = this.referenceImage;
-    if (!img) return;
-    if (!ref?.dataUrl) {
-      img.hidden = true;
-      img.removeAttribute('src');
-      return;
-    }
-    if (img.src !== ref.dataUrl) img.src = ref.dataUrl;
-    img.hidden = false;
-    img.style.opacity = ref.opacity;
-    img.style.transform = `translate(-50%, -50%) translate(${ref.offsetX}px, ${ref.offsetY}px) `
-      + `scale(${ref.scale})`;
-  }
 }
