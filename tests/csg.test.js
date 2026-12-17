@@ -83,6 +83,167 @@ test('multiple masks subtract sequentially', () => {
   assert.ok(close(oneSide.volume, 4, 1e-6));
 });
 
+test('inverted-winding wedge mask subtracts, not intersects', () => {
+  // Sampson's exported scene: wedge faces wind inward (negative signed
+  // volume), which used to flip BSP inside/outside so only the
+  // cube∩wedge overlap persisted.
+  const cube = shift(createBoxMesh(2, 2, 2), 0, 1.25, 0);
+  const wedge = {
+    vertices: [
+      [-1, 0, -1], [1, 0, -1], [1, 0, 1],
+      [-1, 0, 1], [-1, 2, -1], [-1, 2, 1],
+    ].map(([x, y, z]) => [x - 0.25, y, z]),
+    faces: [[3, 2, 1, 0], [0, 3, 5, 4], [2, 3, 5], [1, 2, 5, 4], [0, 1, 4]],
+  };
+  assert.ok(signedVolume(wedge) < 0, 'fixture really is inverted');
+  const corrected = {
+    vertices: wedge.vertices,
+    faces: wedge.faces.map((face) => [...face].reverse()),
+  };
+  const result = subtractMeshes(cube, [wedge]);
+  const reference = subtractMeshes(cube, [corrected]);
+  // Cube 8 − intersection 2.25 = 5.75 (intersection-only was the bug).
+  assert.ok(close(result.volume, 5.75, 1e-6), `volume ${result.volume}`);
+  assert.ok(close(result.volume, reference.volume, 1e-9),
+    `inverted ${result.volume} vs corrected ${reference.volume}`);
+  assert.ok(result.volume < 8 && result.volume > 2.25);
+});
+
+test('import normalization flips inverted closed mesh, leaves correct mesh', () => {
+  const scene = createScene();
+  const cube = addBox(scene, { name: 'Cube' });
+  const inverted = addBox(scene, { name: 'Inverted', position: [4, 1, 0] });
+  scene.nodes[inverted].mesh.faces = scene.nodes[inverted].mesh.faces
+    .map((face) => [...face].reverse());
+  assert.ok(signedVolume(scene.nodes[inverted].mesh) < 0);
+  const cubeFacesBefore = JSON.stringify(scene.nodes[cube].mesh.faces);
+
+  const restored = deserializeScene(serializeScene(scene));
+  assert.ok(signedVolume(restored.nodes[inverted].mesh) > 0,
+    'inverted mesh flipped outward on import');
+  assert.ok(isWatertight(restored.nodes[inverted].mesh));
+  assert.equal(JSON.stringify(restored.nodes[cube].mesh.faces), cubeFacesBefore,
+    'correctly wound mesh untouched');
+});
+
+test('import flips inside-out mesh even when not watertight', () => {
+  // One inconsistently wound face fails isWatertight, but a clearly
+  // negative signed volume still means inside-out and gets repaired.
+  const scene = createScene();
+  const wedge = addBox(scene, { name: 'Wedge-ish' });
+  const mesh = scene.nodes[wedge].mesh;
+  mesh.faces = mesh.faces.map((face) => [...face].reverse());
+  mesh.faces[0] = [...mesh.faces[0]].reverse(); // one face back: inconsistent
+  assert.ok(!isWatertight(mesh), 'fixture is not watertight');
+  assert.ok(signedVolume(mesh) < -1e-9, 'but clearly inside-out');
+
+  const restored = deserializeScene(serializeScene(scene));
+  assert.ok(signedVolume(restored.nodes[wedge].mesh) > 0,
+    'flipped outward on import despite failing watertight');
+});
+
+test('Space-export scene imports: cube + wedge mask, difference 5.75', () => {
+  // Sampson's exact exported scene (Space flat format): a cube and an
+  // inside-out, not-quite-watertight wedge masking it. Previously
+  // this format would not import at all, and the wedge winding made
+  // the mask intersect instead of subtract.
+  const spaceScene = {
+    app: 'SED',
+    objects: [
+      {
+        id: 'o4', kind: 'box', name: 'Box 4',
+        vertices: [
+          { x: -1, y: -1, z: -1 }, { x: 1, y: -1, z: -1 },
+          { x: 1, y: 1, z: -1 }, { x: -1, y: 1, z: -1 },
+          { x: -1, y: -1, z: 1 }, { x: 1, y: -1, z: 1 },
+          { x: 1, y: 1, z: 1 }, { x: -1, y: 1, z: 1 },
+        ],
+        faces: [[4, 5, 6, 7], [1, 0, 3, 2], [5, 1, 2, 6],
+          [0, 4, 7, 3], [7, 6, 2, 3], [0, 1, 5, 4]],
+        position: { x: 0, y: 1.25, z: 0 }, rotation: { x: 0, y: 0, z: 0 },
+        scale: 1, color: '#9a6bc7', groupId: null, maskTarget: null,
+      },
+      {
+        id: 'o5', kind: 'wedge', name: 'Wedge 5',
+        vertices: [
+          { x: -1, y: 0, z: -1 }, { x: 1, y: 0, z: -1 },
+          { x: 1, y: 0, z: 1 }, { x: -1, y: 0, z: 1 },
+          { x: -1, y: 2, z: -1 }, { x: -1, y: 2, z: 1 },
+        ],
+        faces: [[3, 2, 1, 0], [0, 3, 5, 4], [2, 3, 5], [1, 2, 5, 4], [0, 1, 4]],
+        position: { x: -0.25, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 },
+        scale: 1, color: '#c7b458', groupId: null,
+        maskTarget: { type: 'object', id: 'o4' },
+      },
+    ],
+    groups: [],
+  };
+  const scene = deserializeScene(JSON.stringify(spaceScene));
+  assert.deepEqual([...scene.roots].sort(), ['o4', 'o5'], 'ids preserved');
+  const cube = scene.nodes.o4;
+  const wedge = scene.nodes.o5;
+  assert.equal(cube.name, 'Box 4');
+  assert.equal(cube.color, '#9a6bc7');
+  assert.deepEqual(cube.position, [0, 1.25, 0]);
+  assert.deepEqual(wedge.position, [-0.25, 0, 0]);
+  assert.equal(wedge.maskFor, 'o4', 'maskTarget converted to maskFor');
+  assert.deepEqual(masksApplyingTo(scene, 'o4'), ['o5']);
+  assert.ok(!isWatertight(wedge.mesh), 'wedge still not watertight');
+  assert.ok(signedVolume(wedge.mesh) > 0, 'wedge winding repaired on import');
+
+  const result = subtractMeshes(
+    shift(cube.mesh, ...cube.position),
+    [shift(wedge.mesh, ...wedge.position)],
+  );
+  assert.ok(close(result.volume, 5.75, 1e-6), `volume ${result.volume}`);
+});
+
+test('Space-export groups, scale baking, reference, unknown kinds', () => {
+  const boxObject = (id, extra = {}) => ({
+    id, kind: 'box', name: id,
+    vertices: createBoxMesh(2, 2, 2).vertices.map(([x, y, z]) => ({ x, y, z })),
+    faces: createBoxMesh(2, 2, 2).faces,
+    position: { x: 0, y: 1, z: 0 }, rotation: { x: 0, y: 45, z: 0 },
+    scale: 1, color: '#123456', groupId: null, maskTarget: null,
+    ...extra,
+  });
+  const scene = deserializeScene(JSON.stringify({
+    app: 'SED',
+    objects: [
+      boxObject('a', { groupId: 'g1', scale: 2 }),
+      boxObject('b', { groupId: 'g1' }),
+      boxObject('cutter', { maskTarget: { type: 'group', id: 'g1' } }),
+      {
+        id: 'ref1', kind: 'reference', name: 'Blueprint',
+        image: 'data:image/png;base64,iVBORw0KGgo=', width: 3, aspect: 1.5,
+        opacity: 0.6, depth: 'front', position: { x: 0, y: 1, z: -2 },
+        rotation: { x: 0, y: 0, z: 0 },
+      },
+      { id: 'mystery', kind: 'torus-knot', name: 'No mesh data' },
+    ],
+    groups: [{ id: 'g1', name: 'Pair', memberIds: ['a', 'b'] }],
+  }));
+
+  assert.equal(scene.nodes.mystery, undefined, 'unknown kind skipped, no crash');
+  assert.equal(scene.nodes.g1.kind, 'group');
+  assert.deepEqual(scene.nodes.g1.children, ['a', 'b']);
+  assert.deepEqual([...scene.roots].sort(), ['cutter', 'g1', 'ref1']);
+  // Uniform scale baked into vertices: 2m box at scale 2 = 64 m³.
+  assert.ok(close(signedVolume(scene.nodes.a.mesh), 64, 1e-9),
+    `scaled volume ${signedVolume(scene.nodes.a.mesh)}`);
+  assert.deepEqual(scene.nodes.a.rotationDeg, [0, 45, 0], 'rotation degrees kept');
+  assert.equal(scene.nodes.cutter.maskFor, 'g1', 'group mask target converted');
+  assert.deepEqual(masksApplyingTo(scene, 'a'), ['cutter']);
+  assert.deepEqual(masksApplyingTo(scene, 'b'), ['cutter']);
+  const ref = scene.nodes.ref1;
+  assert.equal(ref.kind, 'reference');
+  assert.equal(ref.width, 3);
+  assert.equal(ref.aspect, 1.5);
+  assert.equal(ref.opacity, 0.6);
+  assert.equal(ref.depth, 'front');
+  assert.deepEqual(ref.position, [0, 1, -2]);
+});
+
 test('mask assignments: apply, group target, delete/ungroup clearing', () => {
   const scene = createScene();
   const cube = addBox(scene, { name: 'Cube' });
