@@ -17,7 +17,9 @@
 
 import * as THREE from 'three';
 import { edgesOf } from '../model/mesh-data.js';
-import { isMask, masksApplyingTo, worldMatrix } from '../model/scene-model.js';
+import {
+  activeVertexObjectIds, isMask, masksApplyingTo, worldMatrix,
+} from '../model/scene-model.js';
 import { isReferencePickable, referenceHeight } from '../model/reference.js';
 import { transformPoint } from '../model/mat4.js';
 import { subtractMeshes } from '../model/csg.js';
@@ -280,6 +282,18 @@ export class ThreeView {
     ));
   }
 
+  // Vertex mode edits only the active objects (the selection, groups
+  // expanded): their dots are drawn and their vertices pickable.
+  // Other objects' vertices — coincident corners included — are
+  // neither shown nor grabbable until the object is selected.
+  // Intersected with pickableObjectIds so an undrawn pure mask in a
+  // Rendered pane stays uneditable there, as before.
+  activeVertexObjectIds() {
+    const pickable = new Set(this.pickableObjectIds());
+    return activeVertexObjectIds(this.store.scene, this.store.selection)
+      .filter((id) => pickable.has(id));
+  }
+
   // Cached texture per image data URL (rebuilds happen on every
   // change; re-decoding the image each time would flicker). Textures
   // whose image left the scene are disposed in rebuild().
@@ -441,7 +455,9 @@ export class ThreeView {
       const colors = [];
       const base = new THREE.Color('#dbe4f5');
       const hot = new THREE.Color(ACCENT);
-      for (const nodeId of objectIds) {
+      // Dots only for the active objects; a stale selection.vertex
+      // or hover on another object simply never enters this loop.
+      for (const nodeId of this.activeVertexObjectIds()) {
         worldVerts(nodeId).forEach((p, index) => {
           positions.push(p.x, p.y, p.z);
           const isHot = (selection.vertex?.nodeId === nodeId && selection.vertex.index === index)
@@ -574,13 +590,15 @@ export class ThreeView {
       .filter((n) => n.kind === 'object').map((n) => n.id);
   }
 
-  // Nearest vertex within `thresholdPx` of the cursor, screen-space.
+  // Nearest active-object vertex within `thresholdPx` of the cursor,
+  // screen-space. Only the active objects are considered, so a
+  // neighbouring object's coincident corner can never win the click.
   // Near-ties (e.g. front/back corners coincident in an ortho view) go to
   // the vertex closest to the camera, so you grab the one you can see.
   pickVertex(px, py, thresholdPx = 12) {
     let best = null;
     const cameraPos = this.rig.camera.position;
-    for (const nodeId of this.pickableObjectIds()) {
+    for (const nodeId of this.activeVertexObjectIds()) {
       this.worldVertices(nodeId).forEach((p, index) => {
         const s = this.project(p);
         const dist = Math.hypot(s.x - px, s.y - py);

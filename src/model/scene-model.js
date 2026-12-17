@@ -107,6 +107,29 @@ export const descendantsOf = (scene, id) => {
   return node.children.flatMap((child) => [child, ...descendantsOf(scene, child)]);
 };
 
+// Object ids whose vertices are editable in Vertex mode: the
+// object-kind nodes in the selection, with selected groups expanded
+// to their descendant objects. Reference planes contribute nothing,
+// and stale/deleted ids are ignored. Restricting vertex dots and
+// picking to these "active" objects stops a click grabbing a
+// neighbouring object's coincident corner. Order follows the
+// selection (group children in tree order), duplicates removed.
+export const activeVertexObjectIds = (scene, selection) => {
+  const selected = Array.isArray(selection) ? selection : selection?.nodes ?? [];
+  const ids = [];
+  const visit = (id) => {
+    const node = scene.nodes[id];
+    if (!node) return;
+    if (node.kind === 'object') {
+      if (!ids.includes(id)) ids.push(id);
+    } else if (node.kind === 'group') {
+      node.children.forEach(visit);
+    }
+  };
+  selected.forEach(visit);
+  return ids;
+};
+
 
 // --- Masks --------------------------------------------------------------------
 // An object with maskFor set is a mask: Rendered panes draw its target

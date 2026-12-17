@@ -145,8 +145,13 @@ panel). Hover highlights; click selects; drag pulls:
   moves the whole selection together. `PageUp`/`PageDown` move up/down by
   one grid cell (Shift for a tenth). Inspector has numeric X/Y/Z position
   and rotation (degrees) plus Move Up/Down buttons.
-- Vertex/Edge mode: drag vertices/edges in the view plane. Adjacent
-  faces follow because vertices are shared. In Perspective, dragging
+- Vertex mode: only the active object's vertices are shown and
+  selectable — click an object (or select it in the outliner) to make
+  it active, then drag its vertices. A selected group makes all its
+  objects active. This keeps coincident corners of neighbouring
+  objects from being grabbed by mistake.
+- Edge mode: drag edges in the view plane. Adjacent faces follow
+  because vertices are shared. In Perspective, vertex/edge dragging
   happens on a camera-facing plane (no snapping there).
 - Face mode: click a face, then Split (`S`) divides it across the
   midpoints of two opposite edges — midpoints propagate into neighbouring

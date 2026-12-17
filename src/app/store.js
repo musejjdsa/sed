@@ -12,6 +12,7 @@ import {
   createStarterScene, addBox, addSphere, addCylinder, addReference,
   groupNodes, ungroupNode, duplicateNode, deleteNode,
   translateNodeWorld, serializeScene, deserializeScene, descendantsOf, parentOf,
+  activeVertexObjectIds,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
@@ -145,7 +146,10 @@ export class Store extends EventTarget {
       if (!el) continue;
       const node = this.scene.nodes[el.nodeId];
       const valid = node?.kind === 'object' && (
+        // A selected vertex must belong to an active object (Vertex
+        // mode only edits the selection); anything else is stale.
         kind === 'vertex' ? el.index < node.mesh.vertices.length
+          && activeVertexObjectIds(this.scene, sel).includes(el.nodeId)
           : kind === 'face' ? el.index < node.mesh.faces.length
             : el.a < node.mesh.vertices.length && el.b < node.mesh.vertices.length
       );

@@ -20,7 +20,7 @@ const fmtVec = ([x, y, z]) => `(${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)
 
 export const MODE_HINTS = {
   object: 'Object mode — drag to move · Shift-click adds to selection · Shift-drag moves the whole selection · PageUp/PageDown moves up/down',
-  vertex: 'Vertex mode — drag a vertex to pull it (adjacent faces follow)',
+  vertex: 'Vertex mode — click an object to make it active, then drag its vertices (only the active object\'s vertices are shown)',
   edge: 'Edge mode — drag an edge to pull both its vertices',
   face: 'Face mode — click a face, then Split (S) or Extrude (X); drag moves the object, Shift-drag moves the whole selection',
 };
