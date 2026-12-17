@@ -57,18 +57,6 @@ export class ToolPanel extends HTMLElement {
             title="Add a reference image plane facing the active pane's view">
             Add Reference Image…</sed-file-button>
         </div>
-        <p class="hint">Reference images are flat planes in the scene:
-          they pan/zoom with the environment, can be dragged (Object
-          mode), sized in metres, faded, layered behind/in front of the
-          model, and locked so clicks pass through — see the inspector
-          when one is selected, eye/lock toggles in the Scene list.</p>
-        <p class="hint">Shift-click objects (viewport or outliner) to select
-          several, then Group. Shift-drag an object to add it to the
-          selection and move the whole selection together.</p>
-        <p class="hint">Masks: select an object and set “Mask for” in the
-          inspector — Rendered panes cut its volume out of the target
-          (e.g. sphere inside a cube leaves the corners); Solids/Wireframe
-          keep showing the mask ghosted so you can position it.</p>
       </section>
       <section>
         <h2>Face operations</h2>
@@ -86,7 +74,7 @@ export class ToolPanel extends HTMLElement {
             title="Extrude selected face along its normal (X)">
             Extrude<kbd>X</kbd></sed-button>
         </div>
-        <p class="hint">Select a face in Face mode first. Negative distance extrudes inward.</p>
+        <p class="hint">Negative distance extrudes inward.</p>
       </section>
       <section>
         <h2>Grid</h2>
@@ -99,18 +87,7 @@ export class ToolPanel extends HTMLElement {
           Snap dragging to grid
         </sed-checkbox>
       </section>
-      <section>
-        <h2>Layout</h2>
-        <p class="hint">Four panes: three stacked left, one large right.
-          Each pane's header icon buttons choose its view (duplicates
-          allowed) and, after the separator, its rendering — Rendered
-          (lit), Solids (flat fill) or Wireframe (edges only); hover an
-          icon for its name. Zoom/frame buttons sit at the top-right.
-          Click a pane to make it active — keys 1–6 and Frame act on
-          the active pane. Drag the separators
-          to resize; double-click one to reset it. Layout and rendering
-          modes are remembered.</p>
-      </section>`;
+      `;
     this.querySelectorAll('[data-mode]').forEach((button) => {
       button.addEventListener('click', () => store.setMode(button.dataset.mode));
     });
