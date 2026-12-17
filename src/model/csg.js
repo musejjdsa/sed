@@ -1,0 +1,314 @@
+// Boolean difference (target MINUS mask volumes) for mask rendering,
+// via a classic BSP-tree CSG (the algorithm from the csg.js lineage,
+// reimplemented here over plain [x,y,z] arrays — no dependency, pure
+// model layer, unit-tested in tests/csg.test.js).
+//
+// Input meshes are { vertices, faces } already transformed into a
+// common (world) space by the caller. The result is render-ready:
+//   { triangles: [{ points: [a,b,c], normal, faceIndex }],
+//     edges: [[a,b], ...],   // target's own edges, clipped by masks
+//     volume }
+// faceIndex is the target mesh face a triangle came from, or -1 for
+// cavity surface that came from a mask (picking treats it as object).
+// Underlying model meshes are never modified — this is render-time
+// only, recomputed from the live transforms on every rebuild.
+
+const EPSILON = 1e-5;
+const COPLANAR = 0;
+const FRONT = 1;
+const BACK = 2;
+const SPANNING = FRONT | BACK;
+
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const lerp = (a, b, t) => add(a, scale(sub(b, a), t));
+const clonePoint = (p) => [p[0], p[1], p[2]];
+
+// Plane: normal · p = w, normal unit length.
+const planeFromPoints = (a, b, c) => {
+  const normal = cross(sub(b, a), sub(c, a));
+  const length = Math.hypot(...normal);
+  if (length < 1e-12) return null;
+  const unit = scale(normal, 1 / length);
+  return { normal: unit, w: dot(unit, a) };
+};
+const flipPlane = (plane) => ({ normal: scale(plane.normal, -1), w: -plane.w });
+
+class Polygon {
+  constructor(vertices, faceIndex = -1) {
+    this.vertices = vertices;
+    this.faceIndex = faceIndex;
+    this.plane = planeFromPoints(vertices[0], vertices[1], vertices[2]);
+  }
+
+  clone() {
+    const copy = new Polygon(this.vertices.map(clonePoint), this.faceIndex);
+    copy.plane = this.plane
+      ? { normal: [...this.plane.normal], w: this.plane.w }
+      : null;
+    return copy;
+  }
+
+  flip() {
+    this.vertices.reverse();
+    if (this.plane) this.plane = flipPlane(this.plane);
+  }
+}
+
+// Split `polygon` by `plane`, distributing the pieces into the four
+// lists. Coplanar polygons go by whether they face the same way.
+const splitPolygon = (polygon, plane, coplanarFront, coplanarBack, front, back) => {
+  const types = polygon.vertices.map((v) => {
+    const t = dot(plane.normal, v) - plane.w;
+    if (t < -EPSILON) return BACK;
+    if (t > EPSILON) return FRONT;
+    return COPLANAR;
+  });
+  const polygonType = types.reduce((acc, t) => acc | t, COPLANAR);
+  if (polygonType === COPLANAR) {
+    const sameWay = polygon.plane && dot(plane.normal, polygon.plane.normal) > 0;
+    (sameWay ? coplanarFront : coplanarBack).push(polygon);
+    return;
+  }
+  if (polygonType === FRONT) { front.push(polygon); return; }
+  if (polygonType === BACK) { back.push(polygon); return; }
+  const frontVerts = [];
+  const backVerts = [];
+  polygon.vertices.forEach((vi, i) => {
+    const j = (i + 1) % polygon.vertices.length;
+    const vj = polygon.vertices[j];
+    if (types[i] !== BACK) frontVerts.push(vi);
+    if (types[i] !== FRONT) backVerts.push(clonePoint(vi));
+    if ((types[i] | types[j]) === SPANNING) {
+      const t = (plane.w - dot(plane.normal, vi)) / dot(plane.normal, sub(vj, vi));
+      const v = lerp(vi, vj, t);
+      frontVerts.push(v);
+      backVerts.push(clonePoint(v));
+    }
+  });
+  if (frontVerts.length >= 3) front.push(new Polygon(frontVerts, polygon.faceIndex));
+  if (backVerts.length >= 3) back.push(new Polygon(backVerts, polygon.faceIndex));
+};
+
+class Node {
+  constructor(polygons = []) {
+    this.plane = null;
+    this.front = null;
+    this.back = null;
+    this.polygons = [];
+    if (polygons.length) this.build(polygons);
+  }
+
+  build(polygons) {
+    if (!polygons.length) return;
+    if (!this.plane) {
+      const seed = polygons.find((p) => p.plane);
+      if (!seed) return;
+      this.plane = { normal: [...seed.plane.normal], w: seed.plane.w };
+    }
+    const front = [];
+    const back = [];
+    for (const polygon of polygons) {
+      splitPolygon(polygon, this.plane, this.polygons, this.polygons, front, back);
+    }
+    if (front.length) {
+      if (!this.front) this.front = new Node();
+      this.front.build(front);
+    }
+    if (back.length) {
+      if (!this.back) this.back = new Node();
+      this.back.build(back);
+    }
+  }
+
+  // Polygons with the parts inside this solid removed.
+  clipPolygons(polygons) {
+    if (!this.plane) return polygons.slice();
+    let front = [];
+    let back = [];
+    for (const polygon of polygons) {
+      splitPolygon(polygon, this.plane, front, back, front, back);
+    }
+    front = this.front ? this.front.clipPolygons(front) : front;
+    back = this.back ? this.back.clipPolygons(back) : [];
+    return front.concat(back);
+  }
+
+  clipTo(bsp) {
+    this.polygons = bsp.clipPolygons(this.polygons);
+    this.front?.clipTo(bsp);
+    this.back?.clipTo(bsp);
+  }
+
+  invert() {
+    for (const polygon of this.polygons) polygon.flip();
+    if (this.plane) this.plane = flipPlane(this.plane);
+    this.front?.invert();
+    this.back?.invert();
+    [this.front, this.back] = [this.back, this.front];
+  }
+
+  allPolygons() {
+    let polygons = this.polygons.slice();
+    if (this.front) polygons = polygons.concat(this.front.allPolygons());
+    if (this.back) polygons = polygons.concat(this.back.allPolygons());
+    return polygons;
+  }
+}
+
+// a MINUS b, as polygon lists. Inputs are consumed (flipped/clipped).
+// Also returns b's BSP (restored to its original orientation) so the
+// caller can clip edge segments against the same solid.
+const subtractPolygons = (aPolygons, bPolygons) => {
+  const a = new Node(aPolygons);
+  const b = new Node(bPolygons);
+  a.invert();
+  a.clipTo(b);
+  b.clipTo(a);
+  b.invert();
+  b.clipTo(a);
+  b.invert();
+  a.build(b.allPolygons());
+  a.invert();
+  return { polygons: a.allPolygons(), maskBsp: b };
+};
+
+// Mesh faces become CSG polygons as-is (quads stay quads — far fewer
+// splits than triangulating; sphere quads are near-planar and the BSP
+// epsilon absorbs the rest, as the volume tests confirm).
+const meshToPolygons = (mesh, faceIndexOf = (i) => i) => {
+  const polygons = [];
+  mesh.faces.forEach((face, faceIndex) => {
+    const points = face.map((vi) => clonePoint(mesh.vertices[vi]));
+    const polygon = new Polygon(points, faceIndexOf(faceIndex));
+    if (polygon.plane) polygons.push(polygon);
+  });
+  return polygons;
+};
+
+const triangleVolume = ([a, b, c]) => dot(a, cross(b, c)) / 6;
+
+const bboxOfPoints = (points) => points.reduce((box, p) => ({
+  min: box.min.map((c, axis) => Math.min(c, p[axis])),
+  max: box.max.map((c, axis) => Math.max(c, p[axis])),
+}), { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] });
+
+const bboxesOverlap = (a, b) => [0, 1, 2].every(
+  (axis) => a.min[axis] <= b.max[axis] && b.min[axis] <= a.max[axis],
+);
+
+// The parts of segment [a,b] outside the BSP solid (front of every
+// plane). Used to clip the target's original edges against each mask,
+// so a cut object keeps its real edges — minus the cut-away parts —
+// without drawing BSP split/T-junction artefacts.
+const clipSegmentOutside = ([a, b], node) => {
+  if (!node?.plane) return [[a, b]];
+  const da = dot(node.plane.normal, a) - node.plane.w;
+  const db = dot(node.plane.normal, b) - node.plane.w;
+  const front = [];
+  const back = [];
+  if (da >= -EPSILON && db >= -EPSILON) front.push([a, b]);
+  else if (da <= EPSILON && db <= EPSILON) back.push([a, b]);
+  else {
+    const mid = lerp(a, b, da / (da - db));
+    if (da > 0) { front.push([a, mid]); back.push([mid, b]); }
+    else { back.push([a, mid]); front.push([mid, b]); }
+  }
+  return [
+    ...front.flatMap((seg) => (node.front ? clipSegmentOutside(seg, node.front) : [seg])),
+    ...back.flatMap((seg) => (node.back ? clipSegmentOutside(seg, node.back) : [])),
+  ].filter(([p, q]) => Math.hypot(...sub(q, p)) > EPSILON);
+};
+
+// Unique undirected edges of a mesh as point segments.
+const meshEdgeSegments = (mesh) => {
+  const seen = new Set();
+  const segments = [];
+  for (const face of mesh.faces) {
+    face.forEach((a, i) => {
+      const b = face[(i + 1) % face.length];
+      const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        segments.push([clonePoint(mesh.vertices[a]), clonePoint(mesh.vertices[b])]);
+      }
+    });
+  }
+  return segments;
+};
+
+
+// BSP plane clipping fragments a straight edge into many collinear
+// pieces; merge contiguous pieces on the same line back into one.
+const mergeCollinearSegments = (segments) => {
+  const lines = new Map();
+  for (const [a, b] of segments) {
+    const dir = sub(b, a);
+    const length = Math.hypot(...dir);
+    if (length < EPSILON) continue;
+    let unit = scale(dir, 1 / length);
+    const lead = unit.find((c) => Math.abs(c) > 1e-9) ?? 1;
+    if (lead < 0) unit = scale(unit, -1);
+    const offset = cross(a, unit);
+    const key = [...unit, ...offset].map((c) => Math.round(c / 1e-4)).join(',');
+    const line = lines.get(key) ?? { unit, intervals: [] };
+    const ta = dot(a, unit);
+    const tb = dot(b, unit);
+    line.intervals.push([Math.min(ta, tb), Math.max(ta, tb), a]);
+    lines.set(key, line);
+  }
+  const merged = [];
+  for (const { unit, intervals } of lines.values()) {
+    intervals.sort((x, y) => x[0] - y[0]);
+    let [start, end, anchor] = intervals[0];
+    const pointAt = (t) => add(anchor, scale(unit, t - dot(anchor, unit)));
+    for (const [lo, hi] of intervals.slice(1)) {
+      if (lo <= end + 1e-4) end = Math.max(end, hi);
+      else {
+        merged.push([pointAt(start), pointAt(end)]);
+        [start, end] = [lo, hi];
+      }
+    }
+    merged.push([pointAt(start), pointAt(end)]);
+  }
+  return merged;
+};
+
+// target mesh minus every mask mesh, all in a common space.
+export const subtractMeshes = (target, masks) => {
+  let polygons = meshToPolygons(target);
+  let edges = meshEdgeSegments(target);
+  for (const mask of masks) {
+    if (!polygons.length) break;
+    // A mask whose bounds miss the current result entirely cuts
+    // nothing — skip the BSP work (and its polygon splitting).
+    const resultBox = bboxOfPoints(polygons.flatMap((p) => p.vertices));
+    if (!bboxesOverlap(resultBox, bboxOfPoints(mask.vertices))) continue;
+    const result = subtractPolygons(polygons, meshToPolygons(mask, () => -1));
+    polygons = result.polygons;
+    edges = edges.flatMap((seg) => clipSegmentOutside(seg, result.maskBsp));
+  }
+  const triangles = [];
+  for (const polygon of polygons) {
+    for (let i = 1; i + 1 < polygon.vertices.length; i += 1) {
+      triangles.push({
+        points: [polygon.vertices[0], polygon.vertices[i], polygon.vertices[i + 1]]
+          .map(clonePoint),
+        normal: [...polygon.plane.normal],
+        faceIndex: polygon.faceIndex,
+      });
+    }
+  }
+  return {
+    triangles,
+    edges: polygons.length ? mergeCollinearSegments(edges) : [],
+    volume: triangles.reduce((sum, t) => sum + triangleVolume(t.points), 0),
+  };
+};

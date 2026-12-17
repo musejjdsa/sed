@@ -1,0 +1,295 @@
+# SED
+
+SED is a basic 3D modeling webapp with four view panes on screen at once —
+three stacked on the left, one large pane on the right — each showing
+any of five orthographic views (Front, Right, Rear, Left, Top) or a free
+perspective camera. Editable mesh topology (shared vertices + polygon
+faces), grid snapping, face split/extrude, grouping, rotation,
+per-pane Rendered/Solids/Wireframe rendering, mask objects (boolean
+difference in Rendered panes), and per-view reference images.
+
+No build step. Modern JavaScript ES modules, custom web elements, native
+CSS nesting with custom properties. Three.js is pinned via an import map
+in `index.html` (currently 0.170.0 from jsDelivr), so first load needs
+internet access for the CDN.
+
+- Live: https://musejjdsa.github.io/sed/
+- Source: https://github.com/musejjdsa/sed
+
+The version number at the bottom of the left column links to that
+version's GitHub release.
+
+## Run it (Windows)
+
+From this folder in PowerShell or Command Prompt:
+
+```powershell
+npx --yes serve .
+```
+
+Then open the printed URL (usually http://localhost:3000). Any static
+server works; opening `index.html` as a `file://` URL does not, because
+ES modules require http(s).
+
+## Project structure
+
+```
+index.html                  import map + <modeler-app>
+css/style.css               all styling (native nesting, custom properties)
+src/main.js                 bootstrap: registers custom elements
+src/version.js              VERSION + release URL (bump with package.json)
+.github/workflows/
+  test.yml                    CI test gate (PRs + main; required check)
+  pages.yml                   Pages deploy, gated by the test job
+src/model/                  pure logic — no DOM, no Three.js, unit-tested
+  mat4.js                   4x4 matrices, XYZ Euler (matches Three.js)
+  mesh-data.js              shared-vertex/polygon-face topology, primitives
+  operations.js             snap math, split face, extrude face, pull vertices
+  csg.js                    BSP boolean difference for masks (tested)
+  scene-model.js            objects/groups/masks, transforms, JSON
+src/app/
+  store.js                  state, selection, actions, undo history
+  controller.js             per-pane pointer/keyboard: picking, dragging
+src/view/
+  layout.js                 pure 4-pane layout/separator math (tested)
+  render-modes.js           per-pane Rendered/Solids/Wireframe (tested)
+  cameras.js                5 ortho views + perspective orbit rig
+  grid.js                   configurable grid + coloured axis lines
+  three-view.js             Three.js rendering, overlays, picking helpers
+src/components/             custom web elements (light DOM panels)
+  controls/                 SED control library (shadow DOM, themed)
+    base.js                   shared plumbing + --sed-* token contract
+    sed-button.js             button (default/danger/row, pressed)
+    sed-checkbox.js           checkbox with slotted label
+    sed-select.js             drop-down menu + <sed-option>
+    sed-input.js              text/number field with steppers
+    sed-slider.js             range slider
+    sed-file-button.js        file picker button
+    sed-tooltip.js            themed tooltip for icon buttons
+    register-controls.js      registers the control set
+  register.js               registers all elements (children before app)
+  modeler-app.js            4-pane layout, separators, persistence, wiring
+  view-pane.js              one pane: header icon toggles, viewport
+  icons.js                  inline SVG icons (views, render styles, modes)
+  view-toolbar.js           active-pane view, Frame, undo/redo, export/import
+  tool-panel.js             modes, object/face actions, grid settings
+  scene-outliner.js         object/group tree, click + Shift-click select
+  inspector-panel.js        numeric position/rotation, move up/down
+  reference-panel.js        per-view reference image + opacity/scale/offset
+tests/                      node --test suites (model, layout, render modes, CSG/masks, version)
+preview/                    verification screenshots (local only, gitignored)
+```
+
+The model layer is the source of truth; the Three.js scene graph is
+rebuilt from it on every change. Scene data is plain JSON, which is what
+makes undo snapshots and Export/Import trivial.
+
+## Controls
+
+Layout: four panes — Front, Top and Right stacked on the left (top to
+bottom) and a large Perspective pane on the right by default. Each pane
+has icon toggle buttons in its header: view options first on the left
+(Front, Right, Rear, Left, Top, Perspective; duplicates allowed, e.g.
+two Front panes at different zooms), a separator, then rendering-style
+buttons. The selected button in each group is bright/accent, the
+unselected ones dimmed; hovering (or keyboard-focusing) an icon shows
+a themed tooltip naming it. Zoom-in, zoom-out and frame buttons sit
+at the header's top-right (they drop out on very narrow panes — wheel
+zoom and `F` still work). Rendering styles:
+
+- **Rendered** — lit, shaded faces with edges.
+- **Solids** — flat unlit face fill in the object's colour with edges;
+  the classic CAD shaded-solid read, especially clear in ortho panes.
+- **Wireframe** — edges only, no face fill. Picking still tests the
+  face geometry, so object/face/vertex/edge selection and dragging
+  work exactly as in the other modes.
+
+Rendering mode belongs to the pane, not the view: changing a pane's
+view keeps its mode. Defaults are Solids in the three stacked panes and
+Rendered in the large pane. Selection/hover highlights (accent edges,
+tinted fill, face/edge/vertex overlays) stay legible in all three
+modes. Each pane keeps its own camera (ortho zoom/pan, perspective
+orbit) and editing works in every pane.
+
+Click a pane to make it the active pane (accent frame + lit dot in its
+header). The toolbar view buttons, keys `1` Front, `2` Right, `3` Rear,
+`4` Left, `5` Top, `6` Perspective, `F` (frame scene) and the reference
+panel all act on the active pane / its view type.
+
+Separators: drag the vertical separator to resize the left column vs
+the large pane; drag either horizontal separator to resize the two
+stacked panes it divides. Double-click the vertical separator to reset
+to 50/50; double-click a horizontal separator to equalize the two panes
+it divides (the third pane is untouched — double-click both for equal
+thirds). Panes can't be dragged below a usable minimum (180px wide,
+120px tall, shrinking proportionally on very small windows). A focused
+separator also responds to arrow keys (nudge) and Enter (reset). Pane
+view choices, rendering modes, separator positions and the active pane
+are remembered in `localStorage` across reloads (layouts saved before
+rendering modes existed load with the default modes); double-click
+resets are the way back to separator defaults. On narrow screens the
+right panel moves to a strip along the bottom so the panes keep usable
+width.
+
+Navigation per pane: mouse wheel zooms (to the cursor in ortho views).
+Pan with middle/right-drag or Space-drag; in Perspective,
+right/middle/Alt-drag orbits and left-drag still edits.
+
+Edit modes: `O` Object, `V` Vertex, `E` Edge, `A` Face (or the tool
+panel). Hover highlights; click selects; drag pulls:
+
+- Object mode: drag moves the object (or group) in the view plane;
+  Shift-click adds to the selection (Shift-clicking a selected object
+  toggles it back out), and Shift-drag adds the object if needed and
+  moves the whole selection together. `PageUp`/`PageDown` move up/down by
+  one grid cell (Shift for a tenth). Inspector has numeric X/Y/Z position
+  and rotation (degrees) plus Move Up/Down buttons.
+- Vertex/Edge mode: drag vertices/edges in the view plane. Adjacent
+  faces follow because vertices are shared. In Perspective, dragging
+  happens on a camera-facing plane (no snapping there).
+- Face mode: click a face, then Split (`S`) divides it across the
+  midpoints of two opposite edges — midpoints propagate into neighbouring
+  faces so the mesh stays watertight — or Extrude (`X`) pushes it along
+  its normal by the distance in the tool panel (negative = inward).
+  Dragging in Face mode moves the object; Shift-dragging moves the
+  whole selection (adding the face's object first if needed).
+
+Grid: cell size (default 1 m) and snap toggle in the tool panel; every
+ortho pane draws its own grid. With snapping on, dragged
+vertices/edges/objects land on grid points of the pane's ortho view;
+axis lines are coloured X red, Y green, Z blue.
+
+Objects: Add Box (`B`), Sphere (`P`), Cylinder (`C`) — all editable
+shared-vertex meshes — Duplicate (`Ctrl+D`), Delete (`Del`). Group two
+or more top-level items with `Ctrl+G` (Shift-click to select several, in
+the viewport or outliner); groups move/rotate as a unit and Ungroup
+(`Ctrl+Shift+G`) restores children with world transforms preserved.
+Clicking a grouped object in the viewport selects its group; the
+outliner can select a child inside a group.
+
+Masks: select an object and set **Mask for** in the inspector to another
+object or group. The mask is a non-destructive render modifier: in
+panes set to Rendered, the target is drawn as target-minus-mask-volume
+(real BSP CSG recomputed from the live transforms — e.g. a sphere
+centred in a cube, wider than the cube, leaves only the cube's corners
+with the spherical cavity visible), and the mask object itself is not
+drawn or pickable there. In Solids/Wireframe panes both objects show
+normally so the mask can be positioned: the mask ghosts translucent
+magenta in Solids (visible through its target; clicking the ghost
+selects it) and draws magenta edges in Wireframe. A group target cuts
+every object in the group; several masks can target the same
+object/group; moving/rotating/editing either side updates the cut
+immediately. Setting Mask for back to None restores normal rendering.
+Deleting a target (or ungrouping a target group) clears masks pointing
+at it; deleting a mask restores its target. Mask assignments are
+undoable and saved in Export/Import JSON. The outliner labels masks as
+"Sphere 1 — mask → Cube". Note a mask completely inside its target
+leaves the outer surface intact (the cavity is enclosed); the mask
+must reach a surface to open it. A mask that is itself masked renders
+cut by its own mask; mutual masks cut each other.
+
+Reference images: in the right panel, load a JPEG/PNG for the active
+pane's view type. It sits fixed behind the transparent canvas of every
+pane set to that view (so two Front panes share the Front reference);
+opacity, scale and X/Y offset sliders align it. Each of the six view
+types keeps its own image.
+
+Undo/redo: `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`). Export/Import JSON
+in the toolbar saves/loads the whole scene (`sed-scene.json`; scene
+files exported before the rename import unchanged).
+
+### Interface controls
+
+No OS-styled native form controls are visible anywhere in the UI.
+Every button, checkbox, drop-down, number field, slider and file
+picker is a custom element from `src/components/controls/`
+(`<sed-button>`, `<sed-checkbox>`, `<sed-select>` + `<sed-option>`,
+`<sed-input>`, `<sed-slider>`, `<sed-file-button>`, and
+`<sed-tooltip>` for icon-button tooltips in place of native `title`), each with shadow
+DOM so its look comes from the theme, not the operating system. The
+one native piece that remains is the OS file dialog itself, opened
+by `<sed-file-button>` through a hidden file input — there is no web
+API to replace that dialog.
+
+The controls follow native conventions: `value` / `checked` /
+`disabled` properties and attributes, `input` / `change` / `click`
+events (bubbling, with a `detail` payload), `focus()` / `blur()`,
+full keyboard support (arrows/Home/End/Enter/Escape/type-ahead in
+drop-downs, steppers and ArrowUp/Down in number fields, arrows on
+sliders), ARIA roles/states, and a visible focus ring. They are
+form-associated via `ElementInternals` where supported, so they
+behave correctly inside a `<form>` and with `<label>`; SED itself
+has no form submission, so that is for correctness rather than need.
+
+Theming lives in one place: the `--sed-*` custom properties in
+`css/style.css` (`:root` — `--sed-bg`, `--sed-panel`,
+`--sed-surface`, `--sed-border`, `--sed-text`, `--sed-muted`,
+`--sed-accent`, `--sed-accent-ink`, `--sed-danger`, `--sed-radius`,
+plus per-instance knobs like `--sed-button-padding` and
+`--sed-select-min-width`). The controls consume those tokens through
+their shadow trees, so a future skin (say, a late-1990s editor look)
+is a token swap in that one block, not a control rewrite.
+
+For automated tests, `window.__sed` (alias `window.__modeler`) exposes `{ store, panes,
+layout, rig, view, controller, activatePane, setPaneView,
+setPaneRenderMode }` (`rig` / `view` / `controller` are the active
+pane's). It is a test/console handle, not part of the UI.
+
+## Development
+
+Work happens through pull requests, gated by tests:
+
+1. Branch from `main`, make the change, run the tests (below).
+2. Open a PR. The `test` workflow
+   (`.github/workflows/test.yml`) runs the full unit suite; branch
+   protection requires that check to pass before merging, so a red
+   suite blocks the merge. No direct pushes to `main`.
+3. Merging to `main` deploys to GitHub Pages
+   (https://musejjdsa.github.io/sed/) via
+   `.github/workflows/pages.yml`, which runs the same test job first
+   and only deploys if it passes. Only the app (`index.html`, `css/`,
+   `src/`) is published.
+
+Versioning: `src/version.js` is the single source of truth; the
+version link at the bottom of the left column points at
+`https://github.com/musejjdsa/sed/releases/tag/vX.Y.Z`. To cut a
+release, bump `VERSION` in `src/version.js` and `"version"` in
+`package.json` together (a unit test fails if they drift), merge via
+PR, then tag `vX.Y.Z` and create the GitHub release for that tag.
+
+## Tests
+
+```powershell
+npm test        # same as: node --test
+```
+
+Node 22+; there are no dependencies to install.
+
+Covers the pure model layer (box/sphere/cylinder topology, watertightness
+and volumes, snap math, split watertightness and vertex counts, extrude
+volume/face counts, matrix round-trips, group/ungroup world-transform
+preservation, duplicate/delete, serialization round-trip), mask CSG
+(cube-minus-sphere volume and cavity, protruding/disjoint/containing/
+multiple masks, mask assignment clearing and remapping), the pure
+layout math (separator drag clamps, double-click reset semantics,
+minimum pane sizes, stored-layout normalization), render-mode
+defaults/normalization (including layouts saved before render modes
+existed) and the version sync between `src/version.js` and
+`package.json`.
+
+## Known limitations
+
+- Grouping applies to top-level items (no nested group creation from
+  inside a group, though duplicated groups keep their subtree).
+- Inspector position/rotation are local to the parent group.
+- Reference image alignment is screen-space (scale/offset sliders), not
+  calibrated to world units; it does not track pan/zoom.
+- No scale tool, no vertex weld/delete, no materials beyond flat colour.
+- Mask CSG recomputes on every change in Rendered panes (cached on the
+  exact world geometry); a sphere mask takes tens of milliseconds, so
+  dragging with several high-segment masks can feel steppy in Rendered
+  panes. Coplanar/tangent mask surfaces can produce small artefacts.
+  The cut result keeps the target's clipped edges but no rim outline
+  where the mask surface meets the target.
+- Camera positions are not persisted (only the layout is); panes frame
+  the scene on load. Reference images are not persisted either.

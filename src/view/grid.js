@@ -1,0 +1,93 @@
+// Configurable grid drawn in the current orthographic view plane (through
+// the world origin). Lines sit on multiples of the cell size so they match
+// the snapping lattice exactly; the two axis lines through the origin are
+// coloured by world axis (X red, Y green, Z blue). When zoomed far out the
+// drawn step doubles until the line count is sane — lines stay on cell
+// multiples, so snapping still aligns with a subset of drawn lines.
+
+import * as THREE from 'three';
+
+const AXIS_COLORS = ['#e5534b', '#57c785', '#4f8ff7'];
+const MINOR = new THREE.Color('#3a4152');
+const MAJOR = new THREE.Color('#59637a');
+
+const lineSegments = (positions, colors) => {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  const material = new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false,
+  });
+  return new THREE.LineSegments(geometry, material);
+};
+
+export const buildGrid = ({ def, center, frustumHeight, aspect, cell }) => {
+  const group = new THREE.Group();
+  if (!(cell > 0)) return group;
+  const u = new THREE.Vector3(...def.u);
+  const v = new THREE.Vector3(...def.v);
+  const halfH = frustumHeight / 2;
+  const halfW = halfH * aspect;
+  const centreU = center.dot(u);
+  const centreV = center.dot(v);
+
+  // Drawn step: cell, doubled until at most ~160 lines span the view.
+  let step = cell;
+  while ((2 * Math.max(halfW, halfH)) / step > 160) step *= 2;
+  const majorEvery = Math.max(1, Math.round((cell * 5) / step));
+
+  const positions = [];
+  const colors = [];
+  const pushLine = (from, to, color) => {
+    positions.push(from.x, from.y, from.z, to.x, to.y, to.z);
+    colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+  };
+  // Point in the grid plane from (u, v) coordinates. The plane passes
+  // through the origin, so the third coordinate is 0.
+  const at = (cu, cv) => new THREE.Vector3()
+    .addScaledVector(u, cu)
+    .addScaledVector(v, cv);
+
+  const firstU = Math.floor((centreU - halfW) / step);
+  const lastU = Math.ceil((centreU + halfW) / step);
+  const firstV = Math.floor((centreV - halfH) / step);
+  const lastV = Math.ceil((centreV + halfH) / step);
+
+  for (let i = firstU; i <= lastU; i += 1) {
+    const cu = i * step;
+    if (cu === 0) continue; // axis line drawn separately, on top
+    pushLine(at(cu, centreV - halfH), at(cu, centreV + halfH),
+      i % majorEvery === 0 ? MAJOR : MINOR);
+  }
+  for (let i = firstV; i <= lastV; i += 1) {
+    const cv = i * step;
+    if (cv === 0) continue;
+    pushLine(at(centreU - halfW, cv), at(centreU + halfW, cv),
+      i % majorEvery === 0 ? MAJOR : MINOR);
+  }
+  group.add(lineSegments(positions, colors));
+
+  // Axis lines: u = 0 is the v axis, v = 0 is the u axis.
+  const axisPositions = [];
+  const axisColors = [];
+  const pushAxis = (from, to, axisIndex) => {
+    const color = new THREE.Color(AXIS_COLORS[axisIndex]);
+    axisPositions.push(from.x, from.y, from.z, to.x, to.y, to.z);
+    axisColors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+  };
+  pushAxis(at(0, centreV - halfH), at(0, centreV + halfH), def.vAxis);
+  pushAxis(at(centreU - halfW, 0), at(centreU + halfW, 0), def.uAxis);
+  const axes = lineSegments(axisPositions, axisColors);
+  axes.material.opacity = 1;
+  group.add(axes);
+  return group;
+};
+
+// Dispose geometries/materials of a removed grid (or any subtree).
+export const disposeObject = (object) => {
+  object.traverse((child) => {
+    child.geometry?.dispose();
+    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    materials.forEach((m) => m?.dispose());
+  });
+};

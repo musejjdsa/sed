@@ -1,0 +1,408 @@
+// <modeler-app> — top-level layout and wiring. Owns the Store and the
+// four view panes (three stacked on the left, one large on the right;
+// see src/view/layout.js for the pure separator math). Each pane has its
+// own CameraRig, ThreeView (renderer) and Controller, so zoom/pan/orbit
+// and editing are independent per pane. Clicking a pane makes it active:
+// keyboard shortcuts, the toolbar view buttons, Frame and the reference
+// panel then act on that pane / its view type. Pane view choices,
+// rendering modes, separator positions and the active pane persist in
+// localStorage.
+
+import { Store, VIEWS } from '../app/store.js';
+import { Controller, MODE_HINTS } from '../app/controller.js';
+import { CameraRig } from '../view/cameras.js';
+import { ThreeView } from '../view/three-view.js';
+import {
+  SEPARATOR_PX, clampColumnFraction, clampRowFractions, normalizeLayout,
+  resetColumnFraction, resetRowPair, resizeRows,
+} from '../view/layout.js';
+import { isRenderMode } from '../view/render-modes.js';
+import { RELEASE_URL, VERSION } from '../version.js';
+
+// Internal key kept from before the rename to SED so saved layouts
+// survive; it is never shown in the UI.
+const LAYOUT_STORAGE_KEY = 'ortho-modeler-layout-v1';
+
+const loadLayout = () => {
+  try {
+    return normalizeLayout(
+      JSON.parse(localStorage.getItem(LAYOUT_STORAGE_KEY)), VIEWS,
+    );
+  } catch {
+    return normalizeLayout(null, VIEWS); // storage unavailable / corrupt
+  }
+};
+
+export class ModelerApp extends HTMLElement {
+  connectedCallback() {
+    if (this.store) return; // already wired
+    this.innerHTML = `
+      <header>
+        <h1>SED</h1>
+        <view-toolbar></view-toolbar>
+      </header>
+      <main>
+        <div class="left-column">
+          <tool-panel></tool-panel>
+          <footer class="version-footer">
+            <sed-tooltip text="SED v${VERSION} — release notes">
+              <a class="version-link" href="${RELEASE_URL}"
+                target="_blank" rel="noopener noreferrer">v${VERSION}</a>
+            </sed-tooltip>
+          </footer>
+        </div>
+        <section class="viewport-wrap">
+          <div class="pane-layout" data-pane-layout>
+            <div class="pane-column" data-pane-column></div>
+            <div class="separator separator-vertical" data-separator="column"
+              role="separator" aria-orientation="vertical" tabindex="0"
+              title="Drag to resize · double-click to reset to 50/50"></div>
+            <!-- large pane appended here -->
+          </div>
+          <div class="status-bar" data-status></div>
+        </section>
+        <aside>
+          <scene-outliner></scene-outliner>
+          <inspector-panel></inspector-panel>
+          <reference-panel></reference-panel>
+        </aside>
+      </main>`;
+
+    this.store = new Store();
+    this.layout = loadLayout();
+    this.layoutEl = this.querySelector('[data-pane-layout]');
+    this.columnEl = this.querySelector('[data-pane-column]');
+    this.panes = this.buildPanes();
+    this.buildSeparators();
+    this.applyLayout();
+    // Effective pane minimums depend on the layout area size, so
+    // re-apply when it changes (window resize, panels wrapping).
+    new ResizeObserver(() => this.applyLayout()).observe(this.layoutEl);
+
+    for (const selector of ['view-toolbar', 'tool-panel', 'scene-outliner',
+      'inspector-panel', 'reference-panel']) {
+      this.querySelector(selector).store = this.store;
+    }
+
+    this.addEventListener('pane-activate', ({ detail }) => {
+      this.activatePane(detail.paneId);
+    });
+    this.addEventListener('pane-view-change', ({ detail }) => {
+      this.activatePane(detail.paneId);
+      this.setPaneView(detail.paneId, detail.view);
+    });
+    this.addEventListener('pane-render-mode-change', ({ detail }) => {
+      this.activatePane(detail.paneId);
+      this.setPaneRenderMode(detail.paneId, detail.renderMode);
+    });
+    this.addEventListener('pane-zoom', ({ detail }) => {
+      const pane = this.panes[detail.paneId];
+      pane.rig.zoom(detail.factor);
+      pane.view.rebuildGrid();
+      pane.view.rebuildOverlay();
+      pane.view.requestRender();
+    });
+    this.addEventListener('pane-frame', ({ detail }) => {
+      this.panes[detail.paneId].controller.frame();
+    });
+    this.addEventListener('set-active-view', ({ detail }) => {
+      this.setPaneView(this.layout.activePane, detail.view);
+    });
+    this.addEventListener('frame', () => this.activePane().controller.frame());
+    this.addEventListener('export-scene', () => this.exportScene());
+    this.addEventListener('import-scene', ({ detail }) => {
+      try {
+        this.store.importScene(detail.text);
+        this.activePane().controller.frame();
+      } catch (error) {
+        this.store.setStatus(`Import failed: ${error.message}`);
+      }
+    });
+
+    this.store.addEventListener('change', ({ detail }) => this.onStoreChange(detail.kind));
+    this.activatePane(this.layout.activePane, { force: true });
+    this.updateReferences();
+    this.updateStatus(MODE_HINTS[this.store.mode]);
+
+    // Frame the starter scene in every pane once sizes are known, so the
+    // small stacked panes don't start zoomed far out.
+    requestAnimationFrame(() => {
+      for (const pane of this.panes) {
+        pane.view.resize();
+        pane.controller.frame();
+      }
+    });
+
+    // Small handle for automated tests / console tinkering (documented in
+    // the README). Not part of the modelling UI. `rig`/`view`/`controller`
+    // are the active pane's, as in the single-view version.
+    const app = this;
+    window.__sed = window.__modeler = {
+      store: this.store,
+      panes: this.panes,
+      get layout() { return app.layout; },
+      get rig() { return app.activePane().rig; },
+      get view() { return app.activePane().view; },
+      get controller() { return app.activePane().controller; },
+      activatePane: (id) => this.activatePane(id),
+      setPaneView: (id, view) => this.setPaneView(id, view),
+      setPaneRenderMode: (id, mode) => this.setPaneRenderMode(id, mode),
+    };
+  }
+
+  // --- panes ------------------------------------------------------------------
+  buildPanes() {
+    return this.layout.views.map((viewType, id) => {
+      const element = document.createElement('view-pane');
+      element.paneId = id;
+      element.dataset.pane = id;
+      // Panes 0–2 stack in the left column, pane 3 is the large right one.
+      if (id < 3) this.columnEl.append(element);
+      else this.layoutEl.append(element);
+      element.setViewType(viewType);
+      const renderMode = this.layout.renderModes[id];
+      element.setRenderMode(renderMode);
+
+      const rig = new CameraRig();
+      rig.setView(viewType);
+      const view = new ThreeView(element.canvasHost, this.store, rig, renderMode);
+      const controller = new Controller(element.viewport, this.store, rig, view, {
+        onActivate: () => this.activatePane(id),
+        isActive: () => this.layout.activePane === id,
+        setView: (newView) => this.setPaneView(id, newView),
+      });
+      return { id, element, rig, view, controller, viewType, renderMode };
+    });
+  }
+
+  activePane() {
+    return this.panes[this.layout.activePane];
+  }
+
+  activatePane(id, { force = false } = {}) {
+    if (!this.panes[id]) return;
+    const changed = this.layout.activePane !== id;
+    this.layout.activePane = id;
+    for (const pane of this.panes) pane.element.setActive(pane.id === id);
+    // Panels (reference image, toolbar highlight) follow the active
+    // pane's view type through the store.
+    this.store.setView(this.panes[id].viewType);
+    if (changed || force) {
+      this.updateStatus(MODE_HINTS[this.store.mode]);
+      this.saveLayout();
+    }
+  }
+
+  setPaneView(id, viewType) {
+    const pane = this.panes[id];
+    if (!pane || !VIEWS.includes(viewType)) return;
+    pane.viewType = viewType;
+    this.layout.views[id] = viewType;
+    pane.element.setViewType(viewType);
+    pane.rig.setView(viewType);
+    pane.view.rebuildGrid();
+    pane.view.rebuildOverlay();
+    pane.view.requestRender();
+    pane.element.updateReference(this.store.references[viewType]);
+    if (id === this.layout.activePane) this.store.setView(viewType);
+    this.saveLayout();
+  }
+
+  // Rendering mode belongs to the pane (not its view type): changing
+  // the view keeps the mode, and each pane's mode persists with the
+  // layout.
+  setPaneRenderMode(id, mode) {
+    const pane = this.panes[id];
+    if (!pane || !isRenderMode(mode)) return;
+    pane.renderMode = mode;
+    this.layout.renderModes[id] = mode;
+    pane.element.setRenderMode(mode);
+    pane.view.setRenderMode(mode);
+    this.saveLayout();
+  }
+
+  // --- separators ---------------------------------------------------------------
+  buildSeparators() {
+    // Horizontal separators sit between the stacked panes (after pane 0
+    // and pane 1 in the column).
+    [0, 1].forEach((index) => {
+      const separator = document.createElement('div');
+      separator.className = 'separator separator-horizontal';
+      separator.dataset.separator = `row-${index}`;
+      separator.setAttribute('role', 'separator');
+      separator.setAttribute('aria-orientation', 'horizontal');
+      separator.tabIndex = 0;
+      separator.title = 'Drag to resize · double-click to equalize these two panes';
+      this.panes[index].element.after(separator);
+      this.wireSeparator(separator, {
+        drag: (event, start) => {
+          const available = this.columnEl.clientHeight - 2 * SEPARATOR_PX;
+          if (available <= 0) return;
+          const delta = (event.clientY - start.y) / available;
+          this.layout.rowFractions = resizeRows(
+            start.rowFractions, index, delta, available,
+          );
+          this.applyLayout();
+        },
+        reset: () => {
+          this.layout.rowFractions = resetRowPair(this.layout.rowFractions, index);
+        },
+        nudge: (direction) => {
+          const available = this.columnEl.clientHeight - 2 * SEPARATOR_PX;
+          this.layout.rowFractions = resizeRows(
+            this.layout.rowFractions, index, direction * 0.02, available,
+          );
+        },
+      });
+    });
+
+    const columnSeparator = this.querySelector('[data-separator="column"]');
+    this.wireSeparator(columnSeparator, {
+      drag: (event) => {
+        const rect = this.layoutEl.getBoundingClientRect();
+        const available = rect.width - SEPARATOR_PX;
+        if (available <= 0) return;
+        const offset = event.clientX - rect.left - SEPARATOR_PX / 2;
+        this.layout.columnFraction = clampColumnFraction(offset / available, available);
+        this.applyLayout();
+      },
+      reset: () => { this.layout.columnFraction = resetColumnFraction(); },
+      nudge: (direction) => {
+        const available = this.layoutEl.clientWidth - SEPARATOR_PX;
+        this.layout.columnFraction = clampColumnFraction(
+          this.layout.columnFraction + direction * 0.02, available,
+        );
+      },
+    });
+  }
+
+  // Shared separator behaviour: drag to resize, double-click to reset,
+  // arrow keys to nudge (Enter resets) when focused.
+  wireSeparator(separator, { drag, reset, nudge }) {
+    let lastPointerDown = 0;
+    separator.addEventListener('pointerdown', (event) => {
+      separator.focus();
+      // Double-click reset, detected manually: preventDefault-free
+      // pointer handling plus capture makes the native dblclick
+      // unreliable here. The dblclick listener below is a backstop;
+      // both resets are idempotent.
+      const now = performance.now();
+      if (now - lastPointerDown < 450) {
+        lastPointerDown = 0;
+        reset();
+        this.applyLayout();
+        this.saveLayout();
+        return;
+      }
+      lastPointerDown = now;
+      separator.setPointerCapture(event.pointerId);
+      const start = {
+        x: event.clientX,
+        y: event.clientY,
+        rowFractions: [...this.layout.rowFractions],
+      };
+      const onMove = (moveEvent) => drag(moveEvent, start);
+      const onUp = () => {
+        separator.removeEventListener('pointermove', onMove);
+        separator.removeEventListener('pointerup', onUp);
+        separator.removeEventListener('pointercancel', onUp);
+        this.saveLayout();
+      };
+      separator.addEventListener('pointermove', onMove);
+      separator.addEventListener('pointerup', onUp);
+      separator.addEventListener('pointercancel', onUp);
+    });
+    separator.addEventListener('dblclick', () => {
+      reset();
+      this.applyLayout();
+      this.saveLayout();
+    });
+    separator.addEventListener('keydown', (event) => {
+      const horizontal = separator.getAttribute('aria-orientation') === 'horizontal';
+      const keys = horizontal
+        ? { ArrowUp: -1, ArrowDown: 1 }
+        : { ArrowLeft: -1, ArrowRight: 1 };
+      if (event.key in keys) {
+        event.preventDefault();
+        nudge(keys[event.key]);
+        this.applyLayout();
+        this.saveLayout();
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        reset();
+        this.applyLayout();
+        this.saveLayout();
+      }
+    });
+  }
+
+  // Fractions become flex-grow shares (basis 0), so pane sizes stay
+  // proportional when the window resizes. Each pane's ResizeObserver
+  // then resizes its renderer/camera.
+  applyLayout() {
+    // Stored fractions are clamped to the current area for display, so a
+    // layout saved on a big screen can't crush a pane on a small one;
+    // the stored values themselves are left alone.
+    const columnFraction = clampColumnFraction(
+      this.layout.columnFraction, this.layoutEl.clientWidth - SEPARATOR_PX,
+    );
+    const rowFractions = clampRowFractions(
+      this.layout.rowFractions, this.columnEl.clientHeight - 2 * SEPARATOR_PX,
+    );
+    this.columnEl.style.flex = `${columnFraction} 1 0px`;
+    this.panes[3].element.style.flex = `${1 - columnFraction} 1 0px`;
+    rowFractions.forEach((fraction, i) => {
+      this.panes[i].element.style.flex = `${fraction} 1 0px`;
+    });
+  }
+
+  saveLayout() {
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(this.layout));
+    } catch {
+      // Storage full/blocked: layout just won't persist.
+    }
+  }
+
+  // --- store changes --------------------------------------------------------------
+  onStoreChange(kind) {
+    if (kind === 'view') {
+      this.updateReferences();
+      this.updateStatus(MODE_HINTS[this.store.mode]);
+    } else if (kind === 'mode') {
+      for (const pane of this.panes) pane.view.rebuild();
+      this.updateStatus(MODE_HINTS[this.store.mode]);
+    } else if (kind === 'scene' || kind === 'selection') {
+      for (const pane of this.panes) pane.view.rebuild();
+    } else if (kind === 'grid') {
+      for (const pane of this.panes) pane.view.rebuildGrid();
+    } else if (kind === 'reference') {
+      this.updateReferences();
+    } else if (kind === 'status') {
+      this.updateStatus(this.store.status);
+    }
+  }
+
+  updateStatus(text) {
+    this.querySelector('[data-status]').textContent = text;
+  }
+
+  // Reference images are keyed by view type, so every pane showing that
+  // view type displays the same image.
+  updateReferences() {
+    for (const pane of this.panes) {
+      pane.element.updateReference(this.store.references[pane.viewType]);
+    }
+  }
+
+  exportScene() {
+    const blob = new Blob([this.store.exportScene()], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'sed-scene.json';
+    link.click();
+    URL.revokeObjectURL(url);
+    this.store.setStatus('Scene exported as JSON');
+  }
+}

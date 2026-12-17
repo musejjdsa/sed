@@ -1,0 +1,355 @@
+// Central application state + actions. The store owns the scene model,
+// selection, edit mode, grid settings, per-view reference images and the
+// undo history. `view` is the ACTIVE pane's view type (the four panes
+// themselves live in modeler-app; see src/view/layout.js) — panels such
+// as the reference panel act on it. Components and the view subscribe to 'change' events whose
+// detail.kind says what moved ('scene', 'selection', 'view', 'mode',
+// 'grid', 'reference', 'status', 'history') so they can re-render cheaply.
+
+import {
+  createStarterScene, addBox, addSphere, addCylinder, groupNodes, ungroupNode,
+  duplicateNode, deleteNode,
+  translateNodeWorld, serializeScene, deserializeScene, descendantsOf, parentOf,
+} from '../model/scene-model.js';
+import { splitFace, extrudeFace } from '../model/operations.js';
+
+export const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
+export const MODES = ['object', 'vertex', 'edge', 'face'];
+
+const emptySelection = () => ({ nodes: [], vertex: null, edge: null, face: null });
+
+export class Store extends EventTarget {
+  constructor() {
+    super();
+    this.scene = createStarterScene();
+    this.view = 'perspective'; // active pane's view; app syncs on startup
+    this.mode = 'object';
+    this.selection = emptySelection();
+    this.grid = { cell: 1, snap: true };
+    this.extrudeDistance = 1;
+    this.references = Object.fromEntries(VIEWS.map((v) => [v, null]));
+    this.status = '';
+    this.undoStack = [];
+    this.redoStack = [];
+  }
+
+  emit(kind) {
+    this.dispatchEvent(new CustomEvent('change', { detail: { kind } }));
+  }
+
+  setStatus(text) {
+    this.status = text;
+    this.emit('status');
+  }
+
+  // --- view / mode / grid ---------------------------------------------------
+  setView(view) {
+    if (!VIEWS.includes(view) || view === this.view) return;
+    this.view = view;
+    this.emit('view');
+  }
+
+  setMode(mode) {
+    if (!MODES.includes(mode) || mode === this.mode) return;
+    this.mode = mode;
+    this.selection = { ...this.selection, vertex: null, edge: null, face: null };
+    this.emit('mode');
+    this.emit('selection');
+  }
+
+  setGrid(patch) {
+    this.grid = { ...this.grid, ...patch };
+    this.emit('grid');
+  }
+
+  setExtrudeDistance(distance) {
+    this.extrudeDistance = distance;
+    this.emit('grid'); // tool panel re-renders its inputs on grid changes
+  }
+
+  // --- selection --------------------------------------------------------------
+  selectNodes(ids, { additive = false } = {}) {
+    const nodes = additive
+      ? [...new Set([...this.selection.nodes, ...ids])]
+      : [...ids];
+    this.selection = { nodes, vertex: null, edge: null, face: null };
+    this.emit('selection');
+  }
+
+  // Add a node to the selection without dropping what's already
+  // selected (Shift+drag in the viewport). Keeps the selection free
+  // of ancestor/descendant duplicates: adding a group drops its
+  // already-selected children (the group covers them), and adding a
+  // node whose ancestor is already selected is a no-op for the node
+  // list. `element` ({kind:'face'|'vertex'|'edge', ...}) optionally
+  // sets the element selection at the same time.
+  addNodeToSelection(id, element = null) {
+    const covered = this.selection.nodes.some(
+      (selected) => selected !== id
+        && descendantsOf(this.scene, selected).includes(id),
+    );
+    const nodes = covered || this.selection.nodes.includes(id)
+      ? [...this.selection.nodes]
+      : [...this.selection.nodes.filter(
+        (selected) => !descendantsOf(this.scene, id).includes(selected),
+      ), id];
+    const { kind, ...rest } = element ?? {};
+    this.selection = {
+      nodes,
+      vertex: kind === 'vertex' ? rest : null,
+      edge: kind === 'edge' ? rest : null,
+      face: kind === 'face' ? rest : null,
+    };
+    this.emit('selection');
+  }
+
+  toggleNode(id) {
+    const nodes = this.selection.nodes.includes(id)
+      ? this.selection.nodes.filter((n) => n !== id)
+      : [...this.selection.nodes, id];
+    this.selection = { nodes, vertex: null, edge: null, face: null };
+    this.emit('selection');
+  }
+
+  clearSelection() {
+    this.selection = emptySelection();
+    this.emit('selection');
+  }
+
+  // Element selection (vertex/edge/face) also selects the owning object.
+  selectElement(kind, element) {
+    this.selection = {
+      nodes: element ? [element.nodeId] : this.selection.nodes,
+      vertex: kind === 'vertex' ? element : null,
+      edge: kind === 'edge' ? element : null,
+      face: kind === 'face' ? element : null,
+    };
+    this.emit('selection');
+  }
+
+  pruneSelection() {
+    const exists = (id) => Boolean(this.scene.nodes[id]);
+    const sel = this.selection;
+    sel.nodes = sel.nodes.filter(exists);
+    for (const kind of ['vertex', 'edge', 'face']) {
+      const el = sel[kind];
+      if (!el) continue;
+      const node = this.scene.nodes[el.nodeId];
+      const valid = node?.kind === 'object' && (
+        kind === 'vertex' ? el.index < node.mesh.vertices.length
+          : kind === 'face' ? el.index < node.mesh.faces.length
+            : el.a < node.mesh.vertices.length && el.b < node.mesh.vertices.length
+      );
+      if (!valid) sel[kind] = null;
+    }
+  }
+
+  // --- history ------------------------------------------------------------------
+  // Call before a mutation (once per drag / action) to make it undoable.
+  beginHistory() {
+    this.undoStack.push(serializeScene(this.scene));
+    if (this.undoStack.length > 100) this.undoStack.shift();
+    this.redoStack = [];
+    this.emit('history');
+  }
+
+  undo() {
+    if (!this.undoStack.length) return;
+    this.redoStack.push(serializeScene(this.scene));
+    this.scene = deserializeScene(this.undoStack.pop());
+    this.pruneSelection();
+    this.emit('scene');
+    this.emit('selection');
+    this.emit('history');
+  }
+
+  redo() {
+    if (!this.redoStack.length) return;
+    this.undoStack.push(serializeScene(this.scene));
+    this.scene = deserializeScene(this.redoStack.pop());
+    this.pruneSelection();
+    this.emit('scene');
+    this.emit('selection');
+    this.emit('history');
+  }
+
+  // Run a scene mutation as one undoable step.
+  mutate(fn) {
+    this.beginHistory();
+    const result = fn(this.scene);
+    this.pruneSelection();
+    this.emit('scene');
+    this.emit('selection');
+    return result;
+  }
+
+  // Mutation during a drag: history was already begun at drag start.
+  mutateTransient(fn) {
+    fn(this.scene);
+    this.emit('scene');
+  }
+
+  // --- scene actions --------------------------------------------------------------
+  addBox() { return this.addPrimitive(addBox); }
+
+  addSphere() { return this.addPrimitive(addSphere); }
+
+  addCylinder() { return this.addPrimitive(addCylinder); }
+
+  addPrimitive(factory) {
+    const offset = (Object.keys(this.scene.nodes).length % 5) * 0.5;
+    const id = this.mutate((scene) => factory(scene, { position: [offset, 1, offset] }));
+    this.selectNodes([id]);
+    this.setStatus(`Added ${this.scene.nodes[id].name}`);
+    return id;
+  }
+
+  // Make an object a mask for a target object/group (or clear with
+  // null). Rendered panes then draw target-minus-mask and hide the
+  // mask; Solids/Wireframe keep showing both for positioning.
+  setMaskFor(maskId, targetId) {
+    const mask = this.scene.nodes[maskId];
+    if (mask?.kind !== 'object') return;
+    if (targetId && (targetId === maskId || !this.scene.nodes[targetId])) return;
+    if ((mask.maskFor ?? null) === (targetId ?? null)) return;
+    this.mutate((scene) => { scene.nodes[maskId].maskFor = targetId ?? null; });
+    this.setStatus(targetId
+      ? `${mask.name} is now a mask for ${this.scene.nodes[targetId].name} `
+        + '(cut shown in Rendered panes)'
+      : `${mask.name} is no longer a mask`);
+  }
+
+  duplicateSelected() {
+    const [first] = this.selection.nodes;
+    if (!first) return;
+    const id = this.mutate((scene) => duplicateNode(scene, first));
+    this.selectNodes([id]);
+    this.setStatus(`Duplicated to ${this.scene.nodes[id].name}`);
+  }
+
+  deleteSelected() {
+    if (!this.selection.nodes.length) return;
+    const ids = [...this.selection.nodes];
+    this.mutate((scene) => ids.forEach((id) => {
+      if (scene.nodes[id]) deleteNode(scene, id);
+    }));
+    this.clearSelection();
+    this.setStatus(`Deleted ${ids.length} item${ids.length > 1 ? 's' : ''}`);
+  }
+
+  groupSelected() {
+    try {
+      const id = this.mutate((scene) => groupNodes(scene, this.selection.nodes));
+      this.selectNodes([id]);
+      this.setStatus(`Grouped into ${this.scene.nodes[id].name}`);
+    } catch (error) {
+      this.setStatus(error.message);
+    }
+  }
+
+  ungroupSelected() {
+    const [first] = this.selection.nodes;
+    if (!first || this.scene.nodes[first]?.kind !== 'group') {
+      this.setStatus('Select a group to ungroup');
+      return;
+    }
+    const children = this.mutate((scene) => ungroupNode(scene, first));
+    this.selectNodes(children);
+    this.setStatus('Ungrouped');
+  }
+
+  splitSelectedFace() {
+    const face = this.selection.face;
+    if (!face) {
+      this.setStatus('Select a face first (Face mode), then Split');
+      return;
+    }
+    const node = this.scene.nodes[face.nodeId];
+    try {
+      const { newFaceIndices } = this.mutate((scene) => {
+        const result = splitFace(scene.nodes[face.nodeId].mesh, face.index);
+        scene.nodes[face.nodeId].mesh = result.mesh;
+        return result;
+      });
+      this.selectElement('face', { nodeId: face.nodeId, index: newFaceIndices[0] });
+      this.setStatus(`Split a face of ${node.name} — new vertices/edges are pullable`);
+    } catch (error) {
+      this.setStatus(error.message);
+    }
+  }
+
+  extrudeSelectedFace() {
+    const face = this.selection.face;
+    if (!face) {
+      this.setStatus('Select a face first (Face mode), then Extrude');
+      return;
+    }
+    try {
+      const { capFaceIndex } = this.mutate((scene) => {
+        const result = extrudeFace(
+          scene.nodes[face.nodeId].mesh, face.index, this.extrudeDistance,
+        );
+        scene.nodes[face.nodeId].mesh = result.mesh;
+        return result;
+      });
+      this.selectElement('face', { nodeId: face.nodeId, index: capFaceIndex });
+      this.setStatus(`Extruded ${this.extrudeDistance}m along the face normal`);
+    } catch (error) {
+      this.setStatus(error.message);
+    }
+  }
+
+  // Numeric transform edit from the inspector (local position / rotation).
+  setNodeTransform(id, { position, rotationDeg }) {
+    this.mutate((scene) => {
+      if (position) scene.nodes[id].position = [...position];
+      if (rotationDeg) scene.nodes[id].rotationDeg = [...rotationDeg];
+    });
+  }
+
+  moveSelectedWorld(delta) {
+    if (!this.selection.nodes.length) return;
+    this.mutate((scene) => {
+      for (const id of this.selection.nodes) translateNodeWorld(scene, id, delta);
+    });
+  }
+
+  // Root ancestor of a node (itself when already at the root).
+  rootAncestorOf(id) {
+    let current = id;
+    let parent = parentOf(this.scene, current);
+    while (parent) {
+      current = parent;
+      parent = parentOf(this.scene, current);
+    }
+    return current;
+  }
+
+  isInSelection(id) {
+    return this.selection.nodes.some(
+      (selected) => selected === id || descendantsOf(this.scene, selected).includes(id),
+    );
+  }
+
+  // --- reference images ---------------------------------------------------------
+  setReference(view, patch) {
+    const current = this.references[view]
+      ?? { dataUrl: null, opacity: 0.5, scale: 1, offsetX: 0, offsetY: 0 };
+    this.references[view] = patch === null ? null : { ...current, ...patch };
+    this.emit('reference');
+  }
+
+  // --- import / export ------------------------------------------------------------
+  exportScene() {
+    return serializeScene(this.scene);
+  }
+
+  importScene(json) {
+    const scene = deserializeScene(json); // throws on bad input, scene untouched
+    this.beginHistory();
+    this.scene = scene;
+    this.clearSelection();
+    this.emit('scene');
+    this.setStatus('Scene imported');
+  }
+}

@@ -1,0 +1,13 @@
+# Dependencies / build output (SED has no build step; dist/ is
+# assembled by the Pages workflow)
+node_modules/
+dist/
+
+# Local working files: verification screenshots and reference
+# images are not part of the repo
+preview/
+reference/
+
+# OS / editor noise
+.DS_Store
+*.log

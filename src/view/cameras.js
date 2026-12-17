@@ -1,0 +1,164 @@
+// Camera rig: five orthographic views (Front/Right/Rear/Left/Top) plus a
+// free perspective camera. Orthographic views are defined by the world axes
+// that span the screen: `u` points right, `v` points up, and dragging /
+// snapping happen in that plane. Y is up in the world.
+
+import * as THREE from 'three';
+
+const AXIS = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+const neg = (v) => v.map((c) => -c);
+
+export const VIEW_DEFS = {
+  front: { label: 'Front', key: '1', u: AXIS.x, v: AXIS.y, uAxis: 0, vAxis: 1 },
+  right: { label: 'Right', key: '2', u: neg(AXIS.z), v: AXIS.y, uAxis: 2, vAxis: 1 },
+  rear: { label: 'Rear', key: '3', u: neg(AXIS.x), v: AXIS.y, uAxis: 0, vAxis: 1 },
+  left: { label: 'Left', key: '4', u: AXIS.z, v: AXIS.y, uAxis: 2, vAxis: 1 },
+  top: { label: 'Top', key: '5', u: AXIS.x, v: neg(AXIS.z), uAxis: 0, vAxis: 2 },
+  perspective: { label: 'Perspective', key: '6' },
+};
+
+// Screen-right (u) cross screen-up (v) = direction out of the screen,
+// i.e. from the scene toward the camera.
+const outOfScreen = (def) => new THREE.Vector3(...def.u)
+  .cross(new THREE.Vector3(...def.v));
+
+export class CameraRig {
+  constructor() {
+    this.view = 'front';
+    this.aspect = 1;
+    // Orthographic state, shared by all five ortho views.
+    this.center = new THREE.Vector3(0, 1, 0);
+    this.frustumHeight = 9; // metres visible vertically
+    // Perspective orbit state.
+    this.orbitTarget = new THREE.Vector3(0, 1, 0);
+    this.orbitRadius = 12;
+    this.orbitTheta = Math.PI / 5; // azimuth
+    this.orbitPhi = Math.PI / 3.2; // polar angle from +Y
+
+    this.orthoCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 400);
+    this.perspCamera = new THREE.PerspectiveCamera(45, 1, 0.1, 400);
+    this.update();
+  }
+
+  get isOrtho() {
+    return this.view !== 'perspective';
+  }
+
+  get def() {
+    return VIEW_DEFS[this.view];
+  }
+
+  get camera() {
+    return this.isOrtho ? this.orthoCamera : this.perspCamera;
+  }
+
+  setView(view) {
+    this.view = view;
+    this.update();
+  }
+
+  setAspect(aspect) {
+    this.aspect = aspect;
+    this.update();
+  }
+
+  update() {
+    if (this.isOrtho) {
+      const halfH = this.frustumHeight / 2;
+      const halfW = halfH * this.aspect;
+      Object.assign(this.orthoCamera, {
+        left: -halfW, right: halfW, top: halfH, bottom: -halfH,
+      });
+      const out = outOfScreen(this.def);
+      this.orthoCamera.position.copy(this.center).addScaledVector(out, 100);
+      this.orthoCamera.up.set(...this.def.v);
+      this.orthoCamera.lookAt(this.center);
+      this.orthoCamera.updateProjectionMatrix();
+    } else {
+      const { orbitTarget: t, orbitRadius: r, orbitTheta: th, orbitPhi: ph } = this;
+      this.perspCamera.position.set(
+        t.x + r * Math.sin(ph) * Math.sin(th),
+        t.y + r * Math.cos(ph),
+        t.z + r * Math.sin(ph) * Math.cos(th),
+      );
+      this.perspCamera.aspect = this.aspect;
+      this.perspCamera.up.set(0, 1, 0);
+      this.perspCamera.lookAt(t);
+      this.perspCamera.updateProjectionMatrix();
+    }
+  }
+
+  // Metres per screen pixel vertically (ortho) — the drag scale factor.
+  metresPerPixel(viewportHeightPx) {
+    return this.frustumHeight / viewportHeightPx;
+  }
+
+  // Convert a screen-pixel drag delta into a world delta in the view plane.
+  screenDeltaToWorld(dxPx, dyPx, viewportHeightPx) {
+    const scale = this.metresPerPixel(viewportHeightPx);
+    const u = new THREE.Vector3(...this.def.u);
+    const v = new THREE.Vector3(...this.def.v);
+    return u.multiplyScalar(dxPx * scale).addScaledVector(v, -dyPx * scale);
+  }
+
+  pan(dxPx, dyPx, viewportHeightPx) {
+    if (this.isOrtho) {
+      // Dragging right should pull the scene right: centre moves opposite.
+      this.center.sub(this.screenDeltaToWorld(dxPx, dyPx, viewportHeightPx));
+    } else {
+      const scale = (2 * this.orbitRadius * Math.tan(THREE.MathUtils.degToRad(22.5)))
+        / viewportHeightPx;
+      const right = new THREE.Vector3().setFromMatrixColumn(this.perspCamera.matrix, 0);
+      const up = new THREE.Vector3().setFromMatrixColumn(this.perspCamera.matrix, 1);
+      this.orbitTarget.addScaledVector(right, -dxPx * scale)
+        .addScaledVector(up, dyPx * scale);
+    }
+    this.update();
+  }
+
+  orbit(dxPx, dyPx) {
+    this.orbitTheta -= dxPx * 0.005;
+    this.orbitPhi = THREE.MathUtils.clamp(this.orbitPhi - dyPx * 0.005, 0.05, Math.PI - 0.05);
+    this.update();
+  }
+
+  // Zoom by factor (>1 zooms in). For ortho, anchor at an NDC point so the
+  // world point under the cursor stays under the cursor.
+  zoom(factor, ndc = { x: 0, y: 0 }) {
+    if (this.isOrtho) {
+      const before = this.frustumHeight;
+      this.frustumHeight = THREE.MathUtils.clamp(before / factor, 0.5, 200);
+      const applied = before / this.frustumHeight;
+      const halfH = before / 2;
+      const shiftU = ndc.x * halfH * this.aspect * (1 - 1 / applied);
+      const shiftV = ndc.y * halfH * (1 - 1 / applied);
+      this.center
+        .addScaledVector(new THREE.Vector3(...this.def.u), shiftU)
+        .addScaledVector(new THREE.Vector3(...this.def.v), shiftV);
+    } else {
+      this.orbitRadius = THREE.MathUtils.clamp(this.orbitRadius / factor, 1.5, 120);
+    }
+    this.update();
+  }
+
+  // Fit the camera to a world-space bounding box {min, max} (THREE.Vector3s).
+  frame(box) {
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    if (this.isOrtho) {
+      this.center.copy(center);
+      const extentU = size.getComponent(this.def.uAxis);
+      const extentV = size.getComponent(this.def.vAxis);
+      this.frustumHeight = Math.max(extentV, extentU / this.aspect, 2) * 1.25;
+    } else {
+      this.orbitTarget.copy(center);
+      // Fit the bounding sphere in whichever FOV is tighter — the large
+      // pane can be portrait-shaped, where horizontal FOV is the limit.
+      const vFov = THREE.MathUtils.degToRad(this.perspCamera.fov);
+      const hFov = 2 * Math.atan(Math.tan(vFov / 2) * this.aspect);
+      const fitRadius = (size.length() / 2) / Math.sin(Math.min(vFov, hFov) / 2);
+      this.orbitRadius = Math.max(fitRadius * 1.05, 4);
+    }
+    this.update();
+  }
+}
