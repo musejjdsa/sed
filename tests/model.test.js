@@ -8,7 +8,8 @@ import {
 } from '../src/model/mesh-data.js';
 import { snapValue, snapInPlane, splitFace, extrudeFace, moveVertices } from '../src/model/operations.js';
 import {
-  createStarterScene, addBox, groupNodes, ungroupNode, duplicateNode, deleteNode,
+  createScene, createStarterScene, addBox, addReference, groupNodes,
+  ungroupNode, duplicateNode, deleteNode, activeVertexObjectIds,
   worldMatrix, translateNodeWorld, serializeScene, deserializeScene,
 } from '../src/model/scene-model.js';
 
@@ -140,4 +141,36 @@ test('addBox names/colours cycle and scene serialization round-trips', () => {
   const restored = deserializeScene(serializeScene(scene));
   assert.deepEqual(restored, scene);
   assert.throws(() => deserializeScene('{"version":99}'));
+});
+
+test('activeVertexObjectIds: only selected objects are vertex-editable', () => {
+  const scene = createScene();
+  const a = addBox(scene);
+  const b = addBox(scene);
+  const c = addBox(scene);
+  const ref = addReference(scene, { aspect: 1, width: 2 });
+
+  // Single / multiple selected objects, selection order kept.
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: [b] }), [b]);
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: [c, a] }), [c, a]);
+  // Duplicates in the selection collapse.
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: [a, a] }), [a]);
+
+  // A selected group expands to its descendant objects (nested too),
+  // and selecting both a group and its child lists the child once.
+  const inner = groupNodes(scene, [a, b]);
+  const outer = groupNodes(scene, [inner, c]);
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: [inner] }), [a, b]);
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: [outer] }), [a, b, c]);
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: [outer, b] }), [a, b, c]);
+
+  // Reference-only, empty, and missing selections activate nothing;
+  // stale/deleted ids are ignored rather than throwing.
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: [ref] }), []);
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: [ref, a] }), [a]);
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: [] }), []);
+  assert.deepEqual(activeVertexObjectIds(scene, null), []);
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: ['gone', a] }), [a]);
+  deleteNode(scene, c);
+  assert.deepEqual(activeVertexObjectIds(scene, { nodes: [outer] }), [a, b]);
 });

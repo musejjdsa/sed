@@ -3,14 +3,23 @@
 // disposable Three scene graph from it on every change (scenes here are
 // small, so a full rebuild is simpler and always correct). Reference
 // image planes are scene nodes drawn as unlit textured planes in every
-// render mode; their depth setting orders them against grid + model:
-// 'behind' (renderOrder -2, no depth test) sits under the grid (-1)
-// and the model, 'front' (renderOrder 7, no depth test) overlays the
-// model for tracing, 'normal' depth-tests like any transparent object.
+// render mode; their depth setting orders them against grid + model.
+// Three.js draws the whole opaque pass before the transparent pass,
+// so a transparent 'behind' plane would paint over opaque boxes no
+// matter its renderOrder. Instead: 'behind' at full opacity joins
+// the opaque pass first (renderOrder -2, no depth test/write), so
+// boxes draw over it and the transparent grid (-1) draws over both;
+// 'behind' below full opacity stays transparent (renderOrder -2)
+// but depth-tests, so the opaque model's depth occludes it. Its
+// border depth-tests too, so it never overlays the model. 'front'
+// (renderOrder 7, no depth test) overlays the model for tracing;
+// 'normal' depth-tests like any transparent object.
 
 import * as THREE from 'three';
 import { edgesOf } from '../model/mesh-data.js';
-import { isMask, masksApplyingTo, worldMatrix } from '../model/scene-model.js';
+import {
+  activeVertexObjectIds, isMask, masksApplyingTo, worldMatrix,
+} from '../model/scene-model.js';
 import { isReferencePickable, referenceHeight } from '../model/reference.js';
 import { transformPoint } from '../model/mat4.js';
 import { subtractMeshes } from '../model/csg.js';
@@ -190,7 +199,10 @@ export class ThreeView {
         aspect: this.rig.aspect,
         cell: this.store.grid.cell,
       });
-      grid.renderOrder = -1;
+      // renderOrder does not propagate from a Group to its children,
+      // so stamp it on the LineSegments themselves: transparent pass,
+      // after 'behind' reference planes (-2), over the opaque model.
+      grid.traverse((child) => { child.renderOrder = -1; });
       this.gridGroup.add(grid);
     }
     this.requestRender();
@@ -270,6 +282,18 @@ export class ThreeView {
     ));
   }
 
+  // Vertex mode edits only the active objects (the selection, groups
+  // expanded): their dots are drawn and their vertices pickable.
+  // Other objects' vertices — coincident corners included — are
+  // neither shown nor grabbable until the object is selected.
+  // Intersected with pickableObjectIds so an undrawn pure mask in a
+  // Rendered pane stays uneditable there, as before.
+  activeVertexObjectIds() {
+    const pickable = new Set(this.pickableObjectIds());
+    return activeVertexObjectIds(this.store.scene, this.store.selection)
+      .filter((id) => pickable.has(id));
+  }
+
   // Cached texture per image data URL (rebuilds happen on every
   // change; re-decoding the image each time would flicker). Textures
   // whose image left the scene are disposed in rebuild().
@@ -298,13 +322,20 @@ export class ThreeView {
       if (node.flipV) uv.setY(i, 1 - uv.getY(i));
     }
     const depth = node.depth;
+    // 'behind' must truly sit under grid + model (see file header):
+    // full opacity renders in the opaque pass before the boxes;
+    // below full opacity it depth-tests against the model's depth.
+    const behindOpaque = depth === 'behind' && node.opacity >= 1;
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
       map: node.image ? this.textureFor(node.image) : null,
       color: node.image ? 0xffffff : 0x59637a,
-      transparent: true,
+      transparent: !behindOpaque,
+      // Opaque-pass Behind planes still cut out fully transparent
+      // PNG pixels instead of showing their RGB.
+      alphaTest: behindOpaque ? 0.01 : 0,
       opacity: node.opacity,
       side: node.side === 'both' ? THREE.DoubleSide : THREE.FrontSide,
-      depthTest: depth === 'normal',
+      depthTest: depth === 'normal' || (depth === 'behind' && !behindOpaque),
       depthWrite: false,
       toneMapped: false, // blueprint colours stay true
     }));
@@ -325,7 +356,9 @@ export class ThreeView {
       color: selected ? ACCENT : '#59637a',
       transparent: true,
       opacity: selected ? 1 : 0.55,
-      depthTest: depth === 'normal',
+      // 'behind'/'normal' borders depth-test so they don't overlay
+      // the model; only a 'front' (tracing) border draws over it.
+      depthTest: depth !== 'front',
     }));
     border.renderOrder = mesh.renderOrder + 0.5;
     group.add(mesh, border);
@@ -422,7 +455,9 @@ export class ThreeView {
       const colors = [];
       const base = new THREE.Color('#dbe4f5');
       const hot = new THREE.Color(ACCENT);
-      for (const nodeId of objectIds) {
+      // Dots only for the active objects; a stale selection.vertex
+      // or hover on another object simply never enters this loop.
+      for (const nodeId of this.activeVertexObjectIds()) {
         worldVerts(nodeId).forEach((p, index) => {
           positions.push(p.x, p.y, p.z);
           const isHot = (selection.vertex?.nodeId === nodeId && selection.vertex.index === index)
@@ -555,13 +590,15 @@ export class ThreeView {
       .filter((n) => n.kind === 'object').map((n) => n.id);
   }
 
-  // Nearest vertex within `thresholdPx` of the cursor, screen-space.
+  // Nearest active-object vertex within `thresholdPx` of the cursor,
+  // screen-space. Only the active objects are considered, so a
+  // neighbouring object's coincident corner can never win the click.
   // Near-ties (e.g. front/back corners coincident in an ortho view) go to
   // the vertex closest to the camera, so you grab the one you can see.
   pickVertex(px, py, thresholdPx = 12) {
     let best = null;
     const cameraPos = this.rig.camera.position;
-    for (const nodeId of this.pickableObjectIds()) {
+    for (const nodeId of this.activeVertexObjectIds()) {
       this.worldVertices(nodeId).forEach((p, index) => {
         const s = this.project(p);
         const dist = Math.hypot(s.x - px, s.y - py);

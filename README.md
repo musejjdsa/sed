@@ -145,8 +145,13 @@ panel). Hover highlights; click selects; drag pulls:
   moves the whole selection together. `PageUp`/`PageDown` move up/down by
   one grid cell (Shift for a tenth). Inspector has numeric X/Y/Z position
   and rotation (degrees) plus Move Up/Down buttons.
-- Vertex/Edge mode: drag vertices/edges in the view plane. Adjacent
-  faces follow because vertices are shared. In Perspective, dragging
+- Vertex mode: only the active object's vertices are shown and
+  selectable — click an object (or select it in the outliner) to make
+  it active, then drag its vertices. A selected group makes all its
+  objects active. This keeps coincident corners of neighbouring
+  objects from being grabbed by mistake.
+- Edge mode: drag edges in the view plane. Adjacent faces follow
+  because vertices are shared. In Perspective, vertex/edge dragging
   happens on a camera-facing plane (no snapping there).
 - Face mode: click a face, then Split (`S`) divides it across the
   midpoints of two opposite edges — midpoints propagate into neighbouring
@@ -191,7 +196,8 @@ cut by its own mask; mutual masks cut each other.
 
 Reference image planes: **Add Reference Image…** (Objects section)
 loads a JPEG/PNG as a flat plane in the scene, facing the active
-pane's view, fitted to its visible height — it pans and zooms with
+pane's view, fitted to 90% of its visible height and centered on
+the view — it pans and zooms with
 the environment in every pane. Several planes can coexist (front +
 side + top blueprint setup). Select one (Object mode; Vertex/Edge/
 Face clicks pass through it) to drag it with grid snapping, or edit

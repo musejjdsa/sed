@@ -12,8 +12,11 @@ import {
   createStarterScene, addBox, addSphere, addCylinder, addReference,
   groupNodes, ungroupNode, duplicateNode, deleteNode,
   translateNodeWorld, serializeScene, deserializeScene, descendantsOf, parentOf,
+  activeVertexObjectIds,
 } from '../model/scene-model.js';
-import { normalizeReference, referenceRotationForView } from '../model/reference.js';
+import {
+  fitReference, normalizeReference, referenceRotationForView,
+} from '../model/reference.js';
 import { splitFace, extrudeFace } from '../model/operations.js';
 
 export const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
@@ -30,9 +33,10 @@ export class Store extends EventTarget {
     this.selection = emptySelection();
     this.grid = { cell: 1, snap: true };
     this.extrudeDistance = 1;
-    // Set by modeler-app: () => ({ view, viewHeight }) for the active
-    // pane, so a new reference plane can face that view fitted to its
-    // visible height. Null in standalone/test use (front, 9m).
+    // Set by modeler-app: () => ({ view, viewHeight, center }) for
+    // the active pane, so a new reference plane can face that view,
+    // fitted to 90% of its visible height and centered on its view
+    // center. Null in standalone/test use (front, 9m, origin).
     this.activePaneInfo = null;
     this.status = '';
     this.undoStack = [];
@@ -142,7 +146,10 @@ export class Store extends EventTarget {
       if (!el) continue;
       const node = this.scene.nodes[el.nodeId];
       const valid = node?.kind === 'object' && (
+        // A selected vertex must belong to an active object (Vertex
+        // mode only edits the selection); anything else is stale.
         kind === 'vertex' ? el.index < node.mesh.vertices.length
+          && activeVertexObjectIds(this.scene, sel).includes(el.nodeId)
           : kind === 'face' ? el.index < node.mesh.faces.length
             : el.a < node.mesh.vertices.length && el.b < node.mesh.vertices.length
       );
@@ -348,16 +355,19 @@ export class Store extends EventTarget {
   // --- reference image planes ---------------------------------------------------
   // Add a plane from a loaded image ({ image: dataUrl, aspect }),
   // facing the active pane's view (front when that pane is the
-  // perspective view), centered at the origin, height fitted to the
-  // active pane's visible height so the whole image is in frame.
+  // perspective view), height fitted to 90% of the pane's visible
+  // height and centered on the pane's view center (projected onto
+  // the facing plane through the origin), so the whole image is in
+  // frame even when the camera center is offset from the origin.
   addReferencePlane({ image, aspect }) {
-    const info = this.activePaneInfo?.() ?? { view: this.view, viewHeight: 9 };
+    const info = this.activePaneInfo?.()
+      ?? { view: this.view, viewHeight: 9, center: [0, 0, 0] };
     const view = info.view === 'perspective' ? 'front' : info.view;
-    const height = Number.isFinite(info.viewHeight) && info.viewHeight > 0
-      ? info.viewHeight : 9;
-    const width = Math.min(50, Math.max(0.5, height * (aspect > 0 ? aspect : 1)));
+    const { width, position } = fitReference({
+      view, viewHeight: info.viewHeight, center: info.center, aspect,
+    });
     const id = this.mutate((scene) => addReference(scene, {
-      image, aspect, width, view,
+      image, aspect, width, view, position,
     }));
     this.selectNodes([id]);
     this.setStatus(
