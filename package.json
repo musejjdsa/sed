@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "npx --yes serve .",
+    "bundle": "node scripts/bundle.mjs",
     "test": "node --test"
   }
 }

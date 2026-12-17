@@ -58,6 +58,7 @@ src/view/
   cameras.js                5 ortho views + perspective orbit rig
   grid.js                   configurable grid + coloured axis lines
   grid-coverage.js          pure grid-rebuild decision (pan reuse, tested)
+  normals.js                face-normal arrows for the Normals checkbox (tested)
   three-view.js             Three.js rendering, overlays, picking helpers
 src/components/             custom web elements (light DOM panels)
   controls/                 SED control library (shadow DOM, themed)
@@ -78,7 +79,8 @@ src/components/             custom web elements (light DOM panels)
   tool-panel.js             modes, object/face actions, grid settings
   scene-outliner.js         object/group tree, click + Shift-click select
   inspector-panel.js        numeric position/rotation, move up/down
-tests/                      node --test suites (model, layout, render modes, CSG/masks, reference, version)
+scripts/bundle.mjs          zero-dependency single-file bundler (Try-It)
+tests/                      node --test suites (model, layout, render modes, CSG/masks, reference, version, bundle)
 preview/                    verification screenshots (local only, gitignored)
 ```
 
@@ -275,6 +277,18 @@ version link at the bottom of the left column points at
 release, bump `VERSION` in `src/version.js` and `"version"` in
 `package.json` together (a unit test fails if they drift), merge via
 PR, then tag `vX.Y.Z` and create the GitHub release for that tag.
+
+## Try-It bundle
+
+```powershell
+npm run bundle  # -> dist/sed-single.html
+```
+
+Inlines `index.html`, `css/style.css` and every module reachable from
+`src/main.js` into one HTML file for the Try-It Space, so it runs
+identical code to the GitHub Pages build — no parallel
+reimplementation. Three.js still loads from the pinned CDN via the
+import map. `dist/` is gitignored; regenerate after any source change.
 
 ## Tests
 
