@@ -16,7 +16,10 @@
 // (the app snapshots via serialize() for undo) and return useful values.
 
 import { compose, multiply, invert, decompose, identity } from './mat4.js';
-import { createBoxMesh, createSphereMesh, createCylinderMesh, cloneMesh } from './mesh-data.js';
+import {
+  createBoxMesh, createSphereMesh, createCylinderMesh, cloneMesh,
+  signedVolume,
+} from './mesh-data.js';
 import {
   REFERENCE_DEFAULTS, REFERENCE_VIEWS, aspectFromDataUrl,
   normalizeReference, referenceRotationForView,
@@ -311,15 +314,218 @@ export const deleteNode = (scene, id) => {
 
 export const serializeScene = (scene) => JSON.stringify({ version: 1, ...scene });
 
+// --- Space-export import -------------------------------------------------------
+// The try-it Space exports a flatter shape than this source:
+//   { app:'SED', objects:[{ id, kind:'box'|'wedge'|..., name,
+//       vertices:[{x,y,z}], faces:[[i,...]], position:{x,y,z},
+//       rotation:{x,y,z} (degrees, as in the inspector), scale,
+//       color, groupId, maskTarget:null|{type:'object'|'group',id} }],
+//     groups:[...] }
+// Convert it to the node graph above so a Space scene imports into
+// the Pages build. Ids/names/colors are preserved where possible;
+// uniform (or per-axis) scale is baked into the vertices because
+// source nodes have no scale of their own. Group entries are handled
+// defensively (memberIds / children / objectIds / members lists,
+// and/or each object's groupId), as are reference planes; unknown
+// object kinds without mesh data are skipped rather than crashing
+// the whole import. The converted scene then goes through the same
+// normalization as a native import (winding repair, mask targets).
+
+const finiteOr = (value, fallback) => (Number.isFinite(value) ? value : fallback);
+
+// [x,y,z] from an array or an {x,y,z} object; junk axes become 0.
+const vec3From = (value) => (Array.isArray(value)
+  ? [0, 1, 2].map((axis) => finiteOr(value[axis], 0))
+  : [finiteOr(value?.x, 0), finiteOr(value?.y, 0), finiteOr(value?.z, 0)]);
+
+// Per-axis scale factors from a number, [x,y,z], or {x,y,z}.
+const scaleFactorsFrom = (value) => {
+  if (Number.isFinite(value)) return [value, value, value];
+  if (Array.isArray(value) || (value && typeof value === 'object')) {
+    return vec3From(value).map((factor) => (factor === 0 ? 1 : factor));
+  }
+  return [1, 1, 1];
+};
+
+const convertSpaceScene = (data) => {
+  const scene = createScene();
+  const usedIds = new Set();
+  // Keep the Space id when it's a usable unique string; otherwise
+  // allocate a fresh one. Returns the id actually used.
+  const claimId = (wanted) => {
+    if (typeof wanted === 'string' && wanted && !usedIds.has(wanted)) {
+      usedIds.add(wanted);
+      return wanted;
+    }
+    let id = allocId(scene);
+    while (usedIds.has(id)) id = allocId(scene);
+    usedIds.add(id);
+    return id;
+  };
+  const nameOr = (value, fallback) => (
+    typeof value === 'string' && value ? value : fallback
+  );
+
+  // Groups first so objects can parent into them. Membership is
+  // resolved after every node exists (below).
+  const groupEntries = Array.isArray(data.groups) ? data.groups : [];
+  const groupIdBySpaceId = new Map();
+  for (const entry of groupEntries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = claimId(entry.id);
+    if (typeof entry.id === 'string') groupIdBySpaceId.set(entry.id, id);
+    scene.nodes[id] = {
+      id,
+      kind: 'group',
+      name: nameOr(entry.name, 'Group'),
+      children: [],
+      position: vec3From(entry.position),
+      rotationDeg: vec3From(entry.rotationDeg ?? entry.rotation),
+    };
+  }
+
+  const objectIdBySpaceId = new Map();
+  const parentWanted = new Map(); // node id -> Space group id
+  let objectCount = 0;
+  for (const entry of data.objects) {
+    if (!entry || typeof entry !== 'object') continue;
+    const position = vec3From(entry.position);
+    const rotationDeg = vec3From(entry.rotationDeg ?? entry.rotation);
+    let node = null;
+    if (entry.kind === 'reference') {
+      // Best effort: field names mirror the source reference node,
+      // with a few plausible aliases for the image.
+      const image = [entry.image, entry.dataUrl, entry.imageData, entry.src]
+        .find((value) => typeof value === 'string') ?? '';
+      const scale = scaleFactorsFrom(entry.scale)[0];
+      const width = finiteOr(entry.width, REFERENCE_DEFAULTS.width) * Math.abs(scale);
+      const aspect = Number.isFinite(entry.aspect) && entry.aspect > 0
+        ? entry.aspect
+        : (Number.isFinite(entry.height) && entry.height > 0
+          ? width / entry.height : aspectFromDataUrl(image));
+      node = normalizeReference({
+        ...REFERENCE_DEFAULTS,
+        kind: 'reference',
+        name: nameOr(entry.name, 'Reference'),
+        image,
+        width,
+        aspect,
+        opacity: entry.opacity,
+        depth: entry.depth,
+        side: entry.side,
+        showInPerspective: entry.showInPerspective,
+        locked: entry.locked,
+        visible: entry.visible,
+        flipH: entry.flipH,
+        flipV: entry.flipV,
+        position,
+        rotationDeg,
+      });
+    } else if (Array.isArray(entry.vertices) && Array.isArray(entry.faces)) {
+      // Any mesh-bearing kind (box/wedge/sphere/cylinder/custom)
+      // becomes a plain editable object; scale bakes into vertices.
+      const factors = scaleFactorsFrom(entry.scale);
+      const vertices = entry.vertices.map((vertex) => vec3From(vertex)
+        .map((component, axis) => component * factors[axis]));
+      const faces = entry.faces
+        .filter((face) => Array.isArray(face) && face.length >= 3
+          && face.every((index) => Number.isInteger(index)
+            && index >= 0 && index < vertices.length))
+        .map((face) => [...face]);
+      if (!vertices.length || !faces.length) continue;
+      const maskTarget = entry.maskTarget ?? entry.maskFor;
+      node = {
+        kind: 'object',
+        name: nameOr(entry.name, `Object ${objectCount + 1}`),
+        color: typeof entry.color === 'string' && entry.color
+          ? entry.color : PALETTE[objectCount % PALETTE.length],
+        mesh: { vertices, faces },
+        position,
+        rotationDeg,
+        // Resolved to a converted id below, once all nodes exist.
+        maskFor: typeof maskTarget === 'string'
+          ? maskTarget : (maskTarget?.id ?? null),
+      };
+      objectCount += 1;
+    } else {
+      continue; // unknown kind without mesh data: skip, don't crash
+    }
+    node.id = claimId(entry.id);
+    scene.nodes[node.id] = node;
+    if (typeof entry.id === 'string') objectIdBySpaceId.set(entry.id, node.id);
+    if (typeof entry.groupId === 'string') parentWanted.set(node.id, entry.groupId);
+  }
+
+  // Resolve mask targets through the id maps (object or group).
+  for (const node of Object.values(scene.nodes)) {
+    if (node.kind !== 'object' || !node.maskFor) continue;
+    node.maskFor = objectIdBySpaceId.get(node.maskFor)
+      ?? groupIdBySpaceId.get(node.maskFor)
+      ?? (scene.nodes[node.maskFor] ? node.maskFor : null);
+  }
+
+  // Membership: group member lists and objects' groupId, first
+  // claim wins so a node never ends up with two parents. Nested
+  // groups work via a group's own groupId/parentId or membership.
+  const parented = new Set();
+  const adopt = (groupId, spaceChildId) => {
+    const childId = objectIdBySpaceId.get(spaceChildId)
+      ?? groupIdBySpaceId.get(spaceChildId)
+      ?? (scene.nodes[spaceChildId] ? spaceChildId : null);
+    if (!childId || childId === groupId || parented.has(childId)) return;
+    // Refuse cycles (a group adopting its own ancestor).
+    if (descendantsOf(scene, childId).includes(groupId)) return;
+    scene.nodes[groupId].children.push(childId);
+    parented.add(childId);
+  };
+  for (const entry of groupEntries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const groupId = groupIdBySpaceId.get(entry.id);
+    if (!groupId) continue;
+    const members = entry.memberIds ?? entry.children
+      ?? entry.objectIds ?? entry.members ?? [];
+    if (Array.isArray(members)) members.forEach((member) => adopt(groupId, member));
+    const parentSpaceId = entry.groupId ?? entry.parentId;
+    if (typeof parentSpaceId === 'string') parentWanted.set(groupId, parentSpaceId);
+  }
+  for (const [nodeId, spaceGroupId] of parentWanted) {
+    const groupId = groupIdBySpaceId.get(spaceGroupId);
+    if (groupId) adopt(groupId, nodeId);
+  }
+
+  scene.roots = Object.keys(scene.nodes).filter((id) => !parented.has(id));
+  // Future allocId calls must not collide with preserved n<number> ids.
+  for (const id of usedIds) {
+    const match = /^n(\d+)$/.exec(id);
+    if (match) scene.nextId = Math.max(scene.nextId, Number(match[1]) + 1);
+  }
+  return scene;
+};
+
 export const deserializeScene = (json) => {
   const data = typeof json === 'string' ? JSON.parse(json) : json;
-  if (data.version !== 1 || typeof data.nodes !== 'object' || !Array.isArray(data.roots)) {
+  const isSpaceExport = Array.isArray(data?.objects);
+  if (!isSpaceExport
+    && (data?.version !== 1 || typeof data.nodes !== 'object' || !Array.isArray(data.roots))) {
     throw new Error('Not a SED scene (version 1 expected)');
   }
-  const scene = { nodes: data.nodes, roots: data.roots, nextId: data.nextId ?? 1 };
+  const scene = isSpaceExport
+    ? convertSpaceScene(data)
+    : { nodes: data.nodes, roots: data.roots, nextId: data.nextId ?? 1 };
   for (const node of Object.values(scene.nodes)) {
     if (node.kind === 'reference') normalizeReference(node);
     if (node.kind !== 'object') continue;
+    // Imported meshes can wind inward (negative signed volume), which
+    // flips lighting normals and mask CSG inside/outside. A clearly
+    // negative volume means the mesh is inside-out — even when it
+    // isn't perfectly watertight (one inconsistently wound face is
+    // enough to fail that check while the solid is still plainly
+    // inverted) — so reverse every face to wind outward. Near-zero
+    // volume (open/flat surfaces) is left untouched: there the sign
+    // carries no inside/outside meaning.
+    if (node.mesh && signedVolume(node.mesh) < -1e-9) {
+      node.mesh.faces = node.mesh.faces.map((face) => [...face].reverse());
+    }
     // Masks target objects/groups only — never reference planes.
     if (!node.maskFor || node.maskFor === node.id || !scene.nodes[node.maskFor]
       || scene.nodes[node.maskFor].kind === 'reference') {

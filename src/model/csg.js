@@ -164,11 +164,15 @@ class Node {
 }
 
 // a MINUS b, as polygon lists. Inputs are consumed (flipped/clipped).
+// Both soups are orientation-normalized first: BSP inside/outside is
+// defined by winding, so an inward-wound solid (e.g. an imported or
+// hand-edited mesh with negative signed volume) would otherwise turn
+// the difference into an intersection.
 // Also returns b's BSP (restored to its original orientation) so the
 // caller can clip edge segments against the same solid.
 const subtractPolygons = (aPolygons, bPolygons) => {
-  const a = new Node(aPolygons);
-  const b = new Node(bPolygons);
+  const a = new Node(orientPolygonsOutward(aPolygons));
+  const b = new Node(orientPolygonsOutward(bPolygons));
   a.invert();
   a.clipTo(b);
   b.clipTo(a);
@@ -194,6 +198,28 @@ const meshToPolygons = (mesh, faceIndexOf = (i) => i) => {
 };
 
 const triangleVolume = ([a, b, c]) => dot(a, cross(b, c)) / 6;
+
+// Signed volume of a polygon soup (fan-triangulated). Positive when
+// faces wind outward, negative when the solid is inside-out.
+export const polygonsSignedVolume = (polygons) => polygons.reduce((total, polygon) => {
+  let sum = total;
+  for (let i = 1; i + 1 < polygon.vertices.length; i += 1) {
+    sum += triangleVolume([
+      polygon.vertices[0], polygon.vertices[i], polygon.vertices[i + 1],
+    ]);
+  }
+  return sum;
+}, 0);
+
+// Flip every polygon if the soup's signed volume is clearly negative,
+// so CSG always sees outward winding. Mutates and returns the list;
+// near-zero volume (open/degenerate soup) is left alone.
+export const orientPolygonsOutward = (polygons) => {
+  if (polygonsSignedVolume(polygons) < -1e-9) {
+    for (const polygon of polygons) polygon.flip();
+  }
+  return polygons;
+};
 
 const bboxOfPoints = (points) => points.reduce((box, p) => ({
   min: box.min.map((c, axis) => Math.min(c, p[axis])),
