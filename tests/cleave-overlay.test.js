@@ -34,3 +34,11 @@ test('showCleaveOverlay re-shows after a clear', () => {
   assert.equal(root.attrs.has('hidden'), false);
   assert.equal(root.style.display, '');
 });
+
+
+test('hideCleaveOverlay also clears guide extras', () => {
+  const root = fakeEl();
+  const extras = [fakeEl(), fakeEl()];
+  hideCleaveOverlay(root, fakeEl(), [fakeEl(), fakeEl()], extras);
+  assert.deepEqual(extras.map((el) => el.style.display), ['none', 'none']);
+});

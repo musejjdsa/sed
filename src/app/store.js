@@ -78,6 +78,11 @@ export class Store extends EventTarget {
     this.cleaveArmed = false; // C / Cleave button arms the cleave tool
     this.cleaveFaceTarget = null; // {nodeId, index} captured at arm (Face mode)
     this.cleavePoint = null; // first placed edge point {a, b, t}, awaiting second
+    // Current ghost edge point {a, b, t, snap}, shared so every
+    // pane draws the ghost/placed/chord markers (ortho panes
+    // included), not just the hovered one. snap is the Shift
+    // alignment {axis, value, vertexIndex} or null.
+    this.cleaveGhost = null;
     // Transform gizmo: null (normal select/drag) | 'move' |
     // 'rotate' | 'scale'. Handles draw at the selection centroid
     // in every pane and take picking precedence (controller).
@@ -696,6 +701,7 @@ export class Store extends EventTarget {
     this.cleaveFaceTarget = this.mode === 'face'
       ? { ...this.selection.face } : null;
     this.cleavePoint = null;
+    this.cleaveGhost = null;
     this.emit('cleave');
     this.setStatus(this.mode === 'face'
       ? 'Cleave: click a point on a face edge'
@@ -708,6 +714,7 @@ export class Store extends EventTarget {
     this.cleaveArmed = false;
     this.cleaveFaceTarget = null;
     this.cleavePoint = null;
+    this.cleaveGhost = null;
     this.emit('cleave');
   }
 
@@ -716,6 +723,29 @@ export class Store extends EventTarget {
       this.disarmCleave();
       this.setStatus('Cleave cancelled');
     } else this.armCleave();
+  }
+
+  // Publish the hovered pane's ghost point so all panes render
+  // it. Transient UI state: no history, no autosave; identical
+  // republishes don't re-emit (pointermove streams).
+  setCleaveGhost(ghost) {
+    const next = ghost
+      ? {
+        a: ghost.a,
+        b: ghost.b,
+        t: ghost.t,
+        snap: ghost.snap ? { ...ghost.snap } : null,
+      }
+      : null;
+    const prev = this.cleaveGhost;
+    const same = prev === next || (prev && next
+      && prev.a === next.a && prev.b === next.b
+      && Math.abs(prev.t - next.t) < 1e-12
+      && prev.snap?.axis === next.snap?.axis
+      && prev.snap?.vertexIndex === next.snap?.vertexIndex);
+    if (same) return;
+    this.cleaveGhost = next;
+    this.emit('cleave-ghost');
   }
 
   // One click of the two-point face cleave. `point` is an edge

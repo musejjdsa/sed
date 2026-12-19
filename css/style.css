@@ -378,20 +378,43 @@ view-pane {
       }
     }
 
+    /* Shift alignment guide: ghost -> source vertex. */
+    & .cleave-guide {
+      stroke: #35d3f4;
+      stroke-width: 1.5;
+      stroke-dasharray: 2 4;
+      stroke-linecap: round;
+    }
+
+    & .cleave-snap-source {
+      fill: none;
+      stroke: #35d3f4;
+      stroke-width: 1.5;
+    }
+
     & .cleave-point {
       fill: var(--bg);
       stroke: var(--accent);
-      stroke-width: 2;
+      stroke-width: 2.5;
+      /* Dark halo so markers read over grid, edges and fills
+         in ortho panes as well as Perspective. */
+      filter: drop-shadow(0 0 2px rgb(0 0 0 / 90%));
 
       /* Ghost vertex riding the nearest visible edge: hollow. */
       &.cleave-ghost {
-        fill: none;
+        fill: rgb(0 0 0 / 35%);
         stroke-dasharray: 3 2;
       }
 
       /* Placed first vertex: solid. */
       &.cleave-placed {
         fill: var(--accent);
+      }
+
+      /* Marker on the far side of the solid in this pane:
+         shown (so ortho panes track it) but dimmed. */
+      &.cleave-occluded {
+        opacity: 0.45;
       }
     }
   }

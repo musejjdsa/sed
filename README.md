@@ -230,12 +230,18 @@ Old scenes migrate their flat object colours into shared materials.
 Cleave (`C`): in Face mode, with a face selected, press `C` and a
 ghost vertex rides the nearest visible edge of the face as you move
 the mouse (occluded edges don't count in Rendered/Solids panes;
-Wireframe sees through). Click to place it, then a dotted line
-follows the ghost to another edge; click again and the face splits
-between the two points, inserting vertices that propagate into
-neighbouring faces so the mesh stays watertight. Points snap to grid
-increments along the edge; hold Shift to snap to an existing corner
-(diagonal corner-to-corner cleaves). Both points on one edge refuses
+Wireframe sees through). Ghost, placed marker and dotted chord draw
+in every pane — ortho panes included, dimmed where the point is on
+the far side of the solid in that view. Click to place it, then a
+dotted line follows the ghost to another edge; click again and the
+face splits between the two points, inserting vertices that
+propagate into neighbouring faces so the mesh stays watertight.
+Points snap to grid increments along the edge; hold Shift to snap
+to an existing corner (diagonal corner-to-corner cleaves), or —
+away from corners — to alignment-snap: the new vertex takes the X
+or Y (view-plane axes; any axis in Perspective) of a vertex on
+another edge, with a cyan guide to that vertex and a status readout
+(`Snap Y = 1 (vertex 7)`). Both points on one edge refuses
 and keeps the first point placed. Works in the Perspective pane too.
 In Object mode cleave is JED's sector cleave: drag a straight line in
 an orthographic pane and each selected object is cut into two objects
