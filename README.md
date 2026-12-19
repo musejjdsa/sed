@@ -64,6 +64,7 @@ src/view/
   normals.js                face-normal arrows for the Normals checkbox (tested)
   face-picking.js           edge-on face screen-distance picking (tested)
   picking.js                occlusion picking + click cycling (tested)
+  highlight.js              selected/hover element appearance (tested)
   marquee.js                marquee rectangle inclusion math (tested)
   cleave-overlay.js         cleave SVG overlay show/hide (tested)
   three-view.js             Three.js rendering, overlays, picking helpers
@@ -126,14 +127,20 @@ and their vertex dots aren't drawn). Marquee selection and
 cleave's ghost vertex and Shift vertex-snap follow the same rule in those panes;
 Wireframe sweeps and snaps through everything. The one exception
 is a mask ghosting translucent in a Solids pane: it stays visible
-and pickable through its target. Edge hover/selection highlight
-is the edge itself redrawn in the highlight colour at normal edge
-width, in every pane.
+and pickable through its target. Hover and selection read differently:
+hover is a pale highlight, a selected element is strong accent
+with a marker (ringed vertex dot, edge endpoint dots, face
+outline), and selected+hovered is the selected treatment
+brightened. Edge highlight is the edge itself redrawn in the
+highlight colour at normal edge width, in every pane; in an
+element mode the owning object's other edges go pale so the
+selected edge stands out. The hovered element is the element a
+click at that spot selects.
 
 Rendering mode belongs to the pane, not the view: changing a pane's
 view keeps its mode. Defaults are Solids in the three stacked panes and
-Rendered in the large pane. Selection/hover highlights (accent edges,
-tinted fill, face/edge/vertex overlays) stay legible in all three
+Rendered in the large pane. Selection/hover highlights (accent selected
+element, pale hover, tinted fill) stay legible in all three
 modes. Each pane keeps its own camera (ortho zoom/pan, perspective
 orbit) and editing works in every pane.
 
