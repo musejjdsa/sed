@@ -104,6 +104,43 @@ view-toolbar {
 
     & sed-input { width: 64px; }
   }
+
+  /* Grid settings popover (view-toolbar.js): dropdown panel
+     under the grid icon, live-apply, Escape/outside closes. */
+  & .grid-settings-wrap {
+    position: relative;
+    display: flex;
+  }
+
+  & .grid-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 40;
+    width: 250px;
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
+    font-size: 12px;
+
+    & .grid-pop-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    & .grid-pop-row {
+      display: grid;
+      gap: 3px;
+      color: var(--muted);
+
+      & sed-input { width: 84px; }
+    }
+  }
 }
 
 /* Menu bar (menu-bar.js): titles in the top bar, dropdown panels

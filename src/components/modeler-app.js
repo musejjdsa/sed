@@ -104,6 +104,7 @@ export class ModelerApp extends HTMLElement {
     // Before panes/toolbar are built, so first render honours them.
     this.store.showNormals = this.layout.showNormals;
     this.store.spotlightGrid = this.layout.spotlightGrid;
+    this.store.gridSettings = this.layout.gridSettings;
     // Top-bar/View-menu Grid mirrors the active pane's toggle.
     this.store.grid = {
       ...this.store.grid,
@@ -481,6 +482,11 @@ export class ModelerApp extends HTMLElement {
       }
       if (this.layout.spotlightGrid !== this.store.spotlightGrid) {
         this.layout.spotlightGrid = this.store.spotlightGrid;
+        this.saveLayout();
+      }
+      if (JSON.stringify(this.layout.gridSettings)
+        !== JSON.stringify(this.store.gridSettings)) {
+        this.layout.gridSettings = this.store.gridSettings;
         this.saveLayout();
       }
       for (const pane of this.panes) pane.view.rebuildGrid();

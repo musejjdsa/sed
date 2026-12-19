@@ -306,6 +306,7 @@ export class ThreeView {
       this.rebuildFloorGrid();
       return;
     }
+    const settingsKey = JSON.stringify(this.store.gridSettings);
     const next = gridViewState({
       view: this.rig.view,
       def: this.rig.def,
@@ -315,6 +316,7 @@ export class ThreeView {
       cell: this.store.grid.cell,
     });
     if (this.gridState?.kind === 'ortho'
+      && this.gridState.settingsKey === settingsKey
       && !needsGridRebuild(this.gridState.state, next)) {
       this.requestRender();
       return;
@@ -327,6 +329,7 @@ export class ThreeView {
       aspect: this.rig.aspect,
       cell: this.store.grid.cell,
       extentScale: GRID_EXTENT_SCALE,
+      settings: this.store.gridSettings,
     });
     // renderOrder does not propagate from a Group to its children,
     // so stamp it on the LineSegments themselves: transparent pass,
@@ -334,7 +337,7 @@ export class ThreeView {
     // (RENDER_ORDER.modelEdges) so grid-aligned edges draw over it.
     grid.traverse((child) => { child.renderOrder = RENDER_ORDER.grid; });
     this.gridGroup.add(grid);
-    this.gridState = { kind: 'ortho', state: next };
+    this.gridState = { kind: 'ortho', state: next, settingsKey };
     this.requestRender();
   }
 
@@ -358,13 +361,13 @@ export class ThreeView {
       this.requestRender();
       return;
     }
-    const key = JSON.stringify([spec, cell]);
+    const key = JSON.stringify([spec, cell, this.store.gridSettings]);
     if (this.gridState?.kind === 'floor' && this.gridState.key === key) {
       this.requestRender();
       return;
     }
     this.clearGrid();
-    const grid = buildFloorGrid(spec, cell);
+    const grid = buildFloorGrid(spec, cell, this.store.gridSettings);
     grid.traverse((child) => { child.renderOrder = RENDER_ORDER.grid; });
     this.gridGroup.add(grid);
     this.gridState = { kind: 'floor', key };

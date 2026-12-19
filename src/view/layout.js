@@ -12,6 +12,7 @@
 // render-modes.js) persists alongside the layout.
 
 import { DEFAULT_RENDER_MODES, normalizeRenderModes } from './render-modes.js';
+import { normalizeGridSettings } from './grid-settings.js';
 
 export const PANE_COUNT = 4;
 export const LARGE_PANE = 3;
@@ -36,6 +37,8 @@ export const DEFAULT_LAYOUT = Object.freeze({
   // Preferences > Spotlight Grid: Perspective floor grid only
   // around the selection. Off by default (full floor grid).
   spotlightGrid: false,
+  // Grid presentation settings (grid-settings.js).
+  gridSettings: Object.freeze(normalizeGridSettings(null)),
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -123,6 +126,7 @@ export const normalizeLayout = (raw, validViews) => {
     showNormals: DEFAULT_LAYOUT.showNormals,
     gridVisible: [...DEFAULT_LAYOUT.gridVisible],
     spotlightGrid: DEFAULT_LAYOUT.spotlightGrid,
+    gridSettings: normalizeGridSettings(null),
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -159,5 +163,6 @@ export const normalizeLayout = (raw, validViews) => {
   if (typeof raw.spotlightGrid === 'boolean') {
     fallback.spotlightGrid = raw.spotlightGrid;
   }
+  fallback.gridSettings = normalizeGridSettings(raw.gridSettings);
   return fallback;
 };

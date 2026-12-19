@@ -33,6 +33,9 @@ import {
 } from '../model/materials.js';
 import { faceCenter, faceNormal } from '../model/mesh-data.js';
 import { transformDirection, transformPoint } from '../model/mat4.js';
+import {
+  DEFAULT_GRID_SETTINGS, normalizeGridSettings,
+} from '../view/grid-settings.js';
 
 export const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
 export const MODES = ['object', 'vertex', 'edge', 'face'];
@@ -83,6 +86,9 @@ export class Store extends EventTarget {
     // Preferences > Spotlight Grid: Perspective floor grid only
     // around the selection (persisted with the layout).
     this.spotlightGrid = false;
+    // Grid presentation (colours/opacity/major-every/axes),
+    // edited in the toolbar popover, persisted with the layout.
+    this.gridSettings = normalizeGridSettings(null);
     this.extrudeDistance = 1;
     this.insetDistance = 0.25; // last inset amount (m), exact field
     // Armed inset preview: { targets, amount, maxAmount, snapshot,
@@ -175,6 +181,17 @@ export class Store extends EventTarget {
     if (value === this.showNormals) return;
     this.showNormals = value;
     this.emit('normals');
+  }
+
+  setGridSettings(patch) {
+    const next = normalizeGridSettings({ ...this.gridSettings, ...patch });
+    if (JSON.stringify(next) === JSON.stringify(this.gridSettings)) return;
+    this.gridSettings = next;
+    this.emit('grid'); // panes rebuild; app persists; popover syncs
+  }
+
+  resetGridSettings() {
+    this.setGridSettings({ ...DEFAULT_GRID_SETTINGS });
   }
 
   setSpotlightGrid(enabled) {
