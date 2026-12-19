@@ -6,7 +6,8 @@ any of five orthographic views (Front, Right, Rear, Left, Top) or a free
 perspective camera. Editable mesh topology (shared vertices + polygon
 faces), grid snapping, face split/extrude, grouping, rotation,
 per-pane Rendered/Solids/Wireframe rendering, mask objects (boolean
-difference in Rendered panes), and reference image planes.
+difference in Rendered panes), a material library (per-object and
+per-face assignment), and reference image planes.
 
 No build step. Modern JavaScript ES modules, custom web elements, native
 CSS nesting with custom properties. Three.js is pinned via an import map
@@ -49,6 +50,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   cleave.js                 cleave plane/ghost-edge math, polygon clip, snap
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
+  materials.js              material library + assignment rules (tested)
   reference.js              reference image planes: defaults, orientation
 src/app/
   store.js                  state, selection, actions, undo history
@@ -109,8 +111,9 @@ a themed tooltip naming it. Zoom-in, zoom-out and frame buttons sit
 at the header's top-right (they drop out on very narrow panes — wheel
 zoom and `F` still work). Rendering styles:
 
-- **Rendered** — lit, shaded faces with edges.
-- **Solids** — flat unlit face fill in the object's colour with edges;
+- **Rendered** — lit, shaded faces with edges (material colour,
+  roughness, metalness, opacity and emissive).
+- **Solids** — flat unlit face fill in the material colour with edges;
   the classic CAD shaded-solid read, especially clear in ortho panes.
 - **Wireframe** — edges only, no face fill. Picking sees through
   objects: faces/edges/vertices on the far side are selectable,
@@ -194,6 +197,18 @@ panel). Hover highlights; click selects; drag pulls:
   its normal by the distance in the tool panel (negative = inward).
   Dragging in Face mode moves the object; Shift-dragging moves the
   whole selection (adding the face's object first if needed).
+
+Materials (left panel): a scene library of named materials (colour,
+roughness, metalness, opacity, emissive). Select one, then **Apply to
+Selection**: in Face mode it assigns the selected face(s); Edge/Vertex
+mode assigns the adjacent faces; Object mode sets each selected
+object's default material (groups expand) and clears face overrides.
+Editing a material updates every assigned face live; deleting one
+falls back to the object default (or the object's flat colour).
+Split/extrude/cleave halves inherit the source face's material, the
+cleave cap and mask-bake cavity take the object default, and
+dissolving a seam between two materials falls back to the default.
+Old scenes migrate their flat object colours into shared materials.
 
 Cleave (`C`): in Face mode, with a face selected, press `C` and a
 ghost vertex rides the nearest visible edge of the face as you move
@@ -397,7 +412,8 @@ existed) and the version sync between `src/version.js` and
 - Inspector position/rotation are local to the parent group.
 - Reference image alignment is screen-space (scale/offset sliders), not
   calibrated to world units; it does not track pan/zoom.
-- No scale tool, no vertex weld/delete, no materials beyond flat colour.
+- No vertex weld/delete. Materials are flat PBR parameters only
+  (no textures/UVs).
 - Mask CSG recomputes on every change in Rendered panes (cached on the
   exact world geometry); a sphere mask takes tens of milliseconds, so
   dragging with several high-segment masks can feel steppy in Rendered

@@ -40,6 +40,7 @@ import { normalLinePositions } from './normals.js';
 import { candidatesInRect } from './marquee.js';
 import { nearestEdgePoint2D } from '../model/cleave.js';
 import { elementKey } from '../app/store.js';
+import { faceMaterial } from '../model/materials.js';
 import {
   ACCENT, MASK_TINT, RENDER_ORDER, edgeOnHoverStyle, elementStyle,
   elementVisualState, objectEdgeColor, overlayDepthSettings,
@@ -49,24 +50,50 @@ const NORMAL_COLOR = '#2ee66b'; // face-normal arrows, distinct from both
 
 const toVector3 = ([x, y, z]) => new THREE.Vector3(x, y, z);
 
-// Triangulate polygon faces (fan) into a flat-shaded BufferGeometry.
-// userData.triangleFaceIds maps each rendered triangle back to its
-// model face index for picking.
-const buildFaceGeometry = (mesh) => {
+// Triangulate polygon faces (fan) into a flat-shaded BufferGeometry,
+// grouped by effective material (face override, else object default)
+// so one mesh draws with a material array. userData.triangleFaceIds
+// maps each rendered triangle back to its model face index for
+// picking; userData.materialIds is the group order (null = legacy
+// flat-colour fallback).
+const buildFaceGeometry = (scene, node) => {
+  const mesh = node.mesh;
+  const byMaterial = new Map();
+  mesh.faces.forEach((face, faceIndex) => {
+    const materialId = faceMaterial(scene, node, faceIndex)?.id ?? null;
+    if (!byMaterial.has(materialId)) byMaterial.set(materialId, []);
+    byMaterial.get(materialId).push(faceIndex);
+  });
   const positions = [];
   const triangleFaceIds = [];
-  mesh.faces.forEach((face, faceIndex) => {
-    for (let i = 1; i + 1 < face.length; i += 1) {
-      for (const vi of [face[0], face[i], face[i + 1]]) {
-        positions.push(...mesh.vertices[vi]);
+  const materialIds = [];
+  const groups = [];
+  for (const [materialId, faceIndices] of byMaterial) {
+    const start = triangleFaceIds.length * 3;
+    for (const faceIndex of faceIndices) {
+      const face = mesh.faces[faceIndex];
+      for (let i = 1; i + 1 < face.length; i += 1) {
+        for (const vi of [face[0], face[i], face[i + 1]]) {
+          positions.push(...mesh.vertices[vi]);
+        }
+        triangleFaceIds.push(faceIndex);
       }
-      triangleFaceIds.push(faceIndex);
     }
-  });
+    groups.push({
+      start,
+      count: triangleFaceIds.length * 3 - start,
+      materialIndex: materialIds.length,
+    });
+    materialIds.push(materialId);
+  }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.computeVertexNormals();
+  for (const group of groups) {
+    if (group.count) geometry.addGroup(group.start, group.count, group.materialIndex);
+  }
   geometry.userData.triangleFaceIds = triangleFaceIds;
+  geometry.userData.materialIds = materialIds;
   return geometry;
 };
 
@@ -138,66 +165,78 @@ export class ThreeView {
   // emissive (rendered) / lightened fill (solids). Wireframe
   // faces use an invisible material — the mesh stays in pickMeshes,
   // so face/vertex/edge picking and dragging are unaffected.
-  materialsFor(node, selected, { ghost = false } = {}) {
+  materialsFor(node, selected, { ghost = false, materialIds = [null] } = {}) {
+    const edge = (extra = {}) => new THREE.LineBasicMaterial({
+      color: objectEdgeColor({
+        selected, ghost, mode: this.store.mode, renderMode: this.renderMode,
+      }),
+      // Transparent even when not a ghost, purely so the
+      // renderOrder layering above the grid applies.
+      transparent: true,
+      ...extra,
+    });
     if (this.renderMode === 'wireframe') {
       // Accent is reserved for the selected element (Object mode:
       // the selected object); unselected edges are subdued slate
       // here — dark-on-dark was indiscernible against the grid and
       // viewport — so the selected edge still stands out.
-      const edgeColor = new THREE.Color(objectEdgeColor({
-        selected, ghost, mode: this.store.mode, renderMode: this.renderMode,
-      }));
       return {
         face: new THREE.MeshBasicMaterial({ visible: false }),
-        edge: new THREE.LineBasicMaterial({ color: edgeColor, transparent: true }),
+        edge: edge(),
       };
     }
-    if (this.renderMode === 'solids') {
-      const fill = new THREE.Color(node.color);
-      if (ghost) fill.lerp(new THREE.Color(MASK_TINT), 0.45);
-      if (selected) fill.lerp(new THREE.Color('#ffffff'), 0.22);
-      return {
-        // Masks ghost through other solids (no depth test, translucent)
-        // so a mask inside its target stays visible for positioning.
-        face: new THREE.MeshBasicMaterial({
+    // One face material per geometry group, in materialIds order.
+    // A null id is the legacy flat-colour fallback (object colour,
+    // default roughness/metalness, opaque).
+    const faceFor = (materialId) => {
+      const material = materialId
+        ? this.store.scene.materials[materialId] : null;
+      const color = material?.color ?? node.color;
+      if (this.renderMode === 'solids') {
+        const fill = new THREE.Color(color);
+        if (ghost) fill.lerp(new THREE.Color(MASK_TINT), 0.45);
+        if (selected) fill.lerp(new THREE.Color('#ffffff'), 0.22);
+        const opacity = ghost ? 0.38 : (material?.opacity ?? 1);
+        return new THREE.MeshBasicMaterial({
           color: fill,
-          transparent: ghost,
-          opacity: ghost ? 0.38 : 1,
+          transparent: ghost || opacity < 1,
+          opacity,
+          // Masks ghost through other solids (no depth test,
+          // translucent) so a mask inside its target stays visible
+          // for positioning. Translucent materials don't write
+          // depth, so interior/back faces show through.
           depthTest: !ghost,
-          depthWrite: !ghost,
+          depthWrite: !ghost && opacity >= 1,
           polygonOffset: true,
           polygonOffsetFactor: 1,
           polygonOffsetUnits: 1,
-        }),
-        edge: new THREE.LineBasicMaterial({
-          color: objectEdgeColor({
-            selected, ghost, mode: this.store.mode, renderMode: this.renderMode,
-          }),
-          // Transparent even when not a ghost, purely so the
-          // renderOrder layering above the grid applies.
-          transparent: true,
-          opacity: ghost ? 0.9 : 1,
-          depthTest: !ghost,
-        }),
-      };
-    }
-    return {
-      face: new THREE.MeshStandardMaterial({
-        color: node.color,
-        roughness: 0.65,
-        metalness: 0.05,
+        });
+      }
+      const opacity = material?.opacity ?? 1;
+      const emissive = new THREE.Color(material?.emissive ?? '#000000');
+      if (selected) {
+        emissive.add(new THREE.Color(color).multiplyScalar(0.25));
+      }
+      return new THREE.MeshStandardMaterial({
+        color,
+        roughness: material?.roughness ?? 0.65,
+        metalness: material?.metalness ?? 0.05,
+        opacity,
+        transparent: opacity < 1,
+        depthWrite: opacity >= 1,
         flatShading: true,
-        emissive: selected ? new THREE.Color(node.color).multiplyScalar(0.25) : 0x000000,
+        emissive,
         polygonOffset: true,
         polygonOffsetFactor: 1,
         polygonOffsetUnits: 1,
-      }),
-      edge: new THREE.LineBasicMaterial({
-        color: objectEdgeColor({
-          selected, mode: this.store.mode, renderMode: this.renderMode,
-        }),
-        transparent: true, // renderOrder layering above the grid
-      }),
+      });
+    };
+    const faces = materialIds.map(faceFor);
+    return {
+      face: faces.length === 1 ? faces[0] : faces,
+      edge: edge(this.renderMode === 'solids'
+        ? { opacity: ghost ? 0.9 : 1, depthTest: !ghost }
+        : {}),
     };
   }
 
@@ -302,21 +341,41 @@ export class ThreeView {
     }
     const group = new THREE.Group();
     if (!result.triangles.length) return group; // fully masked away
+    // Group cut triangles by material like ordinary objects;
+    // cavity surface (materialId null, faceIndex -1) renders as
+    // the target's default material.
+    const byMaterial = new Map();
+    for (const triangle of result.triangles) {
+      const materialId = triangle.materialId ?? node.materialId ?? null;
+      if (!byMaterial.has(materialId)) byMaterial.set(materialId, []);
+      byMaterial.get(materialId).push(triangle);
+    }
     const positions = [];
     const normals = [];
     const triangleFaceIds = [];
-    for (const triangle of result.triangles) {
-      for (const point of triangle.points) {
-        positions.push(...point);
-        normals.push(...triangle.normal);
-      }
-      triangleFaceIds.push(triangle.faceIndex);
-    }
+    const materialIds = [];
     const geometry = new THREE.BufferGeometry();
+    for (const [materialId, triangles] of byMaterial) {
+      const start = triangleFaceIds.length * 3;
+      for (const triangle of triangles) {
+        for (const point of triangle.points) {
+          positions.push(...point);
+          normals.push(...triangle.normal);
+        }
+        triangleFaceIds.push(triangle.faceIndex);
+      }
+      geometry.addGroup(
+        start, triangleFaceIds.length * 3 - start, materialIds.length,
+      );
+      materialIds.push(materialId);
+    }
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     geometry.userData.triangleFaceIds = triangleFaceIds;
-    const mesh = new THREE.Mesh(geometry, this.materialsFor(node, selected).face);
+    geometry.userData.materialIds = materialIds;
+    const mesh = new THREE.Mesh(
+      geometry, this.materialsFor(node, selected, { materialIds }).face,
+    );
     mesh.userData.nodeId = id;
     this.pickMeshes.push(mesh);
     group.add(mesh);
@@ -487,8 +546,11 @@ export class ThreeView {
       } else {
         const selected = this.store.isInSelection(id);
         const ghost = isMask(scene, id); // Solids/Wireframe: show the mask
-        const materials = this.materialsFor(node, selected, { ghost });
-        const mesh = new THREE.Mesh(buildFaceGeometry(node.mesh), materials.face);
+        const geometry = buildFaceGeometry(scene, node);
+        const materials = this.materialsFor(node, selected, {
+          ghost, materialIds: geometry.userData.materialIds,
+        });
+        const mesh = new THREE.Mesh(geometry, materials.face);
         mesh.userData.nodeId = id;
         if (ghost && this.renderMode === 'solids') {
           mesh.renderOrder = RENDER_ORDER.ghostFace;
@@ -759,13 +821,31 @@ export class ThreeView {
   // Solids/Rendered. Material side is restored before returning,
   // so rendering is untouched. Hits nearest-first:
   // {nodeId, faceIndex, point, distance, ghost, key}.
+  // Raycast helper: face materials may be an array (material
+  // groups); flip every material to DoubleSide and back.
+  withDoubleSide(fn) {
+    const saved = [];
+    for (const mesh of this.pickMeshes) {
+      const materials = Array.isArray(mesh.material)
+        ? mesh.material : [mesh.material];
+      for (const material of materials) {
+        saved.push([material, material.side]);
+        material.side = THREE.DoubleSide;
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      for (const [material, side] of saved) material.side = side;
+    }
+  }
+
   surfaceHits(ndc) {
     this.raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), this.rig.camera);
     this.raycaster.far = Infinity;
-    const sides = this.pickMeshes.map((mesh) => mesh.material.side);
-    this.pickMeshes.forEach((mesh) => { mesh.material.side = THREE.DoubleSide; });
-    const hits = this.raycaster.intersectObjects(this.pickMeshes, false);
-    this.pickMeshes.forEach((mesh, i) => { mesh.material.side = sides[i]; });
+    const hits = this.withDoubleSide(
+      () => this.raycaster.intersectObjects(this.pickMeshes, false),
+    );
     return hits.map((hit) => {
       const nodeId = hit.object.userData.nodeId;
       const faceIndex = hit.object.geometry.userData.triangleFaceIds[hit.faceIndex];
@@ -803,10 +883,9 @@ export class ThreeView {
     const distance = direction.length();
     this.raycaster.set(camera.position, direction.normalize());
     this.raycaster.far = distance - occlusionEpsilon(distance);
-    const sides = this.pickMeshes.map((mesh) => mesh.material.side);
-    this.pickMeshes.forEach((mesh) => { mesh.material.side = THREE.DoubleSide; });
-    const hits = this.raycaster.intersectObjects(this.pickMeshes, false);
-    this.pickMeshes.forEach((mesh, i) => { mesh.material.side = sides[i]; });
+    const hits = this.withDoubleSide(
+      () => this.raycaster.intersectObjects(this.pickMeshes, false),
+    );
     this.raycaster.far = Infinity;
     const visible = !hits.some((hit) => !this.isGhostMask(hit.object.userData.nodeId));
     if (this.visibilityCache.size > 4000) this.visibilityCache.clear();
