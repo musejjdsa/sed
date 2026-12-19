@@ -81,18 +81,25 @@ export const floorGridStep = (cell, radius) => {
   return step;
 };
 
-const BASE_ALPHA = { minor: 0.5, major: 0.85, 'axis-x': 0.95, 'axis-z': 0.95 };
+// Base alpha per line kind from grid settings (grid-settings.js);
+// feather multiplies on top. Defaults keep the old call shape.
+const baseAlpha = (settings) => ({
+  minor: settings?.minorOpacity ?? 0.55,
+  major: settings?.majorOpacity ?? 0.95,
+  'axis-x': settings?.axisOpacity ?? 1,
+  'axis-z': settings?.axisOpacity ?? 1,
+});
 
 // Line segments for a disc spec: [{ from: [x, 0, z], to, kind,
 // alpha: [fromAlpha, toAlpha] }]. Each grid line is clipped to
 // the circle and subdivided so the feather varies smoothly along
 // it (vertex alpha interpolates between segment ends).
-export const floorGridSegments = (spec, cell) => {
+export const floorGridSegments = (spec, cell, settings = null) => {
   if (!spec || !(cell > 0) || !(spec.radius > 0)) return [];
   const [cx, cz] = spec.center;
   const { radius } = spec;
   const step = floorGridStep(cell, radius);
-  const majorEvery = Math.max(1, Math.round((cell * 5) / step));
+  const majorEvery = Math.max(1, Math.round((cell * (settings?.majorEvery ?? 5)) / step));
   // Subdivision length: fine enough for the feather band, never
   // finer than a quarter step (segment-count guard).
   const chunk = Math.min(step, Math.max(step / 4, radius / 48));
@@ -111,7 +118,7 @@ export const floorGridSegments = (spec, cell) => {
     const pointAt = (along) => (axis === 0
       ? [fixed, 0, along]
       : [along, 0, fixed]);
-    const alphaAt = (along) => BASE_ALPHA[kind]
+    const alphaAt = (along) => baseAlpha(settings)[kind]
       * featherAlpha(Math.hypot(offset, along - centre), radius);
     for (let i = 0; i < pieces; i += 1) {
       const a = start + ((end - start) * i) / pieces;
@@ -128,18 +135,20 @@ export const floorGridSegments = (spec, cell) => {
   const firstX = Math.ceil((cx - radius) / step);
   const lastX = Math.floor((cx + radius) / step);
   for (let i = firstX; i <= lastX; i += 1) {
-    if (i === 0) continue; // Z axis drawn separately
+    if (i === 0 && settings?.showAxes !== false) continue; // Z axis separate
     pushLine(i * step, 0, i % majorEvery === 0 ? 'major' : 'minor');
   }
   const firstZ = Math.ceil((cz - radius) / step);
   const lastZ = Math.floor((cz + radius) / step);
   for (let i = firstZ; i <= lastZ; i += 1) {
-    if (i === 0) continue; // X axis drawn separately
+    if (i === 0 && settings?.showAxes !== false) continue; // X axis separate
     pushLine(i * step, 2, i % majorEvery === 0 ? 'major' : 'minor');
   }
   // World axes through the origin, clipped to the disc like any
   // other line (absent when the disc doesn't reach them).
-  pushLine(0, 2, 'axis-x');
-  pushLine(0, 0, 'axis-z');
+  if (settings?.showAxes !== false) {
+    pushLine(0, 2, 'axis-x');
+    pushLine(0, 0, 'axis-z');
+  }
   return segments;
 };

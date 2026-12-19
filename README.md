@@ -64,6 +64,7 @@ src/view/
   grid.js                   configurable grid + coloured axis lines
   floor-grid.js             Perspective floor disc + spotlight math (tested)
   grid-coverage.js          pure grid-rebuild decision (pan reuse, tested)
+  grid-settings.js          grid colours/opacity/major-every + contrast (tested)
   normals.js                face-normal arrows for View > Normals (tested)
   face-picking.js           edge-on face screen-distance picking (tested)
   picking.js                occlusion picking + click cycling (tested)
@@ -304,7 +305,11 @@ its rim and sized to the orbit distance. Preferences > Spotlight
 Grid instead shows the Perspective floor grid only as a feathered
 disc around the selection (centred under it on the floor, radius =
 its footprint diagonal, so the diameter is ~2x the selection; no
-selection, no grid). Spotlight never affects ortho panes. With
+selection, no grid). Spotlight never affects ortho panes. The grid
+icon beside the cell-size field opens a settings popover (cell,
+major-line spacing, minor/major/axis colours + opacity, snap,
+spotlight, reset) that applies live and persists with the layout;
+Escape or clicking elsewhere closes it. With
 snapping on, dragged vertices/edges/objects land on grid points of
 the pane's ortho view; axis lines are coloured X red, Y green,
 Z blue.

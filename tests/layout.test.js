@@ -6,6 +6,7 @@ import {
   clampColumnFraction, clampRowFractions, columnFractionAt, minFraction,
   normalizeLayout, resetColumnFraction, resetRowPair, resizeRows,
 } from '../src/view/layout.js';
+import { normalizeGridSettings } from '../src/view/grid-settings.js';
 
 const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
 const close = (a, b) => Math.abs(a - b) < 1e-9;
@@ -82,6 +83,7 @@ test('normalizeLayout falls back per-part and renormalizes rows', () => {
     showNormals: false,
     gridVisible: [true, true, true, true],
     spotlightGrid: false,
+    gridSettings: normalizeGridSettings(null),
   });
   const restored = normalizeLayout({
     views: ['rear', 'bogus', 'front', 'front'], // duplicates allowed
