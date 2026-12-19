@@ -10,7 +10,7 @@ import { Store } from '../src/app/store.js';
 import {
   cleavePlaneFromLine, planeDistance, nearestVertexSnap,
   snapCleaveEndpoint, halfSpaceBoxMesh, nearestPointOnSegment2D,
-  nearestEdgePoint2D, snapEdgeParameter,
+  nearestEdgePoint2D, snapEdgeParameter, clipMeshByPlane,
 } from '../src/model/cleave.js';
 import { cleaveFace, cleaveFaceBetween } from '../src/model/operations.js';
 import {
@@ -196,9 +196,159 @@ test('object cleave: corner cut, volumes sum, both halves kept', () => {
   assert.ok(vPiece < vOriginal, 'positive half is the corner piece');
   assert.ok(close(vPiece, 1, 1e-6), `corner tetra-ish prism volume ${vPiece}`);
   assert.ok(isWatertight(original.mesh) && isWatertight(piece.mesh));
-  assert.ok(original.mesh.faces.every((f) => f.length === 3),
-    'halves are triangulated (CSG)');
+  // Polygon clipping, not CSG triangulation: the corner piece is
+  // a prism (2 triangles + 3 quads incl. cap), the remainder has
+  // pentagon front/back and quad sides incl. cap.
+  assert.deepEqual(piece.mesh.faces.map((f) => f.length).sort(),
+    [3, 3, 4, 4, 4]);
+  assert.deepEqual(original.mesh.faces.map((f) => f.length).sort(),
+    [4, 4, 4, 4, 4, 5, 5]);
   assert.deepEqual(result.resultIds, [entry.newId]);
+});
+
+
+// Extruded polygon prism (front ring CCW at z=depth/2) for
+// non-convex cleave tests.
+const prismMesh = (polygon, depth = 2) => {
+  const n = polygon.length;
+  const vertices = [
+    ...polygon.map(([x, y]) => [x, y, -depth / 2]),
+    ...polygon.map(([x, y]) => [x, y, depth / 2]),
+  ];
+  const faces = [
+    polygon.map((_, i) => n + i), // front
+    polygon.map((_, i) => n - 1 - i), // back
+  ];
+  polygon.forEach((_, i) => {
+    const next = (i + 1) % n;
+    faces.push([i, next, n + next, n + i]);
+  });
+  return { vertices, faces };
+};
+
+const eulerCharacteristic = (mesh) => {
+  const edges = new Set();
+  for (const face of mesh.faces) {
+    face.forEach((a, i) => {
+      const b = face[(i + 1) % face.length];
+      edges.add(a < b ? `${a}:${b}` : `${b}:${a}`);
+    });
+  }
+  return mesh.vertices.length - edges.size + mesh.faces.length;
+};
+
+const assertClosedSolid = (mesh, components = 1) => {
+  assert.ok(isWatertight(mesh), 'watertight, consistently wound');
+  assert.equal(eulerCharacteristic(mesh), 2 * components, 'Euler characteristic');
+  const used = new Set(mesh.faces.flat());
+  assert.equal(used.size, mesh.vertices.length, 'no orphan vertices');
+};
+
+test('object cleave: horizontal cut keeps every face a quad', () => {
+  // Sampson's case: a straight horizontal cleave through a box
+  // used to triangulate all surfaces via CSG. Polygon clipping
+  // leaves two plain boxes.
+  const scene = createScene();
+  const cube = addBox(scene, { name: 'Cube', position: [-1, 1, 0] });
+  const result = cleaveObjects(scene, [cube], frontPlane([-3, 0.75, 0], [1, 0.75, 0]));
+  assert.ok(result);
+  const original = scene.nodes[cube];
+  const piece = scene.nodes[result.cleaved[0].newId];
+  for (const half of [original, piece]) {
+    assert.equal(half.mesh.vertices.length, 8);
+    assert.deepEqual(half.mesh.faces.map((f) => f.length), [4, 4, 4, 4, 4, 4],
+      'all quads, cap included');
+    assertClosedSolid(half.mesh);
+  }
+  assert.ok(close(signedVolume(original.mesh), 3), 'bottom slice 2*2*0.75');
+  assert.ok(close(signedVolume(piece.mesh), 5), 'top slice 2*2*1.25');
+});
+
+test('clip: untouched faces preserved, vertices only at crossings', () => {
+  const mesh = createBoxMesh(2, 2, 2);
+  const clipped = clipMeshByPlane(mesh, { normal: [0, 1, 0], w: -0.25 });
+  assert.ok(clipped);
+  assert.deepEqual(clipped.capLoops, { negative: 1, positive: 1 });
+  // Bottom face of the negative half is the original bottom ring
+  // (indices remapped only because pruned top vertices preceded
+  // some retained ones); geometry and ring order are verbatim.
+  const bottom = clipped.negative.faces.find((face) => face.every(
+    (vi) => clipped.negative.vertices[vi][1] === -1,
+  ));
+  assert.deepEqual(bottom.map((vi) => clipped.negative.vertices[vi]),
+    [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]]);
+  // New vertices lie exactly in the plane; retained originals are
+  // exact copies (no CSG float dust).
+  for (const half of [clipped.negative, clipped.positive]) {
+    for (const v of half.vertices) {
+      assert.ok(mesh.vertices.some((o) => o.every((c, axis) => c === v[axis]))
+        || v[1] === -0.25, `vertex ${v} original or on plane`);
+    }
+  }
+  assert.equal(mesh.faces.length, 6, 'input untouched');
+});
+
+test('clip: non-convex L prism, watertight halves', () => {
+  const mesh = prismMesh([[-1, -1], [1, -1], [1, 0], [0, 0], [0, 1], [-1, 1]]);
+  assert.ok(close(signedVolume(mesh), 6));
+  const clipped = clipMeshByPlane(mesh, { normal: [1, 0, 0], w: 0.5 });
+  assert.ok(clipped);
+  assertClosedSolid(clipped.negative);
+  assertClosedSolid(clipped.positive);
+  assert.ok(close(signedVolume(clipped.positive), 1), 'bottom-arm slice');
+  assert.ok(close(signedVolume(clipped.negative), 5));
+  assert.deepEqual(clipped.capLoops, { negative: 1, positive: 1 });
+});
+
+test('clip: U prism cut through both arms gives two cap loops', () => {
+  const mesh = prismMesh([
+    [-2, -1], [2, -1], [2, 2], [1, 2], [1, 0], [-1, 0], [-1, 2], [-2, 2],
+  ]);
+  assert.ok(close(signedVolume(mesh), 16));
+  const clipped = clipMeshByPlane(mesh, { normal: [0, 1, 0], w: 1 });
+  assert.ok(clipped);
+  assert.deepEqual(clipped.capLoops, { negative: 2, positive: 2 },
+    'one cap per arm');
+  assertClosedSolid(clipped.negative, 1);
+  assertClosedSolid(clipped.positive, 2); // two disjoint arm tops
+  assert.ok(close(signedVolume(clipped.positive), 4));
+  assert.ok(close(signedVolume(clipped.negative), 12));
+});
+
+test('clip: non-convex cap loop triangulates the cap only', () => {
+  // Cutting an L prism across its extrusion axis makes the cap
+  // the L cross-section itself: non-convex, so the cap (only)
+  // triangulates; side faces stay quads.
+  const mesh = prismMesh([[-1, -1], [1, -1], [1, 0], [0, 0], [0, 1], [-1, 1]]);
+  const clipped = clipMeshByPlane(mesh, { normal: [0, 0, 1], w: 0 });
+  assert.ok(clipped);
+  for (const half of [clipped.negative, clipped.positive]) {
+    assertClosedSolid(half);
+    assert.ok(close(Math.abs(signedVolume(half)), 3));
+    const sizes = half.faces.map((f) => f.length).sort();
+    // 6 side quads + one original L cap (6-gon) + triangulated
+    // cut cap (4 triangles for a hexagon).
+    assert.deepEqual(sizes, [3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 6]);
+  }
+});
+
+test('clip: coplanar/tangent/miss planes do not cut', () => {
+  const mesh = createBoxMesh(2, 2, 2);
+  assert.equal(clipMeshByPlane(mesh, { normal: [0, 1, 0], w: 1 }), null,
+    'plane coincident with the top face');
+  assert.equal(clipMeshByPlane(mesh, { normal: [0, 1, 0], w: 5 }), null,
+    'miss');
+  // Plane through opposite top/bottom edges (x = y): coplanar
+  // edges form two sides of the cap; halves are triangular prisms.
+  const diagonal = clipMeshByPlane(mesh, {
+    normal: [Math.SQRT1_2, -Math.SQRT1_2, 0], w: 0,
+  });
+  assert.ok(diagonal);
+  for (const half of [diagonal.negative, diagonal.positive]) {
+    assertClosedSolid(half);
+    assert.ok(close(signedVolume(half), 4));
+    assert.deepEqual(half.faces.map((f) => f.length).sort(), [3, 3, 4, 4, 4]);
+  }
 });
 
 test('object cleave: plane miss is a no-op, scene untouched', () => {

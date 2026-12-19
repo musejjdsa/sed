@@ -46,7 +46,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   mesh-data.js              shared-vertex/polygon-face topology, primitives
   operations.js             snap math, split/cleave face, edge dissolve,
                             face delete, extrude, pull vertices
-  cleave.js                 cleave plane/ghost-edge math + snap + half-space box
+  cleave.js                 cleave plane/ghost-edge math, polygon clip, snap
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
   reference.js              reference image planes: defaults, orientation
@@ -211,7 +211,9 @@ along the line's plane, keeping both halves (the piece left of the
 drag direction is selected, ready to move or delete — cleave a corner
 off and delete it); the Perspective pane refuses there, since the grid
 must be aligned to the view. Escape or right-click cancels. Object
-halves are triangulated (CSG, welded watertight); a mask's halves both
+halves are polygon-clipped against the plane, so untouched faces
+stay quads and only the cut gains a cap face (CSG remains a
+fallback for meshes clipping can't handle cleanly); a mask's halves both
 keep masking its target, while masks pointing at a cleaved object are
 cleared. Reference planes don't cleave. One undo step — undoing a face
 cleave removes the new edge and both inserted vertices entirely.
