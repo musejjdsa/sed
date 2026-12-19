@@ -12,6 +12,7 @@
 import { loadReferenceImageFile } from '../app/reference-image.js';
 import { referenceHeight } from '../model/reference.js';
 import { elementsCentroidWorld, elementKindPlural } from '../model/scene-model.js';
+import { selectionMaterialIds } from '../model/materials.js';
 
 const ALIGN_VIEWS = [
   ['front', 'Front'], ['right', 'Right'], ['rear', 'Rear'],
@@ -114,6 +115,20 @@ export class InspectorPanel extends HTMLElement {
         });
       });
     };
+    // Current material of the selection (Materials panel applies):
+    // one name, or Mixed when faces/objects disagree.
+    const materialLine = () => {
+      const ids = selectionMaterialIds(scene, selection);
+      if (!ids.length) return '';
+      if (ids.length > 1) {
+        return '<p class="hint">Material: Mixed</p>';
+      }
+      const material = ids[0] ? scene.materials?.[ids[0]] : null;
+      if (!material) return '<p class="hint">Material: Default color</p>';
+      return `<p class="hint material-readout">
+        <span class="swatch" style="background:${material.color}"></span>
+        Material: ${escapeHtml(material.name)}</p>`;
+    };
     const bindCentroidPosition = () => {
       this.querySelectorAll('[data-element-position-axis]').forEach((input) => {
         input.addEventListener('change', () => {
@@ -155,6 +170,7 @@ export class InspectorPanel extends HTMLElement {
         <h2>Inspector</h2>
         <p class="inspector-name">${title}
           <span class="kind">${kindLabel}</span></p>
+        ${materialLine()}
         ${vectorFields('Position (m, world)', centroid, 0.25, 'data-element-position-axis')}
         ${scaleFields()}
         ${rotationFields()}
@@ -181,6 +197,7 @@ export class InspectorPanel extends HTMLElement {
         ${multiCentroid ? `
         <p class="inspector-name">${selection.nodes.length} items
           <span class="kind">selection</span></p>
+        ${materialLine()}
         ${vectorFields('Position (m, world)', multiCentroid, 0.25, 'data-element-position-axis')}
         ${hasMesh ? scaleFields() : ''}
         ${moveButtons}` : `
@@ -278,6 +295,7 @@ export class InspectorPanel extends HTMLElement {
     this.innerHTML = `
       <h2>Inspector</h2>
       <p class="inspector-name">${escapeHtml(node.name)} <span class="kind">${node.kind}</span></p>
+      ${node.kind === 'reference' ? '' : materialLine()}
       ${referenceField}
       ${maskField}
       ${maskedBy.length

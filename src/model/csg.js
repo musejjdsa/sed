@@ -10,6 +10,8 @@
 //     volume }
 // faceIndex is the target mesh face a triangle came from, or -1 for
 // cavity surface that came from a mask (picking treats it as object).
+// materialId is the source face's material override (null for cavity
+// surface, which renders/bakes as the target's default material).
 // Rendering recomputes this from the live transforms on every
 // rebuild and never modifies the model meshes; meshFromTriangles
 // below converts a result back into an editable mesh for Bake Mask
@@ -44,14 +46,15 @@ const planeFromPoints = (a, b, c) => {
 const flipPlane = (plane) => ({ normal: scale(plane.normal, -1), w: -plane.w });
 
 class Polygon {
-  constructor(vertices, faceIndex = -1) {
+  constructor(vertices, faceIndex = -1, materialId = null) {
     this.vertices = vertices;
     this.faceIndex = faceIndex;
+    this.materialId = materialId;
     this.plane = planeFromPoints(vertices[0], vertices[1], vertices[2]);
   }
 
   clone() {
-    const copy = new Polygon(this.vertices.map(clonePoint), this.faceIndex);
+    const copy = new Polygon(this.vertices.map(clonePoint), this.faceIndex, this.materialId);
     copy.plane = this.plane
       ? { normal: [...this.plane.normal], w: this.plane.w }
       : null;
@@ -95,8 +98,8 @@ const splitPolygon = (polygon, plane, coplanarFront, coplanarBack, front, back) 
       backVerts.push(clonePoint(v));
     }
   });
-  if (frontVerts.length >= 3) front.push(new Polygon(frontVerts, polygon.faceIndex));
-  if (backVerts.length >= 3) back.push(new Polygon(backVerts, polygon.faceIndex));
+  if (frontVerts.length >= 3) front.push(new Polygon(frontVerts, polygon.faceIndex, polygon.materialId));
+  if (backVerts.length >= 3) back.push(new Polygon(backVerts, polygon.faceIndex, polygon.materialId));
 };
 
 class Node {
@@ -189,11 +192,16 @@ const subtractPolygons = (aPolygons, bPolygons) => {
 // Mesh faces become CSG polygons as-is (quads stay quads — far fewer
 // splits than triangulating; sphere quads are near-planar and the BSP
 // epsilon absorbs the rest, as the volume tests confirm).
-const meshToPolygons = (mesh, faceIndexOf = (i) => i) => {
+const meshToPolygons = (mesh, faceIndexOf = (i) => i, materialIdOf = null) => {
   const polygons = [];
   mesh.faces.forEach((face, faceIndex) => {
     const points = face.map((vi) => clonePoint(mesh.vertices[vi]));
-    const polygon = new Polygon(points, faceIndexOf(faceIndex));
+    const polygon = new Polygon(
+      points,
+      faceIndexOf(faceIndex),
+      materialIdOf ? materialIdOf(faceIndex)
+        : (mesh.faceMaterials?.[faceIndex] ?? null),
+    );
     if (polygon.plane) polygons.push(polygon);
   });
   return polygons;
@@ -318,6 +326,7 @@ const mergeCollinearSegments = (segments) => {
 export const meshFromTriangles = (triangles, epsilon = 1e-5) => {
   const vertices = [];
   const faces = [];
+  const faceMaterials = [];
   const seenFaces = new Set();
   // Spatial hash on epsilon-sized cells; a weld candidate can sit in
   // any of the 27 neighbouring cells, so check them all (rounding
@@ -358,8 +367,10 @@ export const meshFromTriangles = (triangles, epsilon = 1e-5) => {
     if (seenFaces.has(key)) continue;
     seenFaces.add(key);
     faces.push(face);
+    faceMaterials.push(triangle?.materialId ?? null);
   }
-  return { vertices, faces: stitchTJunctions(vertices, faces) };
+  const stitched = stitchTJunctions(vertices, faces, faceMaterials);
+  return { vertices, faces: stitched.faces, faceMaterials: stitched.faceMaterials };
 };
 
 // BSP splitting leaves T-junctions: a vertex of one triangle lying
@@ -368,8 +379,8 @@ export const meshFromTriangles = (triangles, epsilon = 1e-5) => {
 // passes through an existing vertex into two, repeating until no
 // T-junctions remain (splits can expose new ones). Vertices are
 // bucketed in a uniform grid so each edge only tests nearby points.
-const stitchTJunctions = (vertices, faces) => {
-  if (!vertices.length || !faces.length) return faces;
+const stitchTJunctions = (vertices, faces, faceMaterials = []) => {
+  if (!vertices.length || !faces.length) return { faces, faceMaterials };
   const bounds = bboxOfPoints(vertices);
   const extent = Math.max(...bounds.max.map((c, axis) => c - bounds.min[axis]));
   const cellSize = Math.max(extent / 32, 1e-9);
@@ -396,10 +407,12 @@ const stitchTJunctions = (vertices, faces) => {
     return found;
   };
   let current = faces;
+  let currentMaterials = faces.map((_, i) => faceMaterials[i] ?? null);
   for (let pass = 0; pass < 32; pass += 1) {
     let splits = 0;
     const next = [];
-    for (const face of current) {
+    const nextMaterials = [];
+    current.forEach((face, faceIndex) => {
       let split = null;
       for (let edge = 0; edge < 3 && !split; edge += 1) {
         const a = face[edge];
@@ -422,22 +435,29 @@ const stitchTJunctions = (vertices, faces) => {
       }
       if (split) {
         next.push([split.a, split.v, split.c], [split.v, split.b, split.c]);
+        nextMaterials.push(currentMaterials[faceIndex], currentMaterials[faceIndex]);
         splits += 1;
       } else {
         next.push(face);
+        nextMaterials.push(currentMaterials[faceIndex]);
       }
-    }
+    });
     current = next;
+    currentMaterials = nextMaterials;
     if (!splits) break;
   }
   // Splitting can duplicate a neighbour; drop exact duplicates.
   const seen = new Set();
-  return current.filter((face) => {
+  const keptFaces = [];
+  const keptMaterials = [];
+  current.forEach((face, index) => {
     const key = face.join(',');
-    if (seen.has(key)) return false;
+    if (seen.has(key)) return;
     seen.add(key);
-    return true;
+    keptFaces.push(face);
+    keptMaterials.push(currentMaterials[index]);
   });
+  return { faces: keptFaces, faceMaterials: keptMaterials };
 };
 
 // target mesh minus every mask mesh, all in a common space.
@@ -450,7 +470,9 @@ export const subtractMeshes = (target, masks) => {
     // nothing — skip the BSP work (and its polygon splitting).
     const resultBox = bboxOfPoints(polygons.flatMap((p) => p.vertices));
     if (!bboxesOverlap(resultBox, bboxOfPoints(mask.vertices))) continue;
-    const result = subtractPolygons(polygons, meshToPolygons(mask, () => -1));
+    const result = subtractPolygons(
+      polygons, meshToPolygons(mask, () => -1, () => null),
+    );
     polygons = result.polygons;
     edges = edges.flatMap((seg) => clipSegmentOutside(seg, result.maskBsp));
   }
@@ -462,6 +484,7 @@ export const subtractMeshes = (target, masks) => {
           .map(clonePoint),
         normal: [...polygon.plane.normal],
         faceIndex: polygon.faceIndex,
+        materialId: polygon.materialId ?? null,
       });
     }
   }

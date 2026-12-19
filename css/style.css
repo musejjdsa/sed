@@ -559,3 +559,57 @@ inspector-panel fieldset sed-file-button {
 .button-grid [data-add-reference] {
   grid-column: span 2;
 }
+
+/* Materials panel (tool panel) + inspector readout. */
+.material-list {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+
+  & sed-button { width: 100%; }
+  & .material-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  flex: none;
+  border: 1px solid rgb(255 255 255 / 0.25);
+  display: inline-block;
+}
+
+.material-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  /* Custom swatch; clicking opens the OS colour dialog. */
+  & input[type="color"] {
+    width: 44px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--panel-2);
+    cursor: pointer;
+  }
+
+  & .material-color-value {
+    font: 12px ui-monospace, Consolas, monospace;
+    color: var(--muted);
+  }
+}
+
+.material-readout {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+}

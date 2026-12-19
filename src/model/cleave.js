@@ -325,8 +325,10 @@ export const clipMeshByPlane = (mesh, plane) => {
   };
 
   const buildHalf = (sign) => {
-    const faces = []; // rings of items
-    for (const face of mesh.faces) {
+    const faces = []; // { ring, materialId } — cap faces get null
+    // (object default); clipped pieces inherit the source face's.
+    mesh.faces.forEach((face, faceIndex) => {
+      const materialId = mesh.faceMaterials?.[faceIndex] ?? null;
       const ring = face.map(vertexItem);
       const ds = ring.map((item) => item.d);
       const coplanar = ds.every((d) => Math.abs(d) <= CLIP_EPS);
@@ -336,31 +338,37 @@ export const clipMeshByPlane = (mesh, plane) => {
         // means the solid (and the face) is on the negative side.
         const facing = dot(newellNormal(ring.map((item) => item.point)), normal);
         const owner = facing > 0 ? -1 : 1;
-        if (owner === sign) faces.push(ring);
-        continue;
+        if (owner === sign) faces.push({ ring, materialId });
+        return;
       }
       const crosses = ds.some((d) => d > CLIP_EPS)
         && ds.some((d) => d < -CLIP_EPS);
       if (!crosses) {
         // Entirely on one side (possibly touching): preserved
         // exactly, original vertex indices and all.
-        if (ds.every((d) => sign * d >= -CLIP_EPS)) faces.push(ring);
-        continue;
+        if (ds.every((d) => sign * d >= -CLIP_EPS)) {
+          faces.push({ ring, materialId });
+        }
+        return;
       }
       const clipped = clipRing(ring, sign);
-      if (clipped.length < 3) continue;
+      if (clipped.length < 3) return;
       // Non-convex faces may clip into several pieces joined by a
       // bridge along the plane; decompose into simple faces.
       const pieces = splitClippedRing(clipped);
-      if (!pieces) return null;
-      faces.push(...pieces);
-    }
+      if (!pieces) {
+        faces.failed = true;
+        return;
+      }
+      faces.push(...pieces.map((piece) => ({ ring: piece, materialId })));
+    });
+    if (faces.failed) return null;
     if (!faces.length) return null;
 
     // Cap boundary: directed edges of the clipped half with no
     // opposite partner, both endpoints in the plane.
     const directed = new Map();
-    for (const ring of faces) {
+    for (const { ring } of faces) {
       ring.forEach((item, i) => {
         const next = ring[(i + 1) % ring.length];
         const key = `${item.key}>${next.key}`;
@@ -369,7 +377,7 @@ export const clipMeshByPlane = (mesh, plane) => {
     }
     const boundary = []; // { from, to } items
     const itemByKey = new Map();
-    for (const ring of faces) {
+    for (const { ring } of faces) {
       ring.forEach((item, i) => {
         const next = ring[(i + 1) % ring.length];
         itemByKey.set(item.key, item);
@@ -443,11 +451,11 @@ export const clipMeshByPlane = (mesh, plane) => {
         turnSign = Math.sign(turn);
       });
       if (convex) {
-        faces.push(cap);
+        faces.push({ ring: cap, materialId: null });
       } else {
         const triangles = triangulateCapLoop(cap, normal);
         if (!triangles) return null;
-        faces.push(...triangles);
+        faces.push(...triangles.map((ring) => ({ ring, materialId: null })));
       }
     }
 
@@ -465,12 +473,16 @@ export const clipMeshByPlane = (mesh, plane) => {
       return indexByKey.get(item.key);
     };
     const retained = new Set();
-    for (const ring of faces) {
+    for (const { ring } of faces) {
       for (const item of ring) if (item.index !== null) retained.add(item.index);
     }
     [...retained].sort((a, b) => a - b).forEach((index) => addVertex(vertexItem(index)));
-    const outFaces = faces.map((ring) => ring.map(addVertex));
-    return { mesh: { vertices, faces: outFaces }, capLoops: loops.length };
+    const outFaces = faces.map(({ ring }) => ring.map(addVertex));
+    const faceMaterials = faces.map(({ materialId }) => materialId);
+    return {
+      mesh: { vertices, faces: outFaces, faceMaterials },
+      capLoops: loops.length,
+    };
   };
 
   const negative = buildHalf(-1);
@@ -524,5 +536,6 @@ export const halfSpaceBoxMesh = (plane, sign, extent) => {
       [4, 5, 6, 7], [1, 0, 3, 2], [5, 1, 2, 6],
       [0, 4, 7, 3], [7, 6, 2, 3], [0, 1, 5, 4],
     ],
+    faceMaterials: [null, null, null, null, null, null],
   };
 };

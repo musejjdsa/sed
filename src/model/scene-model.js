@@ -1,7 +1,12 @@
 // Scene graph as plain serializable data:
-//   scene = { nodes: { [id]: node }, roots: [id, ...], nextId: number }
-//   object node = { id, kind:'object', name, color, mesh, position,
-//                   rotationDeg, maskFor }
+//   scene = { nodes: { [id]: node }, roots: [id, ...], nextId: number,
+//             materials: { [id]: material }, nextMaterialId: number }
+//   object node = { id, kind:'object', name, color, materialId, mesh,
+//                   position, rotationDeg, maskFor }
+// Materials (src/model/materials.js) are a scene library; an object's
+// materialId is its default, mesh.faceMaterials holds per-face
+// overrides (null = default), and `color` mirrors the default
+// material's colour for the outliner/legacy fallback.
 // maskFor is null, or the id of the object/group this object masks:
 // in Rendered panes the target renders as target-minus-this-volume
 // and the mask itself is not drawn (see src/model/csg.js).
@@ -30,21 +35,29 @@ import {
 import { subtractMeshes, meshFromTriangles } from './csg.js';
 import { cleaveFace, cleaveFaceBetween } from './operations.js';
 import { clipMeshByPlane, halfSpaceBoxMesh } from './cleave.js';
+import {
+  ensureMaterialForColor, ensureSceneMaterials, normalizeMaterial,
+} from './materials.js';
 
 const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8', '#9a7ff2', '#f26464'];
 
-export const createScene = () => ({ nodes: {}, roots: [], nextId: 1 });
+export const createScene = () => ({
+  nodes: {}, roots: [], nextId: 1, materials: {}, nextMaterialId: 1,
+});
 
 const allocId = (scene) => `n${scene.nextId++}`; // eslint-disable-line no-plusplus
 
 const addPrimitive = (scene, { name, mesh, position = [0, 1, 0] }) => {
   const id = allocId(scene);
   const count = Object.values(scene.nodes).filter((n) => n.kind === 'object').length;
+  ensureSceneMaterials(scene);
+  const color = PALETTE[count % PALETTE.length];
   scene.nodes[id] = {
     id,
     kind: 'object',
     name,
-    color: PALETTE[count % PALETTE.length],
+    color,
+    materialId: ensureMaterialForColor(scene, color),
     mesh,
     position: [...position],
     rotationDeg: [0, 0, 0],
@@ -561,6 +574,9 @@ export const meshInWorld = (scene, id) => {
   return {
     vertices: node.mesh.vertices.map((v) => transformPoint(matrix, v)),
     faces: node.mesh.faces,
+    faceMaterials: node.mesh.faces.map(
+      (_, index) => node.mesh.faceMaterials?.[index] ?? null,
+    ),
   };
 };
 
@@ -611,6 +627,7 @@ const bakeMasksInto = (scene, maskIds, targetId) => {
       const mesh = {
         vertices: welded.vertices.map((v) => transformPoint(inverse, v)),
         faces: welded.faces,
+        faceMaterials: welded.faceMaterials,
       };
       // Rigid transforms preserve winding; flip defensively so a
       // closed baked solid always winds outward.
@@ -811,6 +828,7 @@ export const cleaveObjects = (scene, ids, plane) => {
         const mesh = {
           vertices: welded.vertices.map((v) => transformPoint(inverse, v)),
           faces: welded.faces,
+          faceMaterials: welded.faceMaterials,
         };
         if (signedVolume(mesh) < -1e-9) {
           mesh.faces = mesh.faces.map((face) => [...face].reverse());
@@ -925,7 +943,13 @@ const roundedMesh = (mesh) => {
     const prior = seen.get(key);
     if (prior !== undefined
       && mesh.vertices[prior].some((c, axis) => c !== mesh.vertices[i][axis])) {
-      return { vertices: mesh.vertices.map((v) => [...v]), faces: mesh.faces };
+      return {
+        vertices: mesh.vertices.map((v) => [...v]),
+        faces: mesh.faces,
+        faceMaterials: mesh.faces.map(
+          (_, index) => mesh.faceMaterials?.[index] ?? null,
+        ),
+      };
     }
     seen.set(key, i);
   }
@@ -933,10 +957,22 @@ const roundedMesh = (mesh) => {
   for (const face of mesh.faces) {
     if (faceArea2(mesh.vertices, face) > 1e-12
       && faceArea2(vertices, face) <= 1e-12) {
-      return { vertices: mesh.vertices.map((v) => [...v]), faces: mesh.faces };
+      return {
+        vertices: mesh.vertices.map((v) => [...v]),
+        faces: mesh.faces,
+        faceMaterials: mesh.faces.map(
+          (_, index) => mesh.faceMaterials?.[index] ?? null,
+        ),
+      };
     }
   }
-  return { vertices, faces: mesh.faces };
+  return {
+    vertices,
+    faces: mesh.faces,
+    faceMaterials: mesh.faces.map(
+      (_, index) => mesh.faceMaterials?.[index] ?? null,
+    ),
+  };
 };
 
 const roundedNode = (node) => {
@@ -958,14 +994,29 @@ const roundedNode = (node) => {
   return copy;
 };
 
-export const serializeScene = (scene) => JSON.stringify({
-  version: 1,
-  ...scene,
-  nodes: Object.fromEntries(
-    Object.entries(scene.nodes).map(([id, node]) => [id, roundedNode(node)]),
-  ),
-  roots: [...scene.roots],
-});
+export const serializeScene = (scene) => {
+  ensureSceneMaterials(scene);
+  return JSON.stringify({
+    version: 1,
+    ...scene,
+    nodes: Object.fromEntries(
+      Object.entries(scene.nodes).map(([id, node]) => [id, roundedNode(node)]),
+    ),
+    roots: [...scene.roots],
+    materials: Object.fromEntries(
+      Object.entries(scene.materials).map(([id, material]) => {
+        const normalized = normalizeMaterial(material, id);
+        return [id, {
+          ...normalized,
+          roughness: roundSerialized(normalized.roughness),
+          metalness: roundSerialized(normalized.metalness),
+          opacity: roundSerialized(normalized.opacity),
+        }];
+      }),
+    ),
+    nextMaterialId: scene.nextMaterialId,
+  });
+};
 
 // --- Space-export import -------------------------------------------------------
 // The try-it Space exports a flatter shape than this source:
@@ -1164,7 +1215,13 @@ export const deserializeScene = (json) => {
   }
   const scene = isSpaceExport
     ? convertSpaceScene(data)
-    : { nodes: data.nodes, roots: data.roots, nextId: data.nextId ?? 1 };
+    : {
+      nodes: data.nodes,
+      roots: data.roots,
+      nextId: data.nextId ?? 1,
+      materials: data.materials ?? {},
+      nextMaterialId: data.nextMaterialId ?? 1,
+    };
   for (const node of Object.values(scene.nodes)) {
     if (node.kind === 'reference') normalizeReference(node);
     if (node.kind !== 'object') continue;
@@ -1191,6 +1248,9 @@ export const deserializeScene = (json) => {
   // plane facing that view at the origin; width approximates the old
   // screen scale (4m at scale 1), opacity carries over, pixel offsets
   // have no world meaning and are dropped. The key is not re-exported.
+  // Materials: normalize the library, migrate legacy flat colours
+  // to shared default materials, clear dangling assignments.
+  ensureSceneMaterials(scene);
   if (data.references && typeof data.references === 'object') {
     // A legacy Perspective-view image has no plane orientation; it
     // migrates as a front-facing plane rather than being lost.

@@ -70,6 +70,10 @@ export const splitFace = (mesh, faceIndex) => {
   const half1 = ring.slice(start, end + 1);
   const half2 = [...ring.slice(end), ...ring.slice(0, start + 1)];
   next.faces.splice(faceIndex, 1, half1, half2);
+  // Both halves inherit the split face's material override.
+  next.faceMaterials.splice(
+    faceIndex, 1, next.faceMaterials[faceIndex], next.faceMaterials[faceIndex],
+  );
   return { mesh: next, newFaceIndices: [faceIndex, faceIndex + 1] };
 };
 
@@ -154,6 +158,9 @@ export const cleaveFace = (mesh, faceIndex, plane) => {
   const half2 = [...ring.slice(end), ...ring.slice(0, start + 1)];
   if (new Set(half1).size < 3 || new Set(half2).size < 3) return null;
   next.faces.splice(faceIndex, 1, half1, half2);
+  next.faceMaterials.splice(
+    faceIndex, 1, next.faceMaterials[faceIndex], next.faceMaterials[faceIndex],
+  );
 
   // Which half sits on the positive side (centroid signed distance;
   // the chord endpoints themselves are on the plane).
@@ -281,6 +288,9 @@ export const cleaveFaceBetween = (mesh, faceIndex, first, second) => {
   const half2 = [...ring.slice(end), ...ring.slice(0, start + 1)];
   if (new Set(half1).size < 3 || new Set(half2).size < 3) return null;
   next.faces.splice(faceIndex, 1, half1, half2);
+  next.faceMaterials.splice(
+    faceIndex, 1, next.faceMaterials[faceIndex], next.faceMaterials[faceIndex],
+  );
 
   // Left of the directed chord, seen from outside: sign of
   // ((q - p) x (centroid - p)) · normal for each half.
@@ -331,6 +341,9 @@ export const pruneOrphanVertices = (mesh) => {
     mesh: {
       vertices,
       faces: mesh.faces.map((face) => face.map((vi) => remap.get(vi))),
+      faceMaterials: mesh.faces.map(
+        (_, index) => mesh.faceMaterials?.[index] ?? null,
+      ),
     },
     removedVertices: mesh.vertices.length - vertices.length,
   };
@@ -463,7 +476,15 @@ const dissolveEdgeInPlace = (mesh, a, b) => {
   if (!isValidRing(mesh, ring)) return null;
   const [keep, drop] = first < second ? [first, second] : [second, first];
   mesh.faces[keep] = ring;
+  // Merged face keeps the material only when both faces agreed;
+  // a seam between two materials dissolves to the object default.
+  mesh.faceMaterials = mesh.faces.map(
+    (_, index) => mesh.faceMaterials?.[index] ?? null,
+  );
+  mesh.faceMaterials[keep] = mesh.faceMaterials[first] === mesh.faceMaterials[second]
+    ? mesh.faceMaterials[first] : null;
   mesh.faces.splice(drop, 1);
+  mesh.faceMaterials.splice(drop, 1);
   return keep;
 };
 
@@ -513,6 +534,9 @@ export const deleteFaces = (mesh, faceIndices) => {
     vertices: mesh.vertices.map((v) => [...v]),
     faces: mesh.faces.filter((_, index) => !drop.has(index))
       .map((face) => [...face]),
+    faceMaterials: mesh.faces
+      .map((_, index) => mesh.faceMaterials?.[index] ?? null)
+      .filter((_, index) => !drop.has(index)),
   };
   const pruned = pruneOrphanVertices(next);
   return { ...pruned, deleted: drop.size, refused };
@@ -540,6 +564,12 @@ export const extrudeFace = (mesh, faceIndex, distance) => {
     return [a, b, capRing[(i + 1) % face.length], capRing[i]];
   });
   next.faces.splice(faceIndex, 1, capRing, ...sideFaces);
+  // Cap and side walls inherit the extruded face's material.
+  next.faceMaterials.splice(
+    faceIndex, 1,
+    ...Array.from({ length: sideFaces.length + 1 },
+      () => next.faceMaterials[faceIndex]),
+  );
   return { mesh: next, capFaceIndex: faceIndex };
 };
 
