@@ -18,6 +18,8 @@ import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
 import {
   cleavePlaneFromLine, nearestVertexSnap, snapCleaveEndpoint,
 } from '../model/cleave.js';
+import { ClickCycle } from '../view/picking.js';
+import { elementKey } from './store.js';
 
 const fmt = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
 const fmtVec = ([x, y, z]) => `(${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)})`;
@@ -40,6 +42,10 @@ export class Controller {
     this.hooks = hooks;
     this.drag = null;
     this.spaceDown = false;
+    // Click cycling (Wireframe stacks): repeat clicks at one spot
+    // walk the candidate stack nearest-first. Scene/mode changes
+    // reset it; mouse wandering off the spot resets it too.
+    this.pickCycle = new ClickCycle();
     // Marquee rubber-band overlay (accent border, translucent fill).
     this.marqueeEl = document.createElement('div');
     this.marqueeEl.className = 'marquee-rect';
@@ -63,6 +69,9 @@ export class Controller {
     viewportEl.append(this.cleaveEl);
     // Crosshair cursor in every pane while cleave is armed.
     store.addEventListener('change', ({ detail }) => {
+      if (detail.kind === 'scene' || detail.kind === 'mode') {
+        this.pickCycle.reset();
+      }
       if (detail.kind === 'cleave') {
         this.el.style.cursor = store.cleaveArmed ? 'crosshair' : 'default';
         if (!store.cleaveArmed) this.cleaveEl.hidden = true;
@@ -93,6 +102,7 @@ export class Controller {
   // --- navigation ---------------------------------------------------------------
   onWheel(event) {
     this.hooks.onActivate?.();
+    this.pickCycle.reset(); // camera moved: the stack changed
     event.preventDefault();
     const factor = Math.exp(-event.deltaY * 0.0015);
     this.rig.zoom(factor, this.view.ndcFromEvent(event));
@@ -108,39 +118,66 @@ export class Controller {
   }
 
   // --- picking --------------------------------------------------------------------
-  // What is under the cursor, interpreted for the current edit mode.
-  pickAt(event) {
+  // Ordered element candidates under the cursor for the current
+  // edit mode, nearest first — the stack click cycling walks.
+  // Occlusion is already applied by the view: Solids/Rendered
+  // stacks hold only directly visible elements (usually one),
+  // Wireframe stacks hold everything under the click (front face,
+  // back face, …). Empty in Object mode (no element cycling there;
+  // object clicks keep nearest/ghost-mask precedence).
+  elementCandidatesAt(event) {
     const ndc = this.view.ndcFromEvent(event);
     const { mode } = this.store;
     if (mode === 'vertex') {
-      const hit = this.view.pickVertex(ndc.px, ndc.py);
-      if (hit) return { kind: 'vertex', nodeId: hit.nodeId, index: hit.index, point: hit.point };
+      return this.view.pickVertexCandidates(ndc.px, ndc.py).map((hit) => ({
+        kind: 'vertex', nodeId: hit.nodeId, index: hit.index, point: hit.point,
+      }));
     }
     if (mode === 'edge') {
-      const hit = this.view.pickEdge(ndc.px, ndc.py);
-      if (hit) {
-        return {
-          kind: 'edge', nodeId: hit.nodeId, a: hit.a, b: hit.b, point: hit.midpoint,
-        };
-      }
+      return this.view.pickEdgeCandidates(ndc.px, ndc.py).map((hit) => ({
+        kind: 'edge', nodeId: hit.nodeId, a: hit.a, b: hit.b, point: hit.point,
+      }));
     }
-    // Face mode in an ortho pane: an edge-on face (perpendicular to
-    // the image plane, e.g. a cube's top face from the front)
-    // projects to a sliver the raycast misses, so a cursor within a
-    // few pixels of it wins over the raycast hit. Face-on picking
-    // and perspective panes are untouched.
-    if (mode === 'face' && this.rig.isOrtho) {
-      const edgeOn = this.view.pickEdgeOnFace(ndc.px, ndc.py);
-      if (edgeOn) {
-        return {
+    if (mode === 'face') {
+      // Edge-on faces (ortho panes) project to a sliver the raycast
+      // misses; within a few pixels they head the stack, then the
+      // raycast faces follow — so a second click at the top edge
+      // of a cube cycles from the top face to the front face.
+      const edgeOn = this.rig.isOrtho
+        ? this.view.pickEdgeOnFaceCandidates(ndc.px, ndc.py)
+        : [];
+      const seen = new Set(edgeOn.map((hit) => elementKey({
+        kind: 'face', nodeId: hit.nodeId, index: hit.faceIndex,
+      })));
+      const raycast = this.view.pickFaceCandidates(ndc)
+        .filter((hit) => !seen.has(elementKey({
+          kind: 'face', nodeId: hit.nodeId, index: hit.faceIndex,
+        })));
+      return [
+        ...edgeOn.map((hit) => ({
           kind: 'face',
-          nodeId: edgeOn.nodeId,
-          index: edgeOn.faceIndex,
-          point: edgeOn.point,
+          nodeId: hit.nodeId,
+          index: hit.faceIndex,
+          point: hit.point,
           edgeOn: true,
-        };
-      }
+        })),
+        ...raycast.map((hit) => ({
+          kind: 'face', nodeId: hit.nodeId, index: hit.faceIndex, point: hit.point,
+        })),
+      ];
     }
+    return [];
+  }
+
+  // What is under the cursor, interpreted for the current edit
+  // mode: the nearest element candidate, else the object/reference
+  // hit (Object mode selection, or the body click that makes an
+  // object active in an element mode).
+  pickAt(event, candidates = null) {
+    const [candidate] = candidates ?? this.elementCandidatesAt(event);
+    if (candidate) return candidate;
+    const ndc = this.view.ndcFromEvent(event);
+    const { mode } = this.store;
     const faceHit = this.view.pickFace(ndc);
     // Reference planes are pickable in Object mode only; in the
     // element modes clicks pass through them to the model. Precedence
@@ -206,10 +243,13 @@ export class Controller {
   }
 
   // Projected vertices of every pickable object, for Shift snap.
+  // Occlusion-consistent: Solids/Rendered snap only to directly
+  // visible vertices; Wireframe snaps through.
   cleaveSnapCandidates() {
     const candidates = [];
     for (const nodeId of this.view.pickableObjectIds()) {
       for (const point of this.view.worldVertices(nodeId)) {
+        if (!this.view.isPointVisible(point, nodeId)) continue;
         const screen = this.view.project(point);
         candidates.push({ x: screen.x, y: screen.y, world: point.toArray() });
       }
@@ -257,6 +297,7 @@ export class Controller {
     const navigate = event.button === 1 || event.button === 2
       || (event.button === 0 && (this.spaceDown || event.altKey));
     if (navigate) {
+      this.pickCycle.reset(); // camera is about to move
       this.drag = {
         type: this.rig.isOrtho ? 'pan' : 'orbit',
         lastX: event.clientX,
@@ -283,10 +324,36 @@ export class Controller {
       return;
     }
 
-    const hit = this.pickAt(event);
     const { store } = this;
+    // Click cycling: element candidates form a stack (Wireframe
+    // through-selection; Solids/Rendered visible-only). A repeat
+    // click at the same spot picks the next element behind the
+    // last one, wrapping; Shift-click cycles too, adding the
+    // cycled element to the selection instead of replacing it.
+    const candidates = this.elementCandidatesAt(event);
+    const { px, py } = this.view.ndcFromEvent(event);
+    const cycleKeys = candidates.map((candidate) => elementKey(candidate));
+    const cycleIndex = this.pickCycle.nextIndex({
+      x: px,
+      y: py,
+      mode: store.mode,
+      renderMode: this.view.renderMode,
+      keys: cycleKeys,
+    });
+    const hit = candidates[cycleIndex] ?? this.pickAt(event, candidates);
     const elementKind = { vertex: 'vertex', edge: 'edge', face: 'face' }[store.mode];
     const elementHit = hit && elementKind && hit.kind === elementKind ? hit : null;
+    const cycle = elementHit
+      ? {
+        x: px,
+        y: py,
+        mode: store.mode,
+        renderMode: this.view.renderMode,
+        keys: cycleKeys,
+        index: cycleIndex,
+      }
+      : null;
+    if (!elementHit) this.pickCycle.reset();
 
     // No element under the cursor (empty space, or an object body in
     // an element mode): a left-drag is a marquee sweep; a plain
@@ -382,6 +449,7 @@ export class Controller {
     }
     this.drag = {
       ...dragTarget,
+      cycle,
       pendingToggleOff,
       pendingToggleOffElement,
       pendingCollapse,
@@ -457,7 +525,10 @@ export class Controller {
         this.el.style.cursor = 'crosshair';
         return;
       }
-      // Hover highlight.
+      // Hover highlight. Wandering off the click spot ends any
+      // click cycle in progress.
+      const { px, py } = this.view.ndcFromEvent(event);
+      this.pickCycle.invalidateIfMoved(px, py);
       const hit = this.pickAt(event);
       this.view.setHover(hit && hit.kind !== 'object' ? hit : null);
       this.el.style.cursor = hit ? 'grab' : 'default';
@@ -605,6 +676,10 @@ export class Controller {
     if (drag?.pendingCollapse && !drag.moved) {
       store.selectElements([drag.pendingCollapse]);
     }
+    // A click (not a drag) on an element stack arms the next
+    // same-spot click to cycle to the element behind.
+    if (drag?.cycle && !drag.moved) this.pickCycle.record(drag.cycle);
+    else if (drag?.moved) this.pickCycle.reset();
     if (drag?.moved) store.setStatus(MODE_HINTS[store.mode]);
     this.drag = null;
   }

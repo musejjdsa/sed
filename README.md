@@ -44,7 +44,8 @@ src/version.js              VERSION + release URL (bump with package.json)
 src/model/                  pure logic — no DOM, no Three.js, unit-tested
   mat4.js                   4x4 matrices, XYZ Euler (matches Three.js)
   mesh-data.js              shared-vertex/polygon-face topology, primitives
-  operations.js             snap math, split/cleave face, extrude, pull vertices
+  operations.js             snap math, split/cleave face, edge dissolve,
+                            face delete, extrude, pull vertices
   cleave.js                 cleave plane + endpoint snap + half-space box
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
@@ -62,6 +63,7 @@ src/view/
   grid-coverage.js          pure grid-rebuild decision (pan reuse, tested)
   normals.js                face-normal arrows for the Normals checkbox (tested)
   face-picking.js           edge-on face screen-distance picking (tested)
+  picking.js                occlusion picking + click cycling (tested)
   marquee.js                marquee rectangle inclusion math (tested)
   three-view.js             Three.js rendering, overlays, picking helpers
 src/components/             custom web elements (light DOM panels)
@@ -108,9 +110,24 @@ zoom and `F` still work). Rendering styles:
 - **Rendered** — lit, shaded faces with edges.
 - **Solids** — flat unlit face fill in the object's colour with edges;
   the classic CAD shaded-solid read, especially clear in ortho panes.
-- **Wireframe** — edges only, no face fill. Picking still tests the
-  face geometry, so object/face/vertex/edge selection and dragging
-  work exactly as in the other modes.
+- **Wireframe** — edges only, no face fill. Picking sees through
+  objects: faces/edges/vertices on the far side are selectable,
+  and repeated clicks at one spot cycle through the stack of
+  matches nearest-first (front face, then the face behind it,
+  wrapping around; Shift-click cycles while adding to the
+  selection).
+
+Picking is occlusion-aware: in Rendered and Solids panes only
+directly visible faces, edges and vertices can be hovered or
+selected — anything hidden behind an object surface is not
+pickable (a cube's back corners can't be grabbed from the front,
+and their vertex dots aren't drawn). Marquee selection and
+cleave's Shift vertex-snap follow the same rule in those panes;
+Wireframe sweeps and snaps through everything. The one exception
+is a mask ghosting translucent in a Solids pane: it stays visible
+and pickable through its target. Edge hover/selection highlight
+is the edge itself redrawn in the highlight colour at normal edge
+width, in every pane.
 
 Rendering mode belongs to the pane, not the view: changing a pane's
 view keeps its mode. Defaults are Solids in the three stacked panes and
@@ -181,6 +198,16 @@ grid must be aligned to the view. Object halves are triangulated
 (CSG, welded watertight); a mask's halves both keep masking its
 target, while masks pointing at a cleaved object are cleared.
 Reference planes don't cleave. One undo step.
+
+Delete (`Del`) acts on what the mode selects: Object mode deletes
+the selected item(s); Edge mode dissolves the selected edge(s) —
+the two faces sharing an edge merge into one polygon, and vertices
+still used by other faces are always retained (only orphaned
+vertices are pruned), which cleans up bake triangulation seams;
+Face mode deletes the selected face(s), leaving a hole; Vertex
+mode refuses rather than deleting the object. Boundary or
+non-manifold edges refuse with a status note. Marquee-selected
+edge/face sets act as one undo step.
 
 Grid: cell size (default 1 m) and snap toggle in the tool panel; every
 ortho pane draws its own grid. With snapping on, dragged

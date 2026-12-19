@@ -43,21 +43,28 @@ export const polygonScreenDistance = (px, py, polygon) => {
   return inside ? 0 : nearest;
 };
 
-// Nearest edge-on face within tolerance of the cursor. Candidates:
-// { nodeId, index, polygon: [[x, y], ...], edgeOn, camDist }.
-// Only edge-on candidates compete — face-on faces are the raycast's
-// job, so normal picking is untouched. Near-ties in screen distance
-// go to the face closest to the camera.
-export const pickEdgeOnFace = (candidates, px, py, tolerancePx = EDGE_ON_TOLERANCE_PX) => {
-  let best = null;
-  for (const candidate of candidates) {
-    if (!candidate.edgeOn) continue;
-    const dist = polygonScreenDistance(px, py, candidate.polygon);
-    if (dist > tolerancePx) continue;
-    const better = !best || dist < best.dist - 0.5
-      || (Math.abs(dist - best.dist) <= 0.5
-        && (candidate.camDist ?? Infinity) < (best.camDist ?? Infinity));
-    if (better) best = { ...candidate, dist };
-  }
-  return best;
-};
+// Edge-on faces within tolerance of the cursor, ordered for
+// hover/click/cycling. Candidates: { nodeId, index, polygon:
+// [[x, y], ...], edgeOn, camDist }. Only edge-on candidates
+// compete — face-on faces are the raycast's job, so normal picking
+// is untouched. Screen distance first; near-ties go to the face
+// closest to the camera.
+export const pickEdgeOnFaces = (candidates, px, py, tolerancePx = EDGE_ON_TOLERANCE_PX) => (
+  candidates
+    .filter((candidate) => candidate.edgeOn)
+    .map((candidate) => ({
+      ...candidate,
+      dist: polygonScreenDistance(px, py, candidate.polygon),
+    }))
+    .filter((candidate) => candidate.dist <= tolerancePx)
+    .sort((a, b) => {
+      const bucketA = Math.floor(a.dist / 0.5);
+      const bucketB = Math.floor(b.dist / 0.5);
+      if (bucketA !== bucketB) return bucketA - bucketB;
+      return (a.camDist ?? Infinity) - (b.camDist ?? Infinity);
+    })
+);
+
+export const pickEdgeOnFace = (candidates, px, py, tolerancePx = EDGE_ON_TOLERANCE_PX) => (
+  pickEdgeOnFaces(candidates, px, py, tolerancePx)[0] ?? null
+);

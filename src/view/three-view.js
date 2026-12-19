@@ -22,7 +22,10 @@ import {
 } from '../model/scene-model.js';
 import { isReferencePickable, referenceHeight } from '../model/reference.js';
 import { transformPoint, transformDirection } from '../model/mat4.js';
-import { isEdgeOn, pickEdgeOnFace } from './face-picking.js';
+import { isEdgeOn, pickEdgeOnFaces } from './face-picking.js';
+import {
+  occlusionPicking, occlusionEpsilon, orderPickCandidates, visibleFaceHits,
+} from './picking.js';
 import { subtractMeshes } from '../model/csg.js';
 import { buildGrid, disposeObject } from './grid.js';
 import {
@@ -87,6 +90,7 @@ export class ThreeView {
     this.renderQueued = false;
     this.csgCache = new Map(); // world-geometry key -> subtractMeshes result
     this.gridState = null; // gridViewState the current grid was built for
+    this.visibilityCache = new Map(); // point+camera -> isPointVisible
     this.cachedWidth = 0; // CSS px, refreshed in resize() — reading
     this.cachedHeight = 0; // clientWidth/Height per pointermove can
     // force layout, so pan/drag math uses these instead.
@@ -409,6 +413,7 @@ export class ThreeView {
 
   // Full rebuild from the model: node hierarchy, meshes, selection overlays.
   rebuild() {
+    this.visibilityCache.clear(); // occluders may have moved
     for (const child of [...this.modelGroup.children]) disposeObject(child);
     this.modelGroup.clear();
     this.pickMeshes = [];
@@ -526,6 +531,10 @@ export class ThreeView {
         .filter((el) => el.kind === 'vertex').map(elementKey));
       for (const nodeId of this.activeVertexObjectIds()) {
         worldVerts(nodeId).forEach((p, index) => {
+          // Solids/Rendered: occluded vertices get no dot — they
+          // aren't pickable there either (picking.js). Wireframe
+          // shows every dot, matching through-selection.
+          if (!this.isPointVisible(p, nodeId)) return;
           positions.push(p.x, p.y, p.z);
           const isHot = hotVertices.has(elementKey({ kind: 'vertex', nodeId, index }))
             || (this.hover?.kind === 'vertex' && this.hover.nodeId === nodeId
@@ -544,29 +553,29 @@ export class ThreeView {
       this.overlayGroup.add(points);
     }
 
-    const drawEdge = (edge, color, radius) => {
+    // Edge highlight is just the edge redrawn in the highlight
+    // colour at the same 1px width as every other edge line, in
+    // every pane (no world-space tubes — their apparent thickness
+    // varied with zoom and perspective distance). Depth-tested in
+    // Solids/Rendered like the edges themselves, so an occluded
+    // selected edge hides with its object; Wireframe has no face
+    // depth to test against, so it draws on top there.
+    const drawEdge = (edge, color) => {
       if (!edge || !objectIds.includes(edge.nodeId)) return;
       const verts = worldVerts(edge.nodeId);
-      const a = verts[edge.a];
-      const b = verts[edge.b];
-      const length = a.distanceTo(b);
-      if (!length) return;
-      const tube = new THREE.Mesh(
-        new THREE.CylinderGeometry(radius, radius, length, 8),
-        new THREE.MeshBasicMaterial({ color, depthTest: false }),
-      );
-      tube.position.copy(a).add(b).multiplyScalar(0.5);
-      tube.quaternion.setFromUnitVectors(
-        new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize(),
-      );
-      tube.renderOrder = 9;
-      this.overlayGroup.add(tube);
+      const geometry = new THREE.BufferGeometry().setFromPoints([
+        verts[edge.a], verts[edge.b],
+      ]);
+      const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({
+        color,
+        depthTest: this.renderMode !== 'wireframe',
+      }));
+      line.renderOrder = 9;
+      this.overlayGroup.add(line);
     };
-    // Tube radius scales with zoom so highlights stay a constant screen size.
-    const pxWorld = this.rig.isOrtho ? this.rig.frustumHeight / Math.max(this.height, 1) : 0.02;
-    if (this.hover?.kind === 'edge') drawEdge(this.hover, HOVER, pxWorld * 2.5);
+    if (this.hover?.kind === 'edge') drawEdge(this.hover, HOVER);
     for (const el of selection.elements) {
-      if (el.kind === 'edge') drawEdge(el, ACCENT, pxWorld * 3);
+      if (el.kind === 'edge') drawEdge(el, ACCENT);
     }
 
     const drawFace = (face, color, opacity) => {
@@ -591,16 +600,14 @@ export class ThreeView {
     };
     if (this.hover?.kind === 'face') {
       // Edge-on hover (picked by screen proximity in an ortho pane)
-      // reads bolder: stronger fill plus an accent tube outline —
-      // WebGL line width is fixed at 1px, so tubes carry the weight,
-      // same as the edge highlight above.
+      // reads bolder: stronger fill plus an accent outline at
+      // normal edge width, same treatment as the edge highlight.
       if (this.hover.edgeOn) {
         drawFace(this.hover, ACCENT, 0.45);
         const ring = scene.nodes[this.hover.nodeId]?.mesh.faces[this.hover.index];
         ring?.forEach((a, i) => drawEdge(
           { nodeId: this.hover.nodeId, a, b: ring[(i + 1) % ring.length] },
           ACCENT,
-          pxWorld * 2,
         ));
       } else {
         drawFace(this.hover, HOVER, 0.25);
@@ -622,31 +629,116 @@ export class ThreeView {
     };
   }
 
-  // Raycast faces. Returns {nodeId, faceIndex, point} or null.
-  pickFace(ndc) {
-    this.raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), this.rig.camera);
-    const hits = this.raycaster.intersectObjects(this.pickMeshes, false);
-    // In Solids/Wireframe a mask ghosts through its target, so a click
-    // on the ghost selects the mask even though the target's surface
-    // is nearer the camera. Rendered panes never contain mask meshes.
-    const hit = (this.renderMode !== 'rendered'
-      && hits.find((h) => isMask(this.store.scene, h.object.userData.nodeId)))
-      || hits[0];
-    if (!hit) return null;
-    return {
-      nodeId: hit.object.userData.nodeId,
-      faceIndex: hit.object.geometry.userData.triangleFaceIds[hit.faceIndex],
-      point: hit.point,
-    };
+  // A mask in a Solids pane ghosts translucent through its target:
+  // drawn visible, so its elements stay pickable and it never
+  // occludes anything else. (Wireframe masks are plain edges —
+  // no occlusion there anyway; Rendered masks aren't drawn.)
+  isGhostMask(nodeId) {
+    return this.renderMode === 'solids' && isMask(this.store.scene, nodeId);
   }
 
-  // Edge-on face near the cursor (Face mode, ortho panes): a face
+  // Raycast every pick mesh, both triangle sides: the back face of
+  // a cube is a legitimate pick/cycle candidate in Wireframe, and
+  // an open mesh's inside surface is the visible surface in
+  // Solids/Rendered. Material side is restored before returning,
+  // so rendering is untouched. Hits nearest-first:
+  // {nodeId, faceIndex, point, distance, ghost, key}.
+  surfaceHits(ndc) {
+    this.raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), this.rig.camera);
+    this.raycaster.far = Infinity;
+    const sides = this.pickMeshes.map((mesh) => mesh.material.side);
+    this.pickMeshes.forEach((mesh) => { mesh.material.side = THREE.DoubleSide; });
+    const hits = this.raycaster.intersectObjects(this.pickMeshes, false);
+    this.pickMeshes.forEach((mesh, i) => { mesh.material.side = sides[i]; });
+    return hits.map((hit) => {
+      const nodeId = hit.object.userData.nodeId;
+      const faceIndex = hit.object.geometry.userData.triangleFaceIds[hit.faceIndex];
+      return {
+        nodeId,
+        faceIndex,
+        point: hit.point,
+        distance: hit.distance,
+        ghost: this.isGhostMask(nodeId),
+        key: `face:${nodeId}:${faceIndex}`,
+      };
+    });
+  }
+
+  // Is a world point directly visible from this pane's camera?
+  // Wireframe: always (through-selection). Solids/Rendered: no
+  // object surface may sit in front of it along the camera ray —
+  // the point's own surface is hit at its own depth and absorbed
+  // by the epsilon. Ghost masks neither occlude nor are occluded.
+  // Reference planes never occlude element picking (clicks pass
+  // through them outside Object mode, as before). Cached per
+  // point+camera; rebuild() clears it when occluders move.
+  isPointVisible(point, nodeId = null) {
+    if (!occlusionPicking(this.renderMode)) return true;
+    if (nodeId && this.isGhostMask(nodeId)) return true;
+    const camera = this.rig.camera;
+    const key = [
+      camera.position.toArray().map((v) => v.toFixed(3)).join(','),
+      camera.quaternion.toArray().map((v) => v.toFixed(4)).join(','),
+      point.toArray().map((v) => v.toFixed(4)).join(','),
+    ].join('|');
+    const cached = this.visibilityCache.get(key);
+    if (cached !== undefined) return cached;
+    const direction = point.clone().sub(camera.position);
+    const distance = direction.length();
+    this.raycaster.set(camera.position, direction.normalize());
+    this.raycaster.far = distance - occlusionEpsilon(distance);
+    const sides = this.pickMeshes.map((mesh) => mesh.material.side);
+    this.pickMeshes.forEach((mesh) => { mesh.material.side = THREE.DoubleSide; });
+    const hits = this.raycaster.intersectObjects(this.pickMeshes, false);
+    this.pickMeshes.forEach((mesh, i) => { mesh.material.side = sides[i]; });
+    this.raycaster.far = Infinity;
+    const visible = !hits.some((hit) => !this.isGhostMask(hit.object.userData.nodeId));
+    if (this.visibilityCache.size > 4000) this.visibilityCache.clear();
+    this.visibilityCache.set(key, visible);
+    return visible;
+  }
+
+  // Any of these points visible? (A face/edge with one visible
+  // corner is a visible element for marquee/edge-on purposes.)
+  anyPointVisible(points, nodeId = null) {
+    return points.some((point) => this.isPointVisible(point, nodeId));
+  }
+
+  // Face candidates under the cursor, nearest first, occlusion
+  // applied (picking.js visibleFaceHits): Wireframe gets the whole
+  // stack for click cycling; Solids/Rendered only the visible
+  // surface (plus ghost-mask faces). faceIndex -1 is mask-cavity
+  // surface — it occludes like any surface but is not an editable
+  // face, so it never appears here.
+  pickFaceCandidates(ndc) {
+    return visibleFaceHits(this.surfaceHits(ndc), this.renderMode)
+      .filter((hit) => hit.faceIndex >= 0);
+  }
+
+  // Single face/object hit for Object mode and fallbacks.
+  // Returns {nodeId, faceIndex, point} or null. In Solids/Wireframe
+  // a mask ghosts through its target, so a click on the ghost
+  // selects the mask even though the target's surface is nearer
+  // the camera. Rendered panes never contain mask meshes.
+  pickFace(ndc) {
+    const hits = this.surfaceHits(ndc);
+    const hit = (this.renderMode !== 'rendered'
+      && hits.find((h) => isMask(this.store.scene, h.nodeId)))
+      || hits[0];
+    if (!hit) return null;
+    return { nodeId: hit.nodeId, faceIndex: hit.faceIndex, point: hit.point };
+  }
+
+  // Edge-on faces near the cursor (Face mode, ortho panes): a face
   // perpendicular to the image plane projects to a sliver a raycast
   // can't hit, so project every pickable face to screen space and
-  // take the nearest edge-on one within a few pixels. Returns
-  // {nodeId, faceIndex, point, edgeOn:true} or null.
-  pickEdgeOnFace(px, py) {
-    if (!this.rig.isOrtho) return null;
+  // take the edge-on ones within a few pixels, ordered for hover /
+  // click cycling. Solids/Rendered: only edge-on faces with a
+  // visible corner compete (a top face's front edge is visible;
+  // the same face on a box hidden behind another is not).
+  // Returns [{nodeId, faceIndex, point, edgeOn:true, dist}].
+  pickEdgeOnFaceCandidates(px, py) {
+    if (!this.rig.isOrtho) return [];
     const viewDir = new THREE.Vector3();
     this.rig.camera.getWorldDirection(viewDir);
     const candidates = [];
@@ -660,6 +752,7 @@ export class ThreeView {
         const length = Math.hypot(...normal) || 1;
         const unit = normal.map((c) => c / length);
         if (!isEdgeOn(unit, viewDir.toArray())) return;
+        if (!this.anyPointVisible(ring.map((vi) => verts[vi]), nodeId)) return;
         const centroid = ring.reduce(
           (acc, vi) => acc.add(verts[vi]), new THREE.Vector3(),
         ).multiplyScalar(1 / ring.length);
@@ -673,12 +766,13 @@ export class ThreeView {
         });
       });
     }
-    const hit = pickEdgeOnFace(candidates, px, py);
-    return hit
-      ? {
-        nodeId: hit.nodeId, faceIndex: hit.index, point: hit.point, edgeOn: true,
-      }
-      : null;
+    return pickEdgeOnFaces(candidates, px, py).map((hit) => ({
+      nodeId: hit.nodeId,
+      faceIndex: hit.index,
+      point: hit.point,
+      edgeOn: true,
+      dist: hit.dist,
+    }));
   }
 
   // Raycast reference planes (Object mode only — the pick list is
@@ -718,53 +812,76 @@ export class ThreeView {
       .filter((n) => n.kind === 'object').map((n) => n.id);
   }
 
-  // Nearest active-object vertex within `thresholdPx` of the cursor,
-  // screen-space. Only the active objects are considered, so a
-  // neighbouring object's coincident corner can never win the click.
-  // Near-ties (e.g. front/back corners coincident in an ortho view) go to
-  // the vertex closest to the camera, so you grab the one you can see.
-  pickVertex(px, py, thresholdPx = 12) {
-    let best = null;
+  // Active-object vertices within `thresholdPx` of the cursor,
+  // screen-space, ordered for hover/click/cycling (nearest screen
+  // distance; coincident front/back corners order by depth). Only
+  // the active objects are considered, so a neighbouring object's
+  // coincident corner can never win the click. Solids/Rendered:
+  // occluded vertices are not candidates at all — in an ortho
+  // front view only the 4 front corners of a cube can be grabbed;
+  // Wireframe keeps all 8 and cycling walks front -> back.
+  pickVertexCandidates(px, py, thresholdPx = 12) {
+    const candidates = [];
     const cameraPos = this.rig.camera.position;
     for (const nodeId of this.activeVertexObjectIds()) {
-      this.worldVertices(nodeId).forEach((p, index) => {
-        const s = this.project(p);
+      this.worldVertices(nodeId).forEach((point, index) => {
+        const s = this.project(point);
+        if (s.behind) return;
         const dist = Math.hypot(s.x - px, s.y - py);
-        const camDist = p.distanceTo(cameraPos);
-        const better = !best || dist < best.dist - 2
-          || (Math.abs(dist - best.dist) <= 2 && camDist < best.camDist);
-        if (dist < thresholdPx && better) {
-          best = { nodeId, index, dist, camDist, point: p };
-        }
+        if (dist >= thresholdPx) return;
+        if (!this.isPointVisible(point, nodeId)) return;
+        candidates.push({
+          nodeId, index, dist, camDist: point.distanceTo(cameraPos), point,
+        });
       });
     }
-    return best;
+    return orderPickCandidates(candidates);
   }
 
-  // Nearest edge within `thresholdPx`, screen-space point-to-segment.
-  pickEdge(px, py, thresholdPx = 10) {
-    let best = null;
+  pickVertex(px, py, thresholdPx = 12) {
+    return this.pickVertexCandidates(px, py, thresholdPx)[0] ?? null;
+  }
+
+  // Edges within `thresholdPx`, screen-space point-to-segment,
+  // ordered for hover/click/cycling. Solids/Rendered: the edge's
+  // closest point to the cursor must be directly visible — a back
+  // edge behind the front face is not a candidate, while a
+  // silhouette edge (closest point outside the filled silhouette)
+  // still is. Wireframe: every edge, cycling front -> back.
+  pickEdgeCandidates(px, py, thresholdPx = 10) {
+    const candidates = [];
     for (const nodeId of this.pickableObjectIds()) {
       const verts = this.worldVertices(nodeId);
-      const screen = verts.map((p) => this.project(p));
+      const screen = verts.map((point) => this.project(point));
       for (const [a, b] of edgesOf(this.store.scene.nodes[nodeId].mesh)) {
         const p = screen[a];
         const q = screen[b];
+        if (p.behind && q.behind) continue;
         const dx = q.x - p.x;
         const dy = q.y - p.y;
         const lengthSq = dx * dx + dy * dy || 1;
         const t = Math.max(0, Math.min(1, ((px - p.x) * dx + (py - p.y) * dy) / lengthSq));
         const dist = Math.hypot(px - (p.x + t * dx), py - (p.y + t * dy));
+        if (dist >= thresholdPx) continue;
+        const point = verts[a].clone().lerp(verts[b], t);
+        if (!this.isPointVisible(point, nodeId)) continue;
         const midpoint = verts[a].clone().add(verts[b]).multiplyScalar(0.5);
-        const camDist = midpoint.distanceTo(this.rig.camera.position);
-        const better = !best || dist < best.dist - 2
-          || (Math.abs(dist - best.dist) <= 2 && camDist < best.camDist);
-        if (dist < thresholdPx && better) {
-          best = { nodeId, a, b, dist, camDist, midpoint };
-        }
+        candidates.push({
+          nodeId,
+          a,
+          b,
+          dist,
+          camDist: point.distanceTo(this.rig.camera.position),
+          midpoint,
+          point,
+        });
       }
     }
-    return best;
+    return orderPickCandidates(candidates);
+  }
+
+  pickEdge(px, py, thresholdPx = 10) {
+    return this.pickEdgeCandidates(px, py, thresholdPx)[0] ?? null;
   }
 
   // Marquee selection in this pane: project candidate points to
@@ -775,6 +892,12 @@ export class ThreeView {
   // active objects once selected. Edge = midpoint inside, Face =
   // centroid inside, Object = mesh centroid inside (reference
   // planes by their origin, when pickable in this pane).
+  // Occlusion follows click picking: in Solids/Rendered a swept
+  // element must be directly visible (vertex itself; edge/face/
+  // object with a visible endpoint/corner/vertex — so sweeping a
+  // cube from the front takes its front/top/side faces but not the
+  // back face, and only the 4 front vertices); Wireframe sweeps
+  // through everything. Reference planes keep their old rule.
   // Returns { elements } or { nodeIds } for the store.
   marqueeSelect(rect, mode) {
     const { scene } = this.store;
@@ -783,9 +906,13 @@ export class ThreeView {
       for (const nodeId of this.pickableObjectIds()) {
         const verts = this.worldVertices(nodeId);
         const centroid = verts.reduce(
-          (acc, p) => acc.add(p), new THREE.Vector3(),
+          (acc, point) => acc.add(point), new THREE.Vector3(),
         ).multiplyScalar(1 / Math.max(verts.length, 1));
-        candidates.push({ nodeId, ...this.project(centroid) });
+        candidates.push({
+          nodeId,
+          ...this.project(centroid),
+          visible: this.anyPointVisible(verts, nodeId),
+        });
       }
       for (const node of Object.values(scene.nodes)) {
         if (node.kind !== 'reference') continue;
@@ -795,18 +922,23 @@ export class ThreeView {
         const matrix = new THREE.Matrix4()
           .fromArray(worldMatrix(scene, node.id));
         const origin = new THREE.Vector3().applyMatrix4(matrix);
-        candidates.push({ nodeId: node.id, ...this.project(origin) });
+        candidates.push({ nodeId: node.id, ...this.project(origin), visible: true });
       }
-      return { nodeIds: candidatesInRect(candidates, rect).map((c) => c.nodeId) };
+      return {
+        nodeIds: candidatesInRect(candidates, rect)
+          .filter((c) => c.visible).map((c) => c.nodeId),
+      };
     }
     const candidates = [];
     for (const nodeId of this.pickableObjectIds()) {
       const node = scene.nodes[nodeId];
       const verts = this.worldVertices(nodeId);
-      const screen = verts.map((p) => this.project(p));
+      const screen = verts.map((point) => this.project(point));
       if (mode === 'vertex') {
         screen.forEach((point, index) => candidates.push({
-          element: { kind: 'vertex', nodeId, index }, ...point,
+          element: { kind: 'vertex', nodeId, index },
+          ...point,
+          visible: this.isPointVisible(verts[index], nodeId),
         }));
       } else if (mode === 'edge') {
         for (const [a, b] of edgesOf(node.mesh)) {
@@ -815,6 +947,7 @@ export class ThreeView {
             x: (screen[a].x + screen[b].x) / 2,
             y: (screen[a].y + screen[b].y) / 2,
             behind: screen[a].behind && screen[b].behind,
+            visible: this.anyPointVisible([verts[a], verts[b]], nodeId),
           });
         }
       } else if (mode === 'face') {
@@ -825,11 +958,17 @@ export class ThreeView {
           candidates.push({
             element: { kind: 'face', nodeId, index },
             ...this.project(centroid),
+            visible: this.anyPointVisible(
+              [centroid, ...ring.map((vi) => verts[vi])], nodeId,
+            ),
           });
         });
       }
     }
-    return { elements: candidatesInRect(candidates, rect).map((c) => c.element) };
+    return {
+      elements: candidatesInRect(candidates, rect)
+        .filter((c) => c.visible).map((c) => c.element),
+    };
   }
 
   // World-space bounds of everything (for Frame), reference plane

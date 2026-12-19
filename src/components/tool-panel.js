@@ -46,7 +46,13 @@ export class ToolPanel extends HTMLElement {
           <sed-button data-action="add-cylinder" title="Add Cylinder (Y)">Cylinder<kbd>Y</kbd></sed-button>
           <sed-button data-action="duplicate" ${hasSelection ? '' : 'disabled'}>
             Duplicate<kbd>Ctrl+D</kbd></sed-button>
-          <sed-button data-action="delete" ${hasSelection ? '' : 'disabled'}>
+          <sed-button data-action="delete" ${hasSelection ? '' : 'disabled'}
+            title="${{
+              object: 'Delete selected item(s) (Del)',
+              vertex: 'Vertex delete not available (Del)',
+              edge: 'Dissolve selected edge(s) (Del)',
+              face: 'Delete selected face(s) (Del)',
+            }[store.mode]}">
             Delete<kbd>Del</kbd></sed-button>
           <sed-button data-action="group"
             ${selection.nodes.length >= 2 ? '' : 'disabled'}

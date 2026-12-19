@@ -22,7 +22,9 @@ import {
 import {
   fitReference, normalizeReference, referenceRotationForView,
 } from '../model/reference.js';
-import { splitFace, extrudeFace } from '../model/operations.js';
+import {
+  splitFace, extrudeFace, dissolveEdges, deleteFaces,
+} from '../model/operations.js';
 
 export const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
 export const MODES = ['object', 'vertex', 'edge', 'face'];
@@ -351,14 +353,85 @@ export class Store extends EventTarget {
     this.setStatus(`Duplicated to ${this.scene.nodes[id].name}`);
   }
 
+  // Delete acts on what the mode selects: Object mode deletes
+  // nodes; Edge mode dissolves the selected edge(s) (adjacent
+  // faces merge, shared vertices retained); Face mode deletes the
+  // selected face(s), leaving a hole; Vertex mode refuses —
+  // vertex-delete semantics are undecided, and it must never fall
+  // through to deleting the whole object.
   deleteSelected() {
-    if (!this.selection.nodes.length) return;
+    if (this.mode === 'vertex') {
+      this.setStatus(
+        'Vertex delete not available — Object mode deletes the object',
+      );
+      return null;
+    }
+    if (this.mode === 'edge' || this.mode === 'face') {
+      return this.deleteSelectedElements();
+    }
+    if (!this.selection.nodes.length) return null;
     const ids = [...this.selection.nodes];
     this.mutate((scene) => ids.forEach((id) => {
       if (scene.nodes[id]) deleteNode(scene, id);
     }));
     this.clearSelection();
     this.setStatus(`Deleted ${ids.length} item${ids.length > 1 ? 's' : ''}`);
+    return { deleted: ids.length };
+  }
+
+  // Edge dissolve / face delete over the element set, grouped by
+  // owning object (marquee can span objects). One undo step; when
+  // every element is refused, scene and history stay untouched and
+  // the selection is kept. On success the element selection clears
+  // (indices shifted) but the owning object(s) stay selected.
+  deleteSelectedElements() {
+    const kind = this.mode; // 'edge' | 'face'
+    const elements = this.selection.elements.filter((el) => el.kind === kind);
+    if (!elements.length) {
+      this.setStatus(kind === 'edge'
+        ? 'Select an edge first, then Delete dissolves it'
+        : 'Select a face first, then Delete removes it');
+      return null;
+    }
+    const byNode = new Map();
+    for (const el of elements) {
+      if (!byNode.has(el.nodeId)) byNode.set(el.nodeId, []);
+      byNode.get(el.nodeId).push(el);
+    }
+    const before = serializeScene(this.scene);
+    let done = 0;
+    let refused = 0;
+    for (const [nodeId, owned] of byNode) {
+      const node = this.scene.nodes[nodeId];
+      if (node?.kind !== 'object') {
+        refused += owned.length;
+        continue;
+      }
+      const result = kind === 'edge'
+        ? dissolveEdges(node.mesh, owned.map((el) => [el.a, el.b]))
+        : deleteFaces(node.mesh, owned.map((el) => el.index));
+      const count = kind === 'edge' ? result.dissolved : result.deleted;
+      if (count) node.mesh = result.mesh;
+      done += count;
+      refused += result.refused;
+    }
+    const noun = kind === 'edge' ? 'edge' : 'face';
+    const plural = (n) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+    if (!done) {
+      this.setStatus(kind === 'edge'
+        ? `Could not dissolve ${plural(refused)} `
+          + '(boundary, non-manifold, or invalid merge)'
+        : `Could not delete ${plural(refused)}`);
+      return { done, refused };
+    }
+    this.commitSnapshot(before);
+    this.selectNodes([...byNode.keys()]
+      .filter((id) => this.scene.nodes[id]));
+    this.setStatus((kind === 'edge'
+      ? `Dissolved ${plural(done)}`
+      : `Deleted ${plural(done)}`)
+      + (refused ? ` (${plural(refused)} refused)` : ''));
+    return { done, refused };
   }
 
   groupSelected() {
@@ -494,7 +567,7 @@ export class Store extends EventTarget {
         this.setStatus('Cleave line missed the face');
         return null;
       }
-      this.commitCleave(before);
+      this.commitSnapshot(before);
       this.selectElement('face', {
         nodeId: face.nodeId, index: result.positiveFaceIndex,
       });
@@ -510,7 +583,7 @@ export class Store extends EventTarget {
       this.setStatus('Cleave line missed the selection');
       return null;
     }
-    this.commitCleave(before);
+    this.commitSnapshot(before);
     this.selectNodes(result.resultIds);
     const names = result.cleaved.map((entry) => entry.name).join(', ');
     const notes = [];
@@ -526,8 +599,9 @@ export class Store extends EventTarget {
     return result;
   }
 
-  // Push the pre-cleave snapshot as one undo step and publish.
-  commitCleave(before) {
+  // Push a pre-mutation snapshot as one undo step and publish
+  // (cleave and element delete, which validate before committing).
+  commitSnapshot(before) {
     this.undoStack.push(before);
     if (this.undoStack.length > 100) this.undoStack.shift();
     this.redoStack = [];

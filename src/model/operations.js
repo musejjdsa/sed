@@ -171,6 +171,216 @@ export const cleaveFace = (mesh, faceIndex, plane) => {
   };
 };
 
+// --- Delete elements (edge dissolve / face delete) ------------------------------
+
+// Drop vertices no face references, remapping face indices.
+// Vertices still used by any face — Sampson's rule for edge
+// deletion: never delete a vertex another edge relies on — are
+// always retained. Returns { mesh, removedVertices }.
+export const pruneOrphanVertices = (mesh) => {
+  const used = new Set(mesh.faces.flat());
+  if (used.size === mesh.vertices.length) {
+    return { mesh: cloneMesh(mesh), removedVertices: 0 };
+  }
+  const remap = new Map();
+  const vertices = [];
+  mesh.vertices.forEach((vertex, index) => {
+    if (used.has(index)) {
+      remap.set(index, vertices.length);
+      vertices.push([...vertex]);
+    }
+  });
+  return {
+    mesh: {
+      vertices,
+      faces: mesh.faces.map((face) => face.map((vi) => remap.get(vi))),
+    },
+    removedVertices: mesh.vertices.length - vertices.length,
+  };
+};
+
+// Closest distance between two 3D segments. A merged ring
+// self-intersects when non-adjacent segments touch (distance ~0);
+// checking in 3D rather than a 2D projection avoids false refusals
+// for non-planar rings (e.g. dissolving a cube edge), whose
+// projections legitimately overlap at different depths.
+const segmentDistance3D = (p1, q1, p2, q2) => {
+  const sub = (a, b) => a.map((c, axis) => c - b[axis]);
+  const dot = (a, b) => a.reduce((sum, c, axis) => sum + c * b[axis], 0);
+  const d1 = sub(q1, p1);
+  const d2 = sub(q2, p2);
+  const r = sub(p1, p2);
+  const a = dot(d1, d1);
+  const e = dot(d2, d2);
+  const f = dot(d2, r);
+  let s;
+  let t;
+  if (a <= 1e-18 && e <= 1e-18) return Math.hypot(...r);
+  if (a <= 1e-18) {
+    s = 0;
+    t = Math.min(1, Math.max(0, f / e));
+  } else {
+    const c = dot(d1, r);
+    if (e <= 1e-18) {
+      t = 0;
+      s = Math.min(1, Math.max(0, -c / a));
+    } else {
+      const b = dot(d1, d2);
+      const denom = a * e - b * b;
+      s = denom > 1e-18
+        ? Math.min(1, Math.max(0, (b * f - c * e) / denom)) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = Math.min(1, Math.max(0, -c / a));
+      } else if (t > 1) {
+        t = 1;
+        s = Math.min(1, Math.max(0, (b - c) / a));
+      }
+    }
+  }
+  const closest1 = p1.map((c, axis) => c + d1[axis] * s);
+  const closest2 = p2.map((c, axis) => c + d2[axis] * t);
+  return Math.hypot(...sub(closest1, closest2));
+};
+
+// A merged ring is usable when it has >= 3 distinct vertices, a
+// non-degenerate Newell normal, and no self-intersection.
+// Non-planar rings are allowed (rendering triangulates them);
+// collinear consecutive vertices are kept — they may be relied on
+// elsewhere.
+const isValidRing = (mesh, ring) => {
+  if (ring.length < 3 || new Set(ring).size !== ring.length) return false;
+  const points = ring.map((vi) => mesh.vertices[vi]);
+  const normal = [0, 0, 0];
+  points.forEach((p, i) => {
+    const q = points[(i + 1) % points.length];
+    normal[0] += (p[1] - q[1]) * (p[2] + q[2]);
+    normal[1] += (p[2] - q[2]) * (p[0] + q[0]);
+    normal[2] += (p[0] - q[0]) * (p[1] + q[1]);
+  });
+  const magnitude = Math.hypot(...normal);
+  // Degenerate (all points collinear / bowtie cancelling out).
+  const extent = Math.max(...points.flatMap((p, i) => (i
+    ? [Math.hypot(...p.map((c, axis) => c - points[0][axis]))] : [])));
+  if (!(magnitude > 1e-12 * Math.max(1, extent * extent))) return false;
+  const tolerance = 1e-9 * Math.max(1, extent);
+  for (let i = 0; i < points.length; i += 1) {
+    for (let j = i + 1; j < points.length; j += 1) {
+      const adjacent = j === i + 1 || (i === 0 && j === points.length - 1);
+      if (adjacent) continue;
+      if (segmentDistance3D(
+        points[i], points[(i + 1) % points.length],
+        points[j], points[(j + 1) % points.length],
+      ) <= tolerance) return false;
+    }
+  }
+  return true;
+};
+
+// The path around `face` that remains when edge (a, b) is removed:
+// starts at one endpoint, walks the ring the long way, ends at the
+// other endpoint. Null when the face doesn't contain the edge.
+const pathWithoutEdge = (face, a, b) => {
+  for (let i = 0; i < face.length; i += 1) {
+    const from = face[i];
+    const to = face[(i + 1) % face.length];
+    if ((from === a && to === b) || (from === b && to === a)) {
+      const path = [];
+      for (let step = 0; step < face.length; step += 1) {
+        path.push(face[(i + 1 + step) % face.length]);
+      }
+      return path;
+    }
+  }
+  return null;
+};
+
+// Dissolve edge (a, b) in `mesh` (mutated; callers pass a clone):
+// merge the two faces sharing it into one polygon ring. Returns
+// the merged face index, or null — mesh untouched — for a boundary
+// edge (one face), a non-manifold edge (>2 faces, or one face
+// using it twice), or a merge whose ring would be invalid.
+const dissolveEdgeInPlace = (mesh, a, b) => {
+  if (a === b || !mesh.vertices[a] || !mesh.vertices[b]) return null;
+  const sharing = [];
+  mesh.faces.forEach((face, index) => {
+    let occurrences = 0;
+    face.forEach((from, i) => {
+      const to = face[(i + 1) % face.length];
+      if ((from === a && to === b) || (from === b && to === a)) {
+        occurrences += 1;
+      }
+    });
+    if (occurrences) sharing.push({ index, occurrences });
+  });
+  if (sharing.length !== 2 || sharing.some(({ occurrences }) => occurrences > 1)) {
+    return null;
+  }
+  const [first, second] = sharing.map(({ index }) => index);
+  const pathA = pathWithoutEdge(mesh.faces[first], a, b);
+  const pathB = pathWithoutEdge(mesh.faces[second], a, b);
+  // pathA runs endpoint->endpoint, pathB the reverse; splice them
+  // into one ring without repeating the shared endpoints.
+  const ring = [...pathA, ...pathB.slice(1, -1)];
+  if (!isValidRing(mesh, ring)) return null;
+  const [keep, drop] = first < second ? [first, second] : [second, first];
+  mesh.faces[keep] = ring;
+  mesh.faces.splice(drop, 1);
+  return keep;
+};
+
+// Dissolve one edge; see dissolveEdgeInPlace. Orphaned vertices
+// are pruned, shared vertices retained. Returns
+// { mesh, mergedFaceIndex, removedVertices } or null if refused.
+export const dissolveEdge = (mesh, a, b) => {
+  const next = cloneMesh(mesh);
+  const mergedFaceIndex = dissolveEdgeInPlace(next, a, b);
+  if (mergedFaceIndex === null) return null;
+  const pruned = pruneOrphanVertices(next);
+  return { ...pruned, mergedFaceIndex };
+};
+
+// Dissolve a set of edges ([a, b] pairs) sequentially — marquee
+// selection. Vertex indices stay stable during the batch (pruning
+// happens once at the end), so later edges still name the same
+// vertices. Refused edges are counted, not fatal. Returns
+// { mesh, dissolved, refused, removedVertices }.
+export const dissolveEdges = (mesh, edges) => {
+  const next = cloneMesh(mesh);
+  let dissolved = 0;
+  let refused = 0;
+  const seen = new Set();
+  for (const [a, b] of edges) {
+    const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (dissolveEdgeInPlace(next, a, b) === null) refused += 1;
+    else dissolved += 1;
+  }
+  const pruned = pruneOrphanVertices(next);
+  return { ...pruned, dissolved, refused };
+};
+
+// Delete faces by index, leaving a hole. Only vertices no
+// remaining face uses are pruned. Returns
+// { mesh, deleted, refused, removedVertices }.
+export const deleteFaces = (mesh, faceIndices) => {
+  const drop = new Set();
+  let refused = 0;
+  for (const index of faceIndices) {
+    if (mesh.faces[index] && !drop.has(index)) drop.add(index);
+    else refused += 1;
+  }
+  const next = {
+    vertices: mesh.vertices.map((v) => [...v]),
+    faces: mesh.faces.filter((_, index) => !drop.has(index))
+      .map((face) => [...face]),
+  };
+  const pruned = pruneOrphanVertices(next);
+  return { ...pruned, deleted: drop.size, refused };
+};
+
 // --- Extrude face -------------------------------------------------------------
 
 // Extrude a face along its outward normal by `distance` (negative pushes
