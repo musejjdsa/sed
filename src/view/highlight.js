@@ -11,18 +11,36 @@
 //                  never drops back to looking merely hovered.
 //
 // The accent is reserved for the selected *element* (or, in Object
-// mode, the selected object). Every unselected edge keeps the
-// default dark colour in all modes and render modes — accenting
-// or lightening the owner's other edges made a selected edge
-// indistinguishable from its unselected neighbours. Ghost masks
-// are the one exception: they keep their magenta tint.
+// mode, the selected object). Unselected edges keep the default
+// dark colour over Rendered/Solids fills — accenting or lightening
+// the owner's other edges made a selected edge indistinguishable
+// from its unselected neighbours. Wireframe has no fill behind its
+// lines and the viewport is dark, so there unselected edges use a
+// subdued slate instead; visibility wins over the dark rule there.
+// Ghost masks keep their magenta tint in both cases.
 
 export const ACCENT = '#ffb454'; // --sed-accent
 export const HOVER = '#ffe1b0'; // pale tint of the accent
 export const SELECTED_HOVER = '#ffd27a'; // accent, brightened
 export const BASE_VERTEX = '#dbe4f5';
 export const DARK_EDGE = '#14181f';
+export const WIREFRAME_EDGE = '#8fa3c8'; // medium slate, readable on dark
 export const MASK_TINT = '#ff5fd2'; // masks read magenta in Solids/Wireframe
+
+// Draw layering for the transparent pass (three-view.js). Ordinary
+// object edges are transparent materials solely so they can sit in
+// this ordering: above the grid (grid-aligned edges must not be
+// painted over by coplanar grid lines), above 'behind' reference
+// planes, and below 'front' reference planes and the overlays.
+export const RENDER_ORDER = Object.freeze({
+  behindReference: -2,
+  grid: -1,
+  normalReference: 1,
+  modelEdges: 2,
+  ghostFace: 5,
+  ghostEdges: 6,
+  frontReference: 7,
+});
 
 export const elementVisualState = (selected, hovered) => {
   if (selected && hovered) return 'selected-hover';
@@ -92,10 +110,13 @@ export const edgeOnHoverStyle = () => ({
 // Colour for an object's ordinary edge lines. Only a selected
 // object in Object mode gets accent edges (that IS the selection
 // indication there); a selected element's owner and every other
-// unselected edge stay the default dark colour, Wireframe
-// included. Ghost masks keep magenta.
-export const objectEdgeColor = ({ selected, ghost = false, mode = 'object' }) => {
+// unselected edge stay the default dark colour over fills, or
+// subdued slate in Wireframe where dark-on-dark was indiscernible.
+// Ghost masks keep magenta.
+export const objectEdgeColor = ({
+  selected, ghost = false, mode = 'object', renderMode = 'rendered',
+}) => {
   if (selected && mode === 'object') return ACCENT;
   if (ghost) return MASK_TINT;
-  return DARK_EDGE;
+  return renderMode === 'wireframe' ? WIREFRAME_EDGE : DARK_EDGE;
 };
