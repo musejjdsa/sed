@@ -78,6 +78,7 @@ export class Controller {
     this.cleaveSnapSourceEl.setAttribute('class', 'cleave-snap-source');
     this.cleaveSnapSourceEl.setAttribute('r', '3.5');
     this.cleaveGhost = null; // current face-cleave ghost candidate
+    this.insetDrag = null; // {startX, baseAmount} while inset armed
     this.cleavePointer = null; // last pane pixel while face cleave armed
     this.cleaveEl.append(
       this.cleaveGuideEl, this.cleaveLineEl,
@@ -115,6 +116,10 @@ export class Controller {
           this.renderFaceCleaveOverlay();
         }
       }
+      if (detail.kind === 'inset') {
+        this.el.style.cursor = store.insetArmed ? 'ew-resize' : 'default';
+        if (!store.insetArmed) this.insetDrag = null;
+      }
       if (detail.kind === 'cleave-ghost' && store.cleaveArmed
         && store.mode === 'face') {
         this.renderFaceCleaveOverlay();
@@ -126,6 +131,7 @@ export class Controller {
     viewportEl.addEventListener('pointerup', (e) => this.onPointerUp(e));
     viewportEl.addEventListener('pointercancel', () => {
       if (this.drag?.type === 'gizmo') this.cancelGizmoDrag();
+      if (this.drag?.type === 'extrude') store.cancelExtrudeDrag();
       this.drag = null;
       this.marqueeEl.hidden = true;
       if (store.cleaveArmed && store.mode === 'face') {
@@ -808,6 +814,11 @@ export class Controller {
   onPointerDown(event) {
     this.hooks.onActivate?.();
     this.el.setPointerCapture(event.pointerId);
+    if (this.store.insetArmed && event.button === 2) {
+      this.store.cancelInset();
+      this.store.setStatus('Inset cancelled');
+      return;
+    }
     if (event.button === 2 && this.store.cleaveArmed) {
       this.store.disarmCleave();
       this.store.setStatus('Cleave cancelled');
@@ -825,6 +836,47 @@ export class Controller {
       return;
     }
     if (event.button !== 0) return;
+
+    // Armed inset: click commits the preview (dragging the mouse
+    // beforehand adjusted the amount). Navigation (middle/right/
+    // Space/Alt) above still works while armed.
+    if (this.store.insetArmed) {
+      this.store.commitInset();
+      return;
+    }
+
+    // Extrude arrow: drag along the face normal to push/pull a
+    // live extrusion (Face mode, faces selected, no other tool).
+    if (!this.store.gizmoMode && !this.store.cleaveArmed) {
+      const { px, py } = this.view.ndcFromEvent(event);
+      const arrow = this.view.pickExtrudeArrow(px, py);
+      if (arrow) {
+        const ray = this.rayFromEvent(event);
+        const startParam = rayAxisParam(
+          ray.origin, ray.dir, arrow.centroid, arrow.normal,
+        );
+        if (startParam === null) {
+          this.store.setStatus(
+            'Face normal points at the camera — drag the arrow in another pane',
+          );
+          return;
+        }
+        if (!this.store.beginExtrudeDrag()) return;
+        this.drag = {
+          type: 'extrude',
+          centroid: arrow.centroid,
+          normal: arrow.normal,
+          startParam,
+          startX: event.clientX,
+          startY: event.clientY,
+          moved: false,
+        };
+        this.view.setExtrudeHover(true);
+        this.view.setHover(null);
+        this.store.setStatus('Extrude — drag along the arrow');
+        return;
+      }
+    }
 
     // Transform gizmo handles take precedence over element/object
     // picking; clicking elsewhere still selects normally (the
@@ -1087,7 +1139,50 @@ export class Controller {
       this.onGizmoDragMove(event);
       return;
     }
+    if (drag?.type === 'extrude') {
+      const ray = this.rayFromEvent(event);
+      const param = rayAxisParam(
+        ray.origin, ray.dir, drag.centroid, drag.normal,
+      );
+      if (param === null) return;
+      let distance = param - drag.startParam;
+      if (store.grid.snap) distance = snapValue(distance, store.grid.cell);
+      if (Math.abs(distance) > 1e-9) drag.moved = true;
+      store.setExtrudeDragDistance(distance);
+      return;
+    }
     if (!drag) {
+      if (store.insetArmed) {
+        // Horizontal mouse travel from where this pane first saw
+        // the armed tool sets the amount (right = deeper inset),
+        // scaled by the pane's metres-per-pixel.
+        if (!this.insetDrag) {
+          this.insetDrag = {
+            startX: event.clientX,
+            baseAmount: store.insetArmed.amount,
+          };
+        }
+        const scale = this.rig.isOrtho
+          ? this.rig.metresPerPixel(this.view.height)
+          : (2 * this.rig.orbitRadius * Math.tan(Math.PI / 8)) / this.view.height;
+        store.setInsetAmount(
+          this.insetDrag.baseAmount + (event.clientX - this.insetDrag.startX) * scale,
+        );
+        return;
+      }
+      if (!store.gizmoMode && !store.cleaveArmed && !store.insetArmed) {
+        const { px, py } = this.view.ndcFromEvent(event);
+        const arrow = this.view.pickExtrudeArrow(px, py);
+        this.view.setExtrudeHover(Boolean(arrow));
+        if (arrow) {
+          this.view.setHover(null);
+          this.hoverCandidate = null;
+          this.el.style.cursor = 'grab';
+          const label = 'Extrude — drag the arrow to push/pull';
+          if (store.status !== label) store.setStatus(label);
+          return;
+        }
+      } else this.view.setExtrudeHover(false);
       if (store.gizmoMode && !store.cleaveArmed) {
         const { px, py } = this.view.ndcFromEvent(event);
         const handle = this.view.pickGizmoHandle(px, py);
@@ -1222,6 +1317,16 @@ export class Controller {
           `${{ move: 'Move', rotate: 'Rotate', scale: 'Scale' }[drag.mode]}`
           + ' gizmo — drag a handle (Q for select)',
         );
+      }
+      this.drag = null;
+      return;
+    }
+    if (drag?.type === 'extrude') {
+      this.view.setExtrudeHover(false);
+      if (drag.moved) store.commitExtrudeDrag();
+      else {
+        store.cancelExtrudeDrag();
+        store.setStatus('Extrude — drag the arrow to push/pull');
       }
       this.drag = null;
       return;
@@ -1374,10 +1479,25 @@ export class Controller {
       case 'c': store.toggleCleave(); break;
       case 's': store.splitSelectedFace(); break;
       case 'x': store.extrudeSelectedFace(); break;
+      case 'i':
+        if (store.insetArmed) store.commitInset();
+        else store.armInset();
+        break;
+      case 'enter':
+        if (store.insetArmed) store.commitInset();
+        break;
       case 'delete':
       case 'backspace': store.deleteSelected(); break;
       case 'escape':
-        if (this.drag?.type === 'gizmo') {
+        if (this.drag?.type === 'extrude') {
+          store.cancelExtrudeDrag();
+          this.view.setExtrudeHover(false);
+          this.drag = null;
+          store.setStatus('Extrude cancelled');
+        } else if (store.insetArmed) {
+          store.cancelInset();
+          store.setStatus('Inset cancelled');
+        } else if (this.drag?.type === 'gizmo') {
           this.cancelGizmoDrag(); // restores the pre-drag scene
         } else if (this.drag?.type === 'marquee' || this.drag?.type === 'cleave') {
           this.drag = null;
