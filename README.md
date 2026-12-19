@@ -44,12 +44,14 @@ src/version.js              VERSION + release URL (bump with package.json)
 src/model/                  pure logic — no DOM, no Three.js, unit-tested
   mat4.js                   4x4 matrices, XYZ Euler (matches Three.js)
   mesh-data.js              shared-vertex/polygon-face topology, primitives
-  operations.js             snap math, split face, extrude face, pull vertices
+  operations.js             snap math, split/cleave face, extrude, pull vertices
+  cleave.js                 cleave plane + endpoint snap + half-space box
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
   reference.js              reference image planes: defaults, orientation
 src/app/
   store.js                  state, selection, actions, undo history
+  autosave.js               scene autosave to localStorage (tested)
   controller.js             per-pane pointer/keyboard: picking, dragging
   reference-image.js        load/downscale reference image files
 src/view/
@@ -165,12 +167,27 @@ panel). Hover highlights; click selects; drag pulls:
   Dragging in Face mode moves the object; Shift-dragging moves the
   whole selection (adding the face's object first if needed).
 
+Cleave (`C`, JED-style): with a face selected (Face mode) or object(s)
+selected (Object mode), press `C` and drag a straight line in an
+orthographic pane; releasing cuts along the line's plane (the line
+extruded along the view direction). Face mode splits the face along
+that chord at any position/angle; Object mode cuts each selected
+object into two objects, keeping both halves (the piece left of the
+drag direction is selected, ready to move or delete — cleave a corner
+off and delete it, as in JED). Endpoints snap to grid points; hold
+Shift to snap them to vertices instead (diagonal corner-to-corner
+cleaves). Escape cancels; the Perspective pane refuses, since the
+grid must be aligned to the view. Object halves are triangulated
+(CSG, welded watertight); a mask's halves both keep masking its
+target, while masks pointing at a cleaved object are cleared.
+Reference planes don't cleave. One undo step.
+
 Grid: cell size (default 1 m) and snap toggle in the tool panel; every
 ortho pane draws its own grid. With snapping on, dragged
 vertices/edges/objects land on grid points of the pane's ortho view;
 axis lines are coloured X red, Y green, Z blue.
 
-Objects: Add Box (`B`), Sphere (`P`), Cylinder (`C`) — all editable
+Objects: Add Box (`B`), Sphere (`P`), Cylinder (`Y`) — all editable
 shared-vertex meshes — Duplicate (`Ctrl+D`), Delete (`Del`). Group two
 or more top-level items with `Ctrl+G` (Shift-click to select several, in
 the viewport or outliner); groups move/rotate as a unit and Ungroup
@@ -225,7 +242,12 @@ planes facing their views.
 
 Undo/redo: `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`). Export/Import JSON
 in the toolbar saves/loads the whole scene (`sed-scene.json`; scene
-files exported before the rename import unchanged).
+files exported before the rename import unchanged). The open scene
+also autosaves to `localStorage` after every change (debounced, and
+flushed when the tab hides/closes), so a refresh restores it;
+selection, mode and undo history are not persisted. If storage is
+full (large embedded reference images), the status bar says so once
+and editing continues unsaved until a save succeeds again.
 
 ### Interface controls
 
