@@ -13,6 +13,7 @@ import { loadReferenceImageFile } from '../app/reference-image.js';
 import { referenceHeight } from '../model/reference.js';
 import { elementsCentroidWorld, elementKindPlural } from '../model/scene-model.js';
 import { selectionMaterialIds } from '../model/materials.js';
+import { escapeHtml } from './escape-html.js';
 
 const ALIGN_VIEWS = [
   ['front', 'Front'], ['right', 'Right'], ['rear', 'Rear'],
@@ -21,9 +22,6 @@ const ALIGN_VIEWS = [
 
 const AXES = ['X', 'Y', 'Z'];
 const round = (v) => Math.round(v * 1000) / 1000;
-const escapeHtml = (text) => String(text)
-  .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-  .replaceAll('"', '&quot;');
 
 export class InspectorPanel extends HTMLElement {
   set store(store) {
@@ -49,7 +47,7 @@ export class InspectorPanel extends HTMLElement {
     const focusKey = this.contains(document.activeElement)
       ? document.activeElement.dataset?.focusKey : null;
     const restoreFocus = () => {
-      if (focusKey) this.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
+      if (focusKey) this.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
     };
     const { selection, scene } = store;
     const vectorFields = (label, values, step, dataAttr, min = '') => `
@@ -126,7 +124,7 @@ export class InspectorPanel extends HTMLElement {
       const material = ids[0] ? scene.materials?.[ids[0]] : null;
       if (!material) return '<p class="hint">Material: Default color</p>';
       return `<p class="hint material-readout">
-        <span class="swatch" style="background:${material.color}"></span>
+        <span class="swatch" style="background:${escapeHtml(material.color)}"></span>
         Material: ${escapeHtml(material.name)}</p>`;
     };
     const bindCentroidPosition = () => {
@@ -169,7 +167,7 @@ export class InspectorPanel extends HTMLElement {
       this.innerHTML = `
         <h2>Inspector</h2>
         <p class="inspector-name">${title}
-          <span class="kind">${kindLabel}</span></p>
+          <span class="kind">${escapeHtml(kindLabel)}</span></p>
         ${materialLine()}
         ${vectorFields('Position (m, world)', centroid, 0.25, 'data-element-position-axis')}
         ${scaleFields()}
@@ -217,12 +215,12 @@ export class InspectorPanel extends HTMLElement {
       <label class="field">
         <span>Mask for (cut in Rendered panes)</span>
         <sed-select data-mask-for aria-label="Mask for"
-          value="${node.maskFor ?? ''}">
+          value="${escapeHtml(node.maskFor ?? '')}">
           <sed-option value="">None — not a mask</sed-option>
           ${Object.values(scene.nodes)
             .filter((n) => n.id !== node.id && n.kind !== 'reference')
-            .map((n) => `<sed-option value="${n.id}">`
-              + `${escapeHtml(n.name)} (${n.kind})</sed-option>`).join('')}
+            .map((n) => `<sed-option value="${escapeHtml(n.id)}">`
+              + `${escapeHtml(n.name)} (${escapeHtml(n.kind)})</sed-option>`).join('')}
         </sed-select>
       </label>`
       : '';
@@ -264,7 +262,7 @@ export class InspectorPanel extends HTMLElement {
         <label class="field">
           <span>Depth</span>
           <sed-select data-ref-depth data-focus-key="ref-depth"
-            aria-label="Reference depth" value="${node.depth}">
+            aria-label="Reference depth" value="${escapeHtml(node.depth)}">
             <sed-option value="behind">Behind model</sed-option>
             <sed-option value="normal">Normal (3D occlusion)</sed-option>
             <sed-option value="front">In front (tracing)</sed-option>
@@ -273,7 +271,7 @@ export class InspectorPanel extends HTMLElement {
         <label class="field">
           <span>Side</span>
           <sed-select data-ref-side data-focus-key="ref-side"
-            aria-label="Reference side" value="${node.side}">
+            aria-label="Reference side" value="${escapeHtml(node.side)}">
             <sed-option value="front">Front only</sed-option>
             <sed-option value="both">Both sides</sed-option>
           </sed-select>
@@ -294,7 +292,7 @@ export class InspectorPanel extends HTMLElement {
       : '';
     this.innerHTML = `
       <h2>Inspector</h2>
-      <p class="inspector-name">${escapeHtml(node.name)} <span class="kind">${node.kind}</span></p>
+      <p class="inspector-name">${escapeHtml(node.name)} <span class="kind">${escapeHtml(node.kind)}</span></p>
       ${node.kind === 'reference' ? '' : materialLine()}
       ${referenceField}
       ${maskField}

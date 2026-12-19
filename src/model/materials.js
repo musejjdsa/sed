@@ -93,12 +93,19 @@ export const ensureMaterialForColor = (scene, color) => {
   return id;
 };
 
-// Make a scene material-complete: library present and normalized,
-// every object assigned a valid default (migrating the legacy flat
-// `color` when missing/dangling), face overrides normalized and
-// dangling ids cleared. Idempotent; called on create/deserialize
-// and defensively before material actions. Mutates and returns
-// the scene.
+// Material ids are interpolated into panel markup (data-material
+// attributes), so an imported id must match a safe pattern.
+// Anything else is rekeyed to a fresh m<number> id on load, with
+// assignments remapped — a crafted scene JSON cannot smuggle
+// markup through a material id.
+export const SAFE_MATERIAL_ID = /^[A-Za-z0-9_-]+$/;
+
+// Make a scene material-complete: library present and normalized
+// (unsafe ids rekeyed), every object assigned a valid default
+// (migrating the legacy flat `color` when missing/dangling), face
+// overrides normalized and dangling ids cleared. Idempotent;
+// called on create/deserialize and defensively before material
+// actions. Mutates and returns the scene.
 export const ensureSceneMaterials = (scene) => {
   if (!scene.materials || typeof scene.materials !== 'object'
     || Array.isArray(scene.materials)) {
@@ -107,15 +114,41 @@ export const ensureSceneMaterials = (scene) => {
   if (!Number.isInteger(scene.nextMaterialId) || scene.nextMaterialId < 1) {
     scene.nextMaterialId = 1;
   }
+  const rekeyed = new Map(); // imported id -> safe id
+  const library = {};
   for (const [id, raw] of Object.entries(scene.materials)) {
-    scene.materials[id] = normalizeMaterial(raw, id);
-    const match = /^m(\d+)$/.exec(id);
+    let safeId = id;
+    if (!SAFE_MATERIAL_ID.test(id) || library[id]) {
+      do {
+        safeId = `m${scene.nextMaterialId}`;
+        scene.nextMaterialId += 1;
+      } while (library[safeId] || scene.materials[safeId]);
+      rekeyed.set(id, safeId);
+    }
+    library[safeId] = normalizeMaterial(raw, safeId);
+    const match = /^m(\d+)$/.exec(safeId);
     if (match) {
       scene.nextMaterialId = Math.max(scene.nextMaterialId, Number(match[1]) + 1);
     }
   }
+  scene.materials = library;
+  if (rekeyed.size) {
+    for (const node of Object.values(scene.nodes ?? {})) {
+      if (node.kind !== 'object') continue;
+      if (rekeyed.has(node.materialId)) {
+        node.materialId = rekeyed.get(node.materialId);
+      }
+      if (Array.isArray(node.mesh?.faceMaterials)) {
+        node.mesh.faceMaterials = node.mesh.faceMaterials
+          .map((id) => rekeyed.get(id) ?? id);
+      }
+    }
+  }
   for (const node of Object.values(scene.nodes ?? {})) {
     if (node.kind !== 'object') continue;
+    // Flat colour is interpolated into swatch styles; normalize
+    // it so a crafted value can't break out of the style attribute.
+    node.color = normalizeColor(node.color) ?? MATERIAL_DEFAULTS.color;
     // Missing/dangling default migrates from the legacy colour;
     // an explicit null is the delete-material fallback and stays.
     if (!('materialId' in node)
