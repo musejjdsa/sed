@@ -542,6 +542,196 @@ export const deleteFaces = (mesh, faceIndices) => {
   return { ...pruned, deleted: drop.size, refused };
 };
 
+// --- Weld vertices ------------------------------------------------------------
+// Merge coincident vertices (Blender's Merge by Distance / Maya's
+// Merge Vertices): vertices within `epsilon` of each other become
+// one shared vertex at their average position, so two shells whose
+// boundary loops coincide stitch into a single watertight mesh.
+// 0.1mm at scene scale: far above float dust from transforms and
+// export rounding (microns), far below any deliberate feature.
+
+export const WELD_EPSILON = 1e-4;
+
+// Canonical form of a face ring under cyclic rotation, so the same
+// ring written starting at a different corner compares equal; the
+// reversed ring canonicalizes separately (opposite winding).
+const canonicalRing = (face) => {
+  let best = null;
+  for (let start = 0; start < face.length; start += 1) {
+    const rotated = face.map((_, i) => face[(start + i) % face.length]);
+    const key = rotated.join(',');
+    if (best === null || key < best) best = key;
+  }
+  return best;
+};
+
+// Weld coincident vertices in `mesh`. Faces are remapped onto the
+// welded vertices; faces that collapse (repeated indices, zero
+// area) are removed, as are duplicate faces over the same vertex
+// set: a same-winding duplicate keeps one copy, while an
+// opposite-winding pair — the internal coincident faces of two
+// solids pressed face-to-face — cancels both, leaving no internal
+// wall. Orphaned vertices are pruned. Returns { mesh,
+// weldedVertices, removedDegenerateFaces, removedDuplicateFaces,
+// removedFaces, prunedVertices }; the input mesh is untouched.
+export const weldMesh = (mesh, epsilon = WELD_EPSILON) => {
+  const tolerance = Number.isFinite(epsilon) && epsilon > 0
+    ? epsilon : WELD_EPSILON;
+  const { vertices } = mesh;
+
+  // Union-find over vertices within tolerance, found via a spatial
+  // hash with cell = tolerance (neighbours can only hide in the
+  // 27 surrounding cells). Chaining is transitive: a-b and b-c
+  // within tolerance weld all three even if a-c is slightly over.
+  const parent = vertices.map((_, index) => index);
+  const find = (index) => {
+    let root = index;
+    while (parent[root] !== root) root = parent[root];
+    while (parent[index] !== root) {
+      const next = parent[index];
+      parent[index] = root;
+      index = next;
+    }
+    return root;
+  };
+  const union = (a, b) => {
+    const rootA = find(a);
+    const rootB = find(b);
+    if (rootA !== rootB) parent[Math.max(rootA, rootB)] = Math.min(rootA, rootB);
+  };
+  const cells = new Map();
+  vertices.forEach((vertex, index) => {
+    const cell = vertex.map((c) => Math.floor(c / tolerance));
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          const bucket = cells.get(
+            `${cell[0] + dx},${cell[1] + dy},${cell[2] + dz}`,
+          );
+          if (!bucket) continue;
+          for (const other of bucket) {
+            const delta = vertex.map((c, axis) => c - vertices[other][axis]);
+            if (Math.hypot(...delta) <= tolerance) union(index, other);
+          }
+        }
+      }
+    }
+    const key = cell.join(',');
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(index);
+  });
+
+  // One welded vertex per cluster (lowest index is the root), at
+  // the cluster's average position — exact for coincident loops,
+  // a fair midpoint for near-misses inside the tolerance.
+  const clusters = new Map();
+  vertices.forEach((vertex, index) => {
+    const root = find(index);
+    if (!clusters.has(root)) clusters.set(root, []);
+    clusters.get(root).push(index);
+  });
+  const remap = new Array(vertices.length);
+  const weldedPositions = new Map();
+  for (const [root, members] of clusters) {
+    const average = [0, 1, 2].map((axis) => (
+      members.reduce((sum, index) => sum + vertices[index][axis], 0)
+      / members.length
+    ));
+    weldedPositions.set(root, average);
+    members.forEach((index) => { remap[index] = root; });
+  }
+  const weldedVertices = vertices.length - clusters.size;
+
+  // Remap faces; drop collapsed ones (a ring that revisits a
+  // vertex, or has no area left).
+  let removedDegenerateFaces = 0;
+  const candidates = [];
+  mesh.faces.forEach((face, index) => {
+    const ring = [];
+    for (const vi of face) {
+      const mapped = remap[vi];
+      if (mapped === undefined) continue;
+      if (ring[ring.length - 1] !== mapped) ring.push(mapped);
+    }
+    if (ring.length > 1 && ring[0] === ring[ring.length - 1]) ring.pop();
+    const distinct = new Set(ring);
+    let degenerate = ring.length < 3 || distinct.size !== ring.length;
+    if (!degenerate) {
+      // Newell area magnitude; ~0 means collinear/collapsed.
+      const n = [0, 0, 0];
+      ring.forEach((vi, i) => {
+        const a = weldedPositions.get(vi);
+        const b = weldedPositions.get(ring[(i + 1) % ring.length]);
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+      });
+      degenerate = Math.hypot(...n) <= 1e-12;
+    }
+    if (degenerate) removedDegenerateFaces += 1;
+    else {
+      candidates.push({
+        ring,
+        material: mesh.faceMaterials?.[index] ?? null,
+      });
+    }
+  });
+
+  // Duplicate faces over the same vertex set, grouped by ring up
+  // to rotation: opposite windings cancel in pairs (internal
+  // coincident walls), same-winding extras keep a single copy.
+  const groups = new Map();
+  candidates.forEach((candidate, order) => {
+    const setKey = [...candidate.ring].sort((a, b) => a - b).join(',');
+    if (!groups.has(setKey)) groups.set(setKey, new Map());
+    const rings = groups.get(setKey);
+    const ringKey = canonicalRing(candidate.ring);
+    if (!rings.has(ringKey)) rings.set(ringKey, []);
+    rings.get(ringKey).push({ ...candidate, order });
+  });
+  const kept = [];
+  let removedDuplicateFaces = 0;
+  for (const rings of groups.values()) {
+    const handled = new Set();
+    for (const [ringKey, copies] of rings) {
+      if (handled.has(ringKey)) continue;
+      handled.add(ringKey);
+      const reversedKey = canonicalRing([...copies[0].ring].reverse());
+      const reversed = reversedKey !== ringKey
+        ? (rings.get(reversedKey) ?? []) : [];
+      if (reversed.length) handled.add(reversedKey);
+      if (copies.length === reversed.length) {
+        // Every copy pairs with an opposite-winding twin: all go.
+        removedDuplicateFaces += copies.length + reversed.length;
+      } else {
+        const survivors = copies.length > reversed.length
+          ? copies : reversed;
+        kept.push(survivors[0]);
+        removedDuplicateFaces += copies.length + reversed.length - 1;
+      }
+    }
+  }
+  kept.sort((a, b) => a.order - b.order);
+
+  const next = {
+    vertices: vertices.map((_, index) => (
+      weldedPositions.get(index) ? [...weldedPositions.get(index)] : [...vertices[index]]
+    )),
+    faces: kept.map((candidate) => candidate.ring),
+    faceMaterials: kept.map((candidate) => candidate.material),
+  };
+  const pruned = pruneOrphanVertices(next);
+  return {
+    mesh: pruned.mesh,
+    weldedVertices,
+    removedDegenerateFaces,
+    removedDuplicateFaces,
+    removedFaces: removedDegenerateFaces + removedDuplicateFaces,
+    // Orphans beyond the welded-away duplicate slots themselves.
+    prunedVertices: pruned.removedVertices - weldedVertices,
+  };
+};
+
 // --- Inset face ---------------------------------------------------------------
 
 const insetSub = (a, b) => a.map((c, axis) => c - b[axis]);

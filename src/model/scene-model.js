@@ -33,7 +33,9 @@ import {
   normalizeReference, referenceRotationForView,
 } from './reference.js';
 import { subtractMeshes, meshFromTriangles } from './csg.js';
-import { cleaveFace, cleaveFaceBetween } from './operations.js';
+import {
+  cleaveFace, cleaveFaceBetween, weldMesh, WELD_EPSILON,
+} from './operations.js';
 import { clipMeshByPlane, halfSpaceBoxMesh } from './cleave.js';
 import {
   ensureMaterialForColor, ensureSceneMaterials, normalizeMaterial,
@@ -707,6 +709,160 @@ export const bakeAllMasks = (scene, targetId) => {
     .map((node) => node.id);
   if (!maskIds.length) return null;
   return bakeMasksInto(scene, maskIds, targetId);
+};
+
+// --- Merge & weld -------------------------------------------------------------
+// Join selected objects into one mesh and weld coincident
+// vertices (the traditional Join + Merge by Distance): two open
+// shells placed back-to-back, boundary loops coincident, become a
+// single watertight object; two solids pressed face-to-face lose
+// their internal coincident faces. Groups expand to their
+// descendant objects; reference planes are skipped (reported).
+// The first object keeps its id/name/default material/transform/
+// parent — the other geometry is baked world -> its local space,
+// face materials preserved (a face inheriting its old object's
+// default gets that material pinned explicitly, since null would
+// now mean the kept object's default). A single selected object
+// just welds in place (cleanup). Mask rules: external masks
+// pointing at a merged-away object (or a group emptied by the
+// merge) retarget to the merged object; the merged objects' own
+// mask assignment survives only when every one of them masked the
+// same external target (the union is then that mask), otherwise
+// it is cleared and counted. Returns a summary, or null when the
+// selection holds no object (scene untouched). `changed` is false
+// for a single object with nothing to weld or remove.
+export const mergeAndWeld = (scene, ids, epsilon = WELD_EPSILON) => {
+  const objectIds = activeVertexObjectIds(scene, ids ?? []);
+  if (!objectIds.length) return null;
+  ensureSceneMaterials(scene);
+  const [keepId, ...otherIds] = objectIds;
+  const keep = scene.nodes[keepId];
+  const skippedIds = (ids ?? []).filter((id) => {
+    const node = scene.nodes[id];
+    return node && node.kind === 'reference';
+  });
+
+  // Concatenate every mesh in the kept object's local space.
+  const keepInverse = invert(worldMatrix(scene, keepId));
+  const vertices = [];
+  const faces = [];
+  const faceMaterials = [];
+  for (const id of objectIds) {
+    const node = scene.nodes[id];
+    const toKeepLocal = id === keepId
+      ? null
+      : multiply(keepInverse, worldMatrix(scene, id));
+    const offset = vertices.length;
+    for (const vertex of node.mesh.vertices) {
+      vertices.push(toKeepLocal
+        ? transformPoint(toKeepLocal, vertex)
+        : [...vertex]);
+    }
+    node.mesh.faces.forEach((face, index) => {
+      faces.push(face.map((vi) => vi + offset));
+      const override = node.mesh.faceMaterials?.[index] ?? null;
+      faceMaterials.push(id === keepId
+        ? override
+        : (override ?? node.materialId ?? null));
+    });
+  }
+  const welded = weldMesh({ vertices, faces, faceMaterials }, epsilon);
+  const changed = otherIds.length > 0
+    || welded.weldedVertices > 0
+    || welded.removedFaces > 0
+    || welded.prunedVertices > 0;
+  const summary = {
+    id: keepId,
+    name: keep.name,
+    mergedObjects: objectIds.length,
+    removedIds: otherIds,
+    skippedIds,
+    removedGroupIds: [],
+    clearedMaskIds: [],
+    retargetedMaskIds: [],
+    changed,
+    weldedVertices: welded.weldedVertices,
+    removedFaces: welded.removedFaces,
+    removedDegenerateFaces: welded.removedDegenerateFaces,
+    removedDuplicateFaces: welded.removedDuplicateFaces,
+    prunedVertices: welded.prunedVertices,
+  };
+  if (!changed) return summary;
+
+  // Mask assignment of the merged set, decided before removal:
+  // preserved only when unanimous on one external target.
+  const ownTargets = new Set(objectIds.map((id) => scene.nodes[id].maskFor));
+  const unanimousTarget = ownTargets.size === 1
+    ? [...ownTargets][0] : undefined;
+  const removedSet = new Set(otherIds);
+
+  keep.mesh = welded.mesh;
+  // Remove merged-away nodes by hand rather than deleteNode: its
+  // mask clearing would lose assignments this merge retargets.
+  const removeNodeOnly = (id) => {
+    const parentId = parentOf(scene, id);
+    if (parentId) {
+      const siblings = scene.nodes[parentId].children;
+      siblings.splice(siblings.indexOf(id), 1);
+    } else {
+      scene.roots = scene.roots.filter((root) => root !== id);
+    }
+    delete scene.nodes[id];
+  };
+  // Only groups this merge could empty are candidates for removal
+  // (ancestors of merged-away objects, selected groups) — a
+  // pre-existing empty group elsewhere is not ours to delete.
+  const candidateGroupIds = new Set();
+  for (const id of [...otherIds, ...(ids ?? [])]) {
+    if (scene.nodes[id]?.kind === 'group') candidateGroupIds.add(id);
+    ancestorsOf(scene, id).forEach((ancestor) => candidateGroupIds.add(ancestor));
+  }
+  for (const id of otherIds) {
+    if (scene.nodes[id]) removeNodeOnly(id);
+  }
+  // Groups emptied by the merge (a selected group whose objects
+  // all merged into a kept object elsewhere, say) go too, up the
+  // ancestor chain; a group still holding the kept object or a
+  // reference plane stays.
+  let emptied = true;
+  while (emptied) {
+    emptied = false;
+    for (const id of candidateGroupIds) {
+      const node = scene.nodes[id];
+      if (node?.kind === 'group' && !node.children.length) {
+        summary.removedGroupIds.push(id);
+        candidateGroupIds.delete(id);
+        removeNodeOnly(id);
+        emptied = true;
+      }
+    }
+  }
+  const goneTargets = new Set([
+    ...removedSet, ...summary.removedGroupIds,
+  ]);
+
+  // The merged object's own mask assignment.
+  if (unanimousTarget && !goneTargets.has(unanimousTarget)
+    && unanimousTarget !== keepId && scene.nodes[unanimousTarget]) {
+    keep.maskFor = unanimousTarget;
+  } else {
+    if ([...ownTargets].some(Boolean)) summary.clearedMaskIds.push(keepId);
+    keep.maskFor = null;
+  }
+  // External masks that pointed at merged-away geometry now point
+  // at the merged object, which contains that geometry.
+  for (const node of Object.values(scene.nodes)) {
+    if (node.kind !== 'object' || node.id === keepId || !node.maskFor) {
+      continue;
+    }
+    if (goneTargets.has(node.maskFor)) {
+      node.maskFor = keepId;
+      summary.retargetedMaskIds.push(node.id);
+    } else if (!scene.nodes[node.maskFor]) {
+      node.maskFor = null;
+    }
+  }
+  return summary;
 };
 
 // --- Cleaving -----------------------------------------------------------------

@@ -46,7 +46,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   mat4.js                   4x4 matrices, XYZ Euler (matches Three.js)
   mesh-data.js              shared-vertex/polygon-face topology, primitives
   operations.js             snap math, split/cleave face, edge dissolve,
-                            face delete, extrude, inset, pull vertices
+                            face delete, extrude, inset, weld, pull vertices
   cleave.js                 cleave plane/ghost-edge math, polygon clip, snap
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
@@ -288,7 +288,15 @@ or more top-level items with `Ctrl+G` (Shift-click to select several, in
 the viewport or outliner); groups move/rotate as a unit and Ungroup
 (`Ctrl+Shift+G`) restores children with world transforms preserved.
 Clicking a grouped object in the viewport selects its group; the
-outliner can select a child inside a group.
+outliner can select a child inside a group. **Merge & Weld** (Objects
+section, Object mode) joins the selected objects — groups expand to
+their objects — into the first one and welds coincident vertices
+(within 0.1mm, averaged), so two open shells placed back-to-back with
+coincident boundary loops become a single watertight object, and two
+solids pressed face-to-face lose their internal coincident faces.
+Face materials are preserved; mask assignments retarget to the merged
+object where they pointed at merged-away geometry. With one object
+selected it welds in place as cleanup. One undo step.
 
 Masks: select an object and set **Mask for** in the inspector to another
 object or group. The mask is a non-destructive render modifier: in
@@ -446,7 +454,7 @@ existed) and the version sync between `src/version.js` and
 - Inspector position/rotation are local to the parent group.
 - Reference image alignment is screen-space (scale/offset sliders), not
   calibrated to world units; it does not track pan/zoom.
-- No vertex weld/delete. Materials are flat PBR parameters only
+- No vertex delete. Materials are flat PBR parameters only
   (no textures/UVs).
 - Mask CSG recomputes on every change in Rendered panes (cached on the
   exact world geometry); a sphere mask takes tens of milliseconds, so

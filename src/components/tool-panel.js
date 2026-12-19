@@ -142,6 +142,10 @@ export class ToolPanel extends HTMLElement {
             title="Group selected top-level items (Ctrl+G)">Group<kbd>Ctrl+G</kbd></sed-button>
           <sed-button data-action="ungroup" ${singleGroup ? '' : 'disabled'}
             title="Ungroup (Ctrl+Shift+G)">Ungroup</sed-button>
+          <sed-button data-action="merge-weld"
+            ${store.mode === 'object' && store.mergeableObjectCount() ? '' : 'disabled'}
+            title="Merge selected objects into one and weld coincident vertices (one object: weld cleanup)">
+            Merge &amp; Weld</sed-button>
           <sed-file-button data-add-reference accept="image/png,image/jpeg"
             title="Add a reference image plane facing the active pane's view">
             Add Reference Image…</sed-file-button>
@@ -214,6 +218,7 @@ export class ToolPanel extends HTMLElement {
       delete: () => store.deleteSelected(),
       group: () => store.groupSelected(),
       ungroup: () => store.ungroupSelected(),
+      'merge-weld': () => store.mergeAndWeldSelected(),
       split: () => store.splitSelectedFace(),
       extrude: () => store.extrudeSelectedFace(),
       inset: () => (store.insetArmed ? store.commitInset() : store.armInset()),

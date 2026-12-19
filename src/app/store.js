@@ -17,7 +17,7 @@ import {
   rotateElementsWorld, rotateTargetsWorld, rotateNodeWorldAbout,
   elementTargets,
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
-  bakeMask, bakeAllMasks, isMask,
+  bakeMask, bakeAllMasks, isMask, mergeAndWeld, activeVertexObjectIds,
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds, worldMatrix,
 } from '../model/scene-model.js';
 import {
@@ -650,6 +650,56 @@ export class Store extends EventTarget {
     const children = this.mutate((scene) => ungroupNode(scene, first));
     this.selectNodes(children);
     this.setStatus('Ungrouped');
+  }
+
+  // Objects a Merge & Weld would join (groups expanded,
+  // reference planes skipped) — drives the button's enabled state.
+  mergeableObjectCount() {
+    return activeVertexObjectIds(this.scene, this.selection.nodes).length;
+  }
+
+  // Merge & Weld: join the selected objects into the first one
+  // and weld coincident vertices, so back-to-back open shells
+  // become one watertight object (internal coincident faces of
+  // face-to-face solids cancel). One object selected welds in
+  // place as cleanup. One undo step; selection lands on the
+  // merged object.
+  mergeAndWeldSelected() {
+    if (this.mode !== 'object') {
+      this.setStatus('Merge & Weld works in Object mode');
+      return null;
+    }
+    if (!this.mergeableObjectCount()) {
+      this.setStatus('Select an object first, then Merge & Weld');
+      return null;
+    }
+    const before = serializeScene(this.scene);
+    const result = mergeAndWeld(this.scene, this.selection.nodes);
+    if (!result) return null;
+    const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+    if (!result.changed) {
+      this.setStatus(`No coincident vertices to weld in ${result.name}`);
+      return result;
+    }
+    this.commitSnapshot(before);
+    this.selectNodes([result.id]);
+    const notes = [];
+    if (result.clearedMaskIds.length) notes.push('mask assignment cleared');
+    if (result.retargetedMaskIds.length) {
+      notes.push(`${plural(result.retargetedMaskIds.length, 'mask')} retargeted`);
+    }
+    if (result.skippedIds.length) {
+      notes.push(`${plural(result.skippedIds.length, 'reference plane')} skipped`);
+    }
+    const weldedLabel = `welded ${result.weldedVertices} `
+      + `vert${result.weldedVertices === 1 ? 'ex' : 'ices'}`;
+    this.setStatus((result.mergedObjects > 1
+      ? `Merged ${plural(result.mergedObjects, 'object')}, `
+        + `${weldedLabel}, removed ${plural(result.removedFaces, 'face')}`
+      : `Welded ${result.name}: ${weldedLabel}, `
+        + `removed ${plural(result.removedFaces, 'face')}`)
+      + (notes.length ? ` (${notes.join('; ')})` : ''));
+    return result;
   }
 
   splitSelectedFace() {
