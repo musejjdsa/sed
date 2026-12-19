@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
   ACCENT, DARK_EDGE, HOVER, RENDER_ORDER, SELECTED_HOVER,
   WIREFRAME_EDGE, edgeOnHoverStyle, elementStyle,
-  elementVisualState, objectEdgeColor,
+  elementVisualState, objectEdgeColor, overlayDepthSettings,
 } from '../src/view/highlight.js';
 
 test('elementVisualState: selection wins over hover', () => {
@@ -113,4 +113,29 @@ test('RENDER_ORDER: object edges draw above grid, below front planes', () => {
   assert.ok(RENDER_ORDER.modelEdges < RENDER_ORDER.ghostFace);
   assert.ok(RENDER_ORDER.ghostFace < RENDER_ORDER.ghostEdges);
   assert.ok(RENDER_ORDER.modelEdges < RENDER_ORDER.frontReference);
+});
+
+test('overlay depth: highlight wins the coplanar tie, occlusion kept', () => {
+  // Hover/selected edge lines redraw the model edge exactly, so
+  // they must draw in the transparent pass AFTER the model edges
+  // and pass at equal depth — otherwise the dark model edge
+  // paints over the highlight (intermittent in Rendered
+  // Perspective). Solids/Rendered keep the depth test so an
+  // occluded highlight still hides; Wireframe draws on top.
+  for (const renderMode of ['rendered', 'solids']) {
+    const depth = overlayDepthSettings(renderMode);
+    assert.equal(depth.transparent, true);
+    assert.equal(depth.depthWrite, false);
+    assert.equal(depth.depthTest, true, `${renderMode}: occlusion preserved`);
+    assert.equal(depth.depthFunc, 'less-equal');
+  }
+  const wireframe = overlayDepthSettings('wireframe');
+  assert.equal(wireframe.depthTest, false, 'wireframe: on top');
+  assert.equal(wireframe.transparent, true);
+  assert.equal(wireframe.depthFunc, 'less-equal');
+  assert.ok(RENDER_ORDER.elementHighlight > RENDER_ORDER.modelEdges);
+  assert.ok(RENDER_ORDER.elementHighlight > RENDER_ORDER.ghostEdges);
+  assert.ok(RENDER_ORDER.elementHighlight > RENDER_ORDER.frontReference);
+  assert.ok(RENDER_ORDER.faceHighlight < RENDER_ORDER.elementHighlight);
+  assert.ok(RENDER_ORDER.elementDots > RENDER_ORDER.elementHighlight);
 });

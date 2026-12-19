@@ -42,7 +42,7 @@ import { nearestEdgePoint2D } from '../model/cleave.js';
 import { elementKey } from '../app/store.js';
 import {
   ACCENT, MASK_TINT, RENDER_ORDER, edgeOnHoverStyle, elementStyle,
-  elementVisualState, objectEdgeColor,
+  elementVisualState, objectEdgeColor, overlayDepthSettings,
 } from './highlight.js';
 
 const NORMAL_COLOR = '#2ee66b'; // face-normal arrows, distinct from both
@@ -552,7 +552,7 @@ export class ThreeView {
         const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
           color: NORMAL_COLOR, transparent: true, opacity: 0.9, depthTest: false,
         }));
-        lines.renderOrder = 7;
+        lines.renderOrder = RENDER_ORDER.normals;
         this.overlayGroup.add(lines);
       }
     }
@@ -593,17 +593,26 @@ export class ThreeView {
     const drawDots = (points, style, { depthTest = false } = {}) => {
       if (!points.length) return;
       const geometry = new THREE.BufferGeometry().setFromPoints(points);
+      // Transparent + LessEqual + late renderOrder (highlight.js
+      // overlayDepthSettings): dots sit exactly on model vertices,
+      // so without this the transparent model edges drawn after an
+      // opaque dot paint over its centre. depthTest is the
+      // caller's occlusion choice (vertex dots draw through,
+      // endpoint dots follow the edge rule).
       const material = new THREE.PointsMaterial({
         color: style.color,
         size: style.size,
         sizeAttenuation: false,
+        transparent: true,
+        depthWrite: false,
+        depthFunc: THREE.LessEqualDepth,
         depthTest,
         ...(style.ring
-          ? { map: ringTexture(), transparent: true, alphaTest: 0.1 }
+          ? { map: ringTexture(), alphaTest: 0.1 }
           : {}),
       });
       const dots = new THREE.Points(geometry, material);
-      dots.renderOrder = 10;
+      dots.renderOrder = RENDER_ORDER.elementDots;
       this.overlayGroup.add(dots);
     };
 
@@ -643,11 +652,19 @@ export class ThreeView {
       const geometry = new THREE.BufferGeometry().setFromPoints([
         verts[edge.a], verts[edge.b],
       ]);
+      // overlayDepthSettings: transparent + LessEqual + late
+      // renderOrder, or the coplanar dark model edge (transparent
+      // pass) redraws over this highlight — the intermittent
+      // missing hover/selected edge in Rendered Perspective.
+      const depth = overlayDepthSettings(this.renderMode);
       const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({
         color,
-        depthTest: this.renderMode !== 'wireframe',
+        transparent: depth.transparent,
+        depthWrite: depth.depthWrite,
+        depthTest: depth.depthTest,
+        depthFunc: THREE.LessEqualDepth,
       }));
-      line.renderOrder = 9;
+      line.renderOrder = RENDER_ORDER.elementHighlight;
       this.overlayGroup.add(line);
     };
     const edgeElements = selection.elements.filter((el) => el.kind === 'edge');
@@ -684,9 +701,10 @@ export class ThreeView {
       // face selection stays visible in Wireframe; the outline
       // follows the edge depth rule below.
       const highlight = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
-        color, transparent: true, opacity, depthTest: false, side: THREE.DoubleSide,
+        color, transparent: true, opacity, depthTest: false,
+        depthWrite: false, side: THREE.DoubleSide,
       }));
-      highlight.renderOrder = 8;
+      highlight.renderOrder = RENDER_ORDER.faceHighlight;
       this.overlayGroup.add(highlight);
     };
     const drawFaceOutline = (face, color) => {

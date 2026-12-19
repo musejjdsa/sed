@@ -40,6 +40,32 @@ export const RENDER_ORDER = Object.freeze({
   ghostFace: 5,
   ghostEdges: 6,
   frontReference: 7,
+  normals: 7,
+  faceHighlight: 8,
+  elementHighlight: 9,
+  elementDots: 10,
+});
+
+// Depth treatment for element overlay lines/dots (hover + selected
+// edge, face outline, endpoint/vertex dots). The overlay geometry
+// is EXACTLY coplanar with the model edge it redraws, so two
+// things must hold or the dark model edge paints over the
+// highlight intermittently (seen in Rendered Perspective):
+//   1. transparent: true — otherwise the overlay draws in the
+//      opaque pass, BEFORE the transparent model edges, and the
+//      dark edge redraws over it at equal depth.
+//   2. depthFunc LessEqual + renderOrder above modelEdges — the
+//      highlight is drawn after the model edge and passes the
+//      depth test at exactly equal depth, winning the tie.
+// depthWrite stays off so overlays never occlude each other.
+// Occlusion is preserved: in Solids/Rendered the depth test still
+// hides a highlight behind an opaque face (strictly nearer depth
+// wins); Wireframe has no face depth, so it draws on top there.
+export const overlayDepthSettings = (renderMode) => ({
+  transparent: true,
+  depthWrite: false,
+  depthTest: renderMode !== 'wireframe',
+  depthFunc: 'less-equal',
 });
 
 export const elementVisualState = (selected, hovered) => {
