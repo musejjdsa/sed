@@ -15,15 +15,18 @@ import {
   elementKindPlural,
 } from '../model/scene-model.js';
 import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
+import {
+  cleavePlaneFromLine, nearestVertexSnap, snapCleaveEndpoint,
+} from '../model/cleave.js';
 
 const fmt = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
 const fmtVec = ([x, y, z]) => `(${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)})`;
 
 export const MODE_HINTS = {
-  object: 'Object mode',
+  object: 'Object mode — C cleave',
   vertex: 'Vertex mode — active object only',
   edge: 'Edge mode',
-  face: 'Face mode — S split · X extrude',
+  face: 'Face mode — S split · X extrude · C cleave',
 };
 
 export class Controller {
@@ -42,6 +45,29 @@ export class Controller {
     this.marqueeEl.className = 'marquee-rect';
     this.marqueeEl.hidden = true;
     viewportEl.append(this.marqueeEl);
+    // Cleave overlay: accent line + endpoint markers while dragging
+    // the cut line (SVG so the line can run at any angle).
+    const svgNs = 'http://www.w3.org/2000/svg';
+    this.cleaveEl = document.createElementNS(svgNs, 'svg');
+    this.cleaveEl.setAttribute('class', 'cleave-overlay');
+    this.cleaveEl.hidden = true;
+    this.cleaveLineEl = document.createElementNS(svgNs, 'line');
+    this.cleaveLineEl.setAttribute('class', 'cleave-line');
+    this.cleavePointEls = [0, 1].map(() => {
+      const circle = document.createElementNS(svgNs, 'circle');
+      circle.setAttribute('class', 'cleave-point');
+      circle.setAttribute('r', '4');
+      return circle;
+    });
+    this.cleaveEl.append(this.cleaveLineEl, ...this.cleavePointEls);
+    viewportEl.append(this.cleaveEl);
+    // Crosshair cursor in every pane while cleave is armed.
+    store.addEventListener('change', ({ detail }) => {
+      if (detail.kind === 'cleave') {
+        this.el.style.cursor = store.cleaveArmed ? 'crosshair' : 'default';
+        if (!store.cleaveArmed) this.cleaveEl.hidden = true;
+      }
+    });
 
     viewportEl.addEventListener('pointerdown', (e) => this.onPointerDown(e));
     viewportEl.addEventListener('pointermove', (e) => this.onPointerMove(e));
@@ -49,6 +75,7 @@ export class Controller {
     viewportEl.addEventListener('pointercancel', () => {
       this.drag = null;
       this.marqueeEl.hidden = true;
+      this.cleaveEl.hidden = true;
     });
     viewportEl.addEventListener('pointerleave', () => {
       if (!this.drag) this.view.setHover(null);
@@ -163,6 +190,67 @@ export class Controller {
     );
   }
 
+  // --- cleave drag ----------------------------------------------------------------
+  // World point in this pane's view plane for a pane pixel (depth =
+  // the camera centre's, which the cleave plane ignores anyway —
+  // it contains the view direction).
+  viewPlanePoint(px, py) {
+    const scale = this.rig.metresPerPixel(this.view.height);
+    const delta = new THREE.Vector3(...this.rig.def.u)
+      .multiplyScalar((px - this.view.width / 2) * scale)
+      .addScaledVector(
+        new THREE.Vector3(...this.rig.def.v),
+        (this.view.height / 2 - py) * scale,
+      );
+    return this.rig.center.clone().add(delta).toArray();
+  }
+
+  // Projected vertices of every pickable object, for Shift snap.
+  cleaveSnapCandidates() {
+    const candidates = [];
+    for (const nodeId of this.view.pickableObjectIds()) {
+      for (const point of this.view.worldVertices(nodeId)) {
+        const screen = this.view.project(point);
+        candidates.push({ x: screen.x, y: screen.y, world: point.toArray() });
+      }
+    }
+    return candidates;
+  }
+
+  // Snapped world endpoints of the current cleave drag. Both ends
+  // re-snap on every move, so pressing/releasing Shift mid-drag
+  // switches the whole line between vertex snap and grid snap.
+  cleaveEndpoints(shiftKey) {
+    const { drag, store } = this;
+    const candidates = shiftKey ? this.cleaveSnapCandidates() : [];
+    const snap = (px, py) => snapCleaveEndpoint(this.viewPlanePoint(px, py), {
+      axes: [this.rig.def.uAxis, this.rig.def.vAxis],
+      cell: store.grid.cell,
+      gridSnap: store.grid.snap,
+      shiftKey,
+      candidate: nearestVertexSnap(px, py, candidates),
+    });
+    return [
+      snap(drag.startPx, drag.startPy),
+      snap(drag.px, drag.py),
+    ];
+  }
+
+  updateCleaveOverlay(shiftKey) {
+    const points = this.cleaveEndpoints(shiftKey).map((world) => (
+      this.view.project(new THREE.Vector3(...world))
+    ));
+    this.cleaveEl.hidden = false;
+    this.cleaveLineEl.setAttribute('x1', points[0].x);
+    this.cleaveLineEl.setAttribute('y1', points[0].y);
+    this.cleaveLineEl.setAttribute('x2', points[1].x);
+    this.cleaveLineEl.setAttribute('y2', points[1].y);
+    points.forEach((point, i) => {
+      this.cleavePointEls[i].setAttribute('cx', point.x);
+      this.cleavePointEls[i].setAttribute('cy', point.y);
+    });
+  }
+
   onPointerDown(event) {
     this.hooks.onActivate?.();
     this.el.setPointerCapture(event.pointerId);
@@ -177,6 +265,23 @@ export class Controller {
       return;
     }
     if (event.button !== 0) return;
+
+    // Cleave armed: this drag is the cut line, not a selection or
+    // move. JED required the grid aligned to the view, so the
+    // Perspective pane refuses (cleave stays armed for an ortho
+    // pane). Escape cancels.
+    if (this.store.cleaveArmed) {
+      if (!this.rig.isOrtho) {
+        this.store.setStatus('Cleave needs an orthographic view');
+        return;
+      }
+      const { px, py } = this.view.ndcFromEvent(event);
+      this.drag = {
+        type: 'cleave', startPx: px, startPy: py, px, py,
+      };
+      this.updateCleaveOverlay(event.shiftKey);
+      return;
+    }
 
     const hit = this.pickAt(event);
     const { store } = this;
@@ -348,10 +453,21 @@ export class Controller {
   onPointerMove(event) {
     const { drag, store } = this;
     if (!drag) {
+      if (store.cleaveArmed) {
+        this.el.style.cursor = 'crosshair';
+        return;
+      }
       // Hover highlight.
       const hit = this.pickAt(event);
       this.view.setHover(hit && hit.kind !== 'object' ? hit : null);
       this.el.style.cursor = hit ? 'grab' : 'default';
+      return;
+    }
+    if (drag.type === 'cleave') {
+      const { px, py } = this.view.ndcFromEvent(event);
+      drag.px = px;
+      drag.py = py;
+      this.updateCleaveOverlay(event.shiftKey);
       return;
     }
     if (drag.type === 'marquee') {
@@ -431,8 +547,23 @@ export class Controller {
     this.view.rebuild();
   }
 
-  onPointerUp() {
+  onPointerUp(event) {
     const { drag, store } = this;
+    if (drag?.type === 'cleave') {
+      this.cleaveEl.hidden = true;
+      const lengthPx = Math.hypot(drag.px - drag.startPx, drag.py - drag.startPy);
+      if (lengthPx < 4) {
+        store.disarmCleave();
+        store.setStatus('Cleave cancelled');
+      } else {
+        const [a, b] = this.cleaveEndpoints(event?.shiftKey);
+        const outDir = new THREE.Vector3(...this.rig.def.u)
+          .cross(new THREE.Vector3(...this.rig.def.v)).toArray();
+        store.cleaveWithPlane(cleavePlaneFromLine(a, b, outDir));
+      }
+      this.drag = null;
+      return;
+    }
     if (drag?.type === 'marquee') {
       this.marqueeEl.hidden = true;
       if (drag.active) {
@@ -539,15 +670,24 @@ export class Controller {
       case 'f': this.frame(); break;
       case 'b': store.addBox(); break;
       case 'p': store.addSphere(); break;
-      case 'c': store.addCylinder(); break;
+      case 'y': store.addCylinder(); break;
+      case 'c': store.toggleCleave(); break;
       case 's': store.splitSelectedFace(); break;
       case 'x': store.extrudeSelectedFace(); break;
       case 'delete':
       case 'backspace': store.deleteSelected(); break;
       case 'escape':
-        if (this.drag?.type === 'marquee') {
+        if (this.drag?.type === 'marquee' || this.drag?.type === 'cleave') {
           this.drag = null;
           this.marqueeEl.hidden = true;
+          this.cleaveEl.hidden = true;
+          if (store.cleaveArmed) {
+            store.disarmCleave();
+            store.setStatus('Cleave cancelled');
+          }
+        } else if (store.cleaveArmed) {
+          store.disarmCleave();
+          store.setStatus('Cleave cancelled');
         } else store.clearSelection();
         break;
       case 'pageup':

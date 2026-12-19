@@ -6,9 +6,11 @@
 // keyboard shortcuts, the toolbar view buttons, Frame and the reference
 // panel then act on that pane / its view type. Pane view choices,
 // rendering modes, separator positions, the active pane and the
-// Normals checkbox persist in localStorage.
+// Normals checkbox persist in localStorage, as does the scene
+// itself (autosave after every change; see src/app/autosave.js).
 
 import { Store, VIEWS } from '../app/store.js';
+import { Autosaver, loadAutosave } from '../app/autosave.js';
 import { Controller, MODE_HINTS } from '../app/controller.js';
 import { CameraRig } from '../view/cameras.js';
 import { ThreeView } from '../view/three-view.js';
@@ -22,6 +24,16 @@ import { RELEASE_URL, VERSION } from '../version.js';
 // Internal key kept from before the rename to SED so saved layouts
 // survive; it is never shown in the UI.
 const LAYOUT_STORAGE_KEY = 'ortho-modeler-layout-v1';
+
+// localStorage access itself can throw (blocked cookies/storage);
+// autosave then degrades to session-only instead of breaking startup.
+const safeStorage = () => {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+};
 
 const loadLayout = () => {
   try {
@@ -68,6 +80,27 @@ export class ModelerApp extends HTMLElement {
       </main>`;
 
     this.store = new Store();
+    // Restore the autosaved scene (if any) before panes are built,
+    // so first render shows it. A corrupt autosave falls back to
+    // the starter scene with a status note, never a crash.
+    const storage = safeStorage();
+    const autosave = loadAutosave(storage);
+    if (autosave.status === 'ok') this.store.scene = autosave.scene;
+    this.initialStatus = autosave.status === 'ok'
+      ? 'Restored autosaved scene'
+      : autosave.status === 'corrupt'
+        ? 'Autosave unreadable — started with a fresh scene'
+        : null;
+    this.autosaver = new Autosaver({
+      storage,
+      getSceneJson: () => this.store.exportScene(),
+      onError: (message) => this.store.setStatus(message),
+    });
+    // Don't lose the debounce window to a refresh/tab close.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this.autosaver.flush();
+    });
+    window.addEventListener('beforeunload', () => this.autosaver.flush());
     this.layout = loadLayout();
     // Before panes/toolbar are built, so first render honours it.
     this.store.showNormals = this.layout.showNormals;
@@ -133,7 +166,7 @@ export class ModelerApp extends HTMLElement {
       return { view: viewType, viewHeight, center };
     };
     this.activatePane(this.layout.activePane, { force: true });
-    this.updateStatus(MODE_HINTS[this.store.mode]);
+    this.updateStatus(this.initialStatus ?? MODE_HINTS[this.store.mode]);
 
     // Frame the starter scene in every pane once sizes are known, so the
     // small stacked panes don't start zoomed far out.
@@ -382,6 +415,9 @@ export class ModelerApp extends HTMLElement {
       for (const pane of this.panes) pane.view.rebuild();
       this.updateStatus(MODE_HINTS[this.store.mode]);
     } else if (kind === 'scene' || kind === 'selection') {
+      // Every scene change autosaves (debounced in Autosaver);
+      // import/undo/redo emit 'scene' too, so they persist as well.
+      if (kind === 'scene') this.autosaver.schedule();
       for (const pane of this.panes) pane.view.rebuild();
     } else if (kind === 'grid') {
       for (const pane of this.panes) pane.view.rebuildGrid();

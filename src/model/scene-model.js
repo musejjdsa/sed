@@ -28,6 +28,8 @@ import {
   normalizeReference, referenceRotationForView,
 } from './reference.js';
 import { subtractMeshes, meshFromTriangles } from './csg.js';
+import { cleaveFace } from './operations.js';
+import { halfSpaceBoxMesh, planeDistance } from './cleave.js';
 
 const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8', '#9a7ff2', '#f26464'];
 
@@ -657,6 +659,161 @@ export const bakeAllMasks = (scene, targetId) => {
     .map((node) => node.id);
   if (!maskIds.length) return null;
   return bakeMasksInto(scene, maskIds, targetId);
+};
+
+// --- Cleaving -----------------------------------------------------------------
+// JED-style cleave: a line dragged in an ortho pane becomes a world
+// cutting plane (src/model/cleave.js). Face mode splits one face
+// along the chord; Object mode cuts each selected object into two
+// objects along the plane, keeping both halves.
+
+// Surface cleave of one face element by a world plane. The plane
+// is converted into the node's local space (rigid transform, so
+// the normal just rotates). Returns the operations result, or
+// null (scene untouched) when the plane doesn't cut the face.
+export const cleaveFaceElement = (scene, element, plane) => {
+  const node = scene.nodes[element?.nodeId];
+  if (!node || node.kind !== 'object' || !plane?.normal) return null;
+  const m = worldMatrix(scene, element.nodeId);
+  // Local plane: n·(M p) = w  =>  (Mᵀ n)·p = w − n·t.
+  const localNormal = [0, 1, 2].map((col) => (
+    m[col * 4] * plane.normal[0]
+    + m[col * 4 + 1] * plane.normal[1]
+    + m[col * 4 + 2] * plane.normal[2]
+  ));
+  const localPlane = {
+    normal: localNormal,
+    w: plane.w - (plane.normal[0] * m[12]
+      + plane.normal[1] * m[13] + plane.normal[2] * m[14]),
+  };
+  const result = cleaveFace(node.mesh, element.index, localPlane);
+  if (!result) return null;
+  node.mesh = result.mesh;
+  return result;
+};
+
+// Object ids a cleave selection expands to: objects themselves,
+// groups to their descendant objects, reference planes skipped
+// (not cleavable), duplicates removed.
+export const cleavableObjectIds = (scene, ids) => {
+  const out = [];
+  const visit = (id) => {
+    const node = scene.nodes[id];
+    if (!node) return;
+    if (node.kind === 'object') {
+      if (!out.includes(id)) out.push(id);
+    } else if (node.kind === 'group') {
+      node.children.forEach(visit);
+    }
+  };
+  (ids ?? []).forEach(visit);
+  return out;
+};
+
+// Sector cleave: cut each object in `ids` (groups expanded) into
+// two objects along the world plane, keeping both halves. Each
+// half is target-minus-half-space-box CSG, welded watertight
+// (triangulated, like a bake). The original node keeps the
+// negative-side half (id/name/color/transform/parent); the
+// positive-side half is a new node "<name> cleave" beside it in
+// the same parent, same color/transform. Objects the plane misses
+// (or only touches) are untouched. Mask rules: both halves of a
+// mask keep masking its target (their union is the original mask
+// volume), unless the target is itself being cleaved; masks
+// pointing AT a cleaved object are cleared (one maskFor cannot
+// name both halves) and counted in `clearedMaskIds`.
+// Returns { cleaved: [{ id, newId, name }], untouchedIds,
+// clearedMaskIds, resultIds } or null when nothing was cut
+// (scene untouched).
+export const cleaveObjects = (scene, ids, plane) => {
+  if (!plane?.normal) return null;
+  const objectIds = cleavableObjectIds(scene, ids);
+  if (!objectIds.length) return null;
+
+  // Plan every cut before mutating: both half volumes must be
+  // real for the plane to count as cutting the object.
+  const plans = [];
+  const untouchedIds = [];
+  for (const id of objectIds) {
+    const world = meshInWorld(scene, id);
+    const originalVolume = Math.abs(signedVolume(world));
+    // The half-space box must swallow the whole half, including
+    // parts far along the plane: size it from the farthest vertex.
+    const onPlane = plane.normal.map((c) => c * plane.w);
+    const radius = Math.max(...world.vertices.map((v) => Math.hypot(
+      v[0] - onPlane[0], v[1] - onPlane[1], v[2] - onPlane[2],
+    )));
+    const extent = radius * 2 + 2;
+    const halves = [1, -1].map((sign) => subtractMeshes(
+      world, [halfSpaceBoxMesh(plane, sign, extent)],
+    ));
+    // halves[0] kept the negative side (positive box subtracted),
+    // halves[1] kept the positive side.
+    const tolerance = Math.max(1e-9, originalVolume * 1e-7);
+    if (halves.some((half) => !half.triangles.length
+      || half.volume <= tolerance)) {
+      untouchedIds.push(id);
+    } else {
+      plans.push({ id, halves });
+    }
+  }
+  if (!plans.length) return null;
+
+  const cleavedIds = new Set(plans.map((plan) => plan.id));
+  const clearedMaskIds = [];
+  for (const node of Object.values(scene.nodes)) {
+    if (node.kind !== 'object' || !node.maskFor) continue;
+    // A mask whose target is being cleaved can't follow both
+    // halves; a cleaved mask keeps its target unless that target
+    // is also being cleaved (same problem from the other side).
+    if (cleavedIds.has(node.maskFor)) {
+      node.maskFor = null;
+      clearedMaskIds.push(node.id);
+    }
+  }
+
+  const cleaved = [];
+  for (const plan of plans) {
+    const node = scene.nodes[plan.id];
+    const inverse = invert(worldMatrix(scene, plan.id));
+    const toLocalMesh = (half) => {
+      const welded = meshFromTriangles(half.triangles);
+      const mesh = {
+        vertices: welded.vertices.map((v) => transformPoint(inverse, v)),
+        faces: welded.faces,
+      };
+      if (signedVolume(mesh) < -1e-9) {
+        mesh.faces = mesh.faces.map((face) => [...face].reverse());
+      }
+      return mesh;
+    };
+    const newId = allocId(scene);
+    const sibling = {
+      ...node,
+      id: newId,
+      name: `${node.name} cleave`,
+      mesh: toLocalMesh(plan.halves[1]),
+      position: [...node.position],
+      rotationDeg: [...node.rotationDeg],
+      // Both halves of a mask keep masking the target (cleared
+      // above when the target itself was cleaved).
+      maskFor: node.maskFor,
+    };
+    node.mesh = toLocalMesh(plan.halves[0]);
+    scene.nodes[newId] = sibling;
+    const parentId = parentOf(scene, plan.id);
+    const siblings = parentId ? scene.nodes[parentId].children : scene.roots;
+    siblings.splice(siblings.indexOf(plan.id) + 1, 0, newId);
+    cleaved.push({ id: plan.id, newId, name: node.name });
+  }
+
+  return {
+    cleaved,
+    untouchedIds,
+    clearedMaskIds,
+    // The cleaved-off (positive-side) halves, for selection.
+    resultIds: cleaved.map((entry) => entry.newId),
+  };
 };
 
 // --- Serialization ------------------------------------------------------------

@@ -17,6 +17,7 @@ import {
   rotateElementsWorld, elementTargets,
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
   bakeMask, bakeAllMasks, isMask,
+  cleaveFaceElement, cleaveObjects, cleavableObjectIds,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
@@ -60,6 +61,7 @@ export class Store extends EventTarget {
     this.grid = { cell: 1, snap: true };
     this.showNormals = false; // face-normal arrows (toolbar checkbox)
     this.extrudeDistance = 1;
+    this.cleaveArmed = false; // C / Cleave button: next ortho drag cuts
     // Set by modeler-app: () => ({ view, viewHeight, center }) for
     // the active pane, so a new reference plane can face that view,
     // fitted to 90% of its visible height and centered on its view
@@ -88,6 +90,7 @@ export class Store extends EventTarget {
 
   setMode(mode) {
     if (!MODES.includes(mode) || mode === this.mode) return;
+    this.disarmCleave();
     this.mode = mode;
     this.selection = makeSelection(this.selection.nodes);
     this.emit('mode');
@@ -422,6 +425,116 @@ export class Store extends EventTarget {
     } catch (error) {
       this.setStatus(error.message);
     }
+  }
+
+  // --- cleave (JED-style) -------------------------------------------------------
+  // C arms cleave; the next drag in an orthographic pane cuts along
+  // the dragged line's plane (controller builds the plane). Face
+  // mode cleaves the selected face (surface cleave); Object mode
+  // cleaves the selected object(s) into two objects each (sector
+  // cleave). Vertex/Edge modes refuse with a hint, as in JED the
+  // tool only means something in sector/surface mode.
+  armCleave() {
+    if (this.mode === 'vertex' || this.mode === 'edge') {
+      this.setStatus('Cleave works in Face or Object mode');
+      return false;
+    }
+    if (this.mode === 'face' && !this.selection.face) {
+      this.setStatus(this.selection.elements.length > 1
+        ? 'Cleave works on a single face — select just one'
+        : 'Select a face first, then Cleave (C)');
+      return false;
+    }
+    if (this.mode === 'object'
+      && !cleavableObjectIds(this.scene, this.selection.nodes).length) {
+      this.setStatus('Select an object first, then Cleave (C)');
+      return false;
+    }
+    this.cleaveArmed = true;
+    this.emit('cleave');
+    this.setStatus(this.mode === 'face'
+      ? 'Cleave: drag a line across the face'
+      : 'Cleave: drag a line across the selection');
+    return true;
+  }
+
+  disarmCleave() {
+    if (!this.cleaveArmed) return;
+    this.cleaveArmed = false;
+    this.emit('cleave');
+  }
+
+  toggleCleave() {
+    if (this.cleaveArmed) {
+      this.disarmCleave();
+      this.setStatus('Cleave cancelled');
+    } else this.armCleave();
+  }
+
+  // Apply a dragged cleave plane (world). One undo step; a plane
+  // that cuts nothing leaves scene and history untouched. Always
+  // disarms — JED leaves cleave mode after the drag.
+  cleaveWithPlane(plane) {
+    this.disarmCleave();
+    if (!plane) {
+      this.setStatus('Cleave cancelled');
+      return null;
+    }
+    const before = serializeScene(this.scene);
+    let result = null;
+    if (this.mode === 'face') {
+      const face = this.selection.face;
+      if (!face) {
+        this.setStatus('Select a face first, then Cleave (C)');
+        return null;
+      }
+      const nodeName = this.scene.nodes[face.nodeId]?.name ?? 'object';
+      result = cleaveFaceElement(this.scene, face, plane);
+      if (!result) {
+        this.setStatus('Cleave line missed the face');
+        return null;
+      }
+      this.commitCleave(before);
+      this.selectElement('face', {
+        nodeId: face.nodeId, index: result.positiveFaceIndex,
+      });
+      this.setStatus(`Cleaved a face of ${nodeName}`);
+      return result;
+    }
+    if (this.mode !== 'object') {
+      this.setStatus('Cleave works in Face or Object mode');
+      return null;
+    }
+    result = cleaveObjects(this.scene, this.selection.nodes, plane);
+    if (!result) {
+      this.setStatus('Cleave line missed the selection');
+      return null;
+    }
+    this.commitCleave(before);
+    this.selectNodes(result.resultIds);
+    const names = result.cleaved.map((entry) => entry.name).join(', ');
+    const notes = [];
+    if (result.untouchedIds.length) {
+      notes.push(`${result.untouchedIds.length} missed`);
+    }
+    if (result.clearedMaskIds.length) {
+      notes.push(`${result.clearedMaskIds.length} mask assignment`
+        + `${result.clearedMaskIds.length > 1 ? 's' : ''} cleared`);
+    }
+    this.setStatus(`Cleaved ${names} in two`
+      + (notes.length ? ` (${notes.join('; ')})` : ''));
+    return result;
+  }
+
+  // Push the pre-cleave snapshot as one undo step and publish.
+  commitCleave(before) {
+    this.undoStack.push(before);
+    if (this.undoStack.length > 100) this.undoStack.shift();
+    this.redoStack = [];
+    this.pruneSelection();
+    this.emit('scene');
+    this.emit('selection');
+    this.emit('history');
   }
 
   // Numeric transform edit from the inspector (local position / rotation).
