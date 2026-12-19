@@ -10,8 +10,10 @@
 //     volume }
 // faceIndex is the target mesh face a triangle came from, or -1 for
 // cavity surface that came from a mask (picking treats it as object).
-// Underlying model meshes are never modified — this is render-time
-// only, recomputed from the live transforms on every rebuild.
+// Rendering recomputes this from the live transforms on every
+// rebuild and never modifies the model meshes; meshFromTriangles
+// below converts a result back into an editable mesh for Bake Mask
+// (src/model/scene-model.js), the one place a cut becomes permanent.
 
 const EPSILON = 1e-5;
 const COPLANAR = 0;
@@ -305,6 +307,137 @@ const mergeCollinearSegments = (segments) => {
     merged.push([pointAt(start), pointAt(end)]);
   }
   return merged;
+};
+
+// Convert a triangle soup (subtractMeshes output, or plain
+// [a,b,c] point triples) back into an editable shared-vertex mesh:
+// coincident points within `epsilon` weld to one vertex, degenerate
+// and exact-duplicate triangles drop out. This is what makes a
+// baked mask editable again instead of a pile of loose triangles.
+// Winding is preserved as given. Pure; unit-tested.
+export const meshFromTriangles = (triangles, epsilon = 1e-5) => {
+  const vertices = [];
+  const faces = [];
+  const seenFaces = new Set();
+  // Spatial hash on epsilon-sized cells; a weld candidate can sit in
+  // any of the 27 neighbouring cells, so check them all (rounding
+  // points to a grid instead would split pairs across a boundary).
+  const cells = new Map();
+  const cellKey = (cx, cy, cz) => `${cx},${cy},${cz}`;
+  const weld = (point) => {
+    const cell = point.map((c) => Math.floor(c / epsilon));
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          const bucket = cells.get(cellKey(cell[0] + dx, cell[1] + dy, cell[2] + dz));
+          if (!bucket) continue;
+          for (const index of bucket) {
+            if (Math.hypot(...sub(vertices[index], point)) <= epsilon) return index;
+          }
+        }
+      }
+    }
+    const index = vertices.length;
+    vertices.push(clonePoint(point));
+    const key = cellKey(...cell);
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(index);
+    return index;
+  };
+  for (const triangle of triangles ?? []) {
+    const points = triangle?.points ?? triangle;
+    if (!Array.isArray(points) || points.length !== 3) continue;
+    if (points.some((p) => !Array.isArray(p) || p.length !== 3
+      || p.some((c) => !Number.isFinite(c)))) continue;
+    // Degenerate (zero-area) triangles carry no surface.
+    if (Math.hypot(...cross(sub(points[1], points[0]), sub(points[2], points[0])))
+      <= 1e-12) continue;
+    const face = points.map(weld);
+    if (new Set(face).size !== 3) continue;
+    const key = face.join(',');
+    if (seenFaces.has(key)) continue;
+    seenFaces.add(key);
+    faces.push(face);
+  }
+  return { vertices, faces: stitchTJunctions(vertices, faces) };
+};
+
+// BSP splitting leaves T-junctions: a vertex of one triangle lying
+// in the middle of a neighbour's edge, so directed edges don't pair
+// up and the mesh isn't watertight. Split any triangle whose edge
+// passes through an existing vertex into two, repeating until no
+// T-junctions remain (splits can expose new ones). Vertices are
+// bucketed in a uniform grid so each edge only tests nearby points.
+const stitchTJunctions = (vertices, faces) => {
+  if (!vertices.length || !faces.length) return faces;
+  const bounds = bboxOfPoints(vertices);
+  const extent = Math.max(...bounds.max.map((c, axis) => c - bounds.min[axis]));
+  const cellSize = Math.max(extent / 32, 1e-9);
+  const grid = new Map();
+  const gridKey = (cx, cy, cz) => `${cx},${cy},${cz}`;
+  vertices.forEach((point, index) => {
+    const key = gridKey(...point.map((c) => Math.floor(c / cellSize)));
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(index);
+  });
+  const candidatesNear = (a, b) => {
+    const lo = a.map((c, axis) => Math.floor(Math.min(c, b[axis]) / cellSize));
+    const hi = a.map((c, axis) => Math.floor(Math.max(c, b[axis]) / cellSize));
+    const found = new Set();
+    for (let cx = lo[0]; cx <= hi[0]; cx += 1) {
+      for (let cy = lo[1]; cy <= hi[1]; cy += 1) {
+        for (let cz = lo[2]; cz <= hi[2]; cz += 1) {
+          for (const index of grid.get(gridKey(cx, cy, cz)) ?? []) {
+            found.add(index);
+          }
+        }
+      }
+    }
+    return found;
+  };
+  let current = faces;
+  for (let pass = 0; pass < 32; pass += 1) {
+    let splits = 0;
+    const next = [];
+    for (const face of current) {
+      let split = null;
+      for (let edge = 0; edge < 3 && !split; edge += 1) {
+        const a = face[edge];
+        const b = face[(edge + 1) % 3];
+        const c = face[(edge + 2) % 3];
+        const ab = sub(vertices[b], vertices[a]);
+        const lengthSq = dot(ab, ab);
+        if (lengthSq <= 0) continue;
+        for (const v of candidatesNear(vertices[a], vertices[b])) {
+          if (face.includes(v)) continue;
+          const t = dot(sub(vertices[v], vertices[a]), ab) / lengthSq;
+          const along = t * Math.sqrt(lengthSq);
+          if (along <= 1e-7 || along >= Math.sqrt(lengthSq) - 1e-7) continue;
+          const projected = add(vertices[a], scale(ab, t));
+          if (Math.hypot(...sub(vertices[v], projected)) <= 1e-7) {
+            split = { a, b, c, v };
+            break;
+          }
+        }
+      }
+      if (split) {
+        next.push([split.a, split.v, split.c], [split.v, split.b, split.c]);
+        splits += 1;
+      } else {
+        next.push(face);
+      }
+    }
+    current = next;
+    if (!splits) break;
+  }
+  // Splitting can duplicate a neighbour; drop exact duplicates.
+  const seen = new Set();
+  return current.filter((face) => {
+    const key = face.join(',');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 };
 
 // target mesh minus every mask mesh, all in a common space.

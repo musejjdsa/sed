@@ -5,13 +5,13 @@
 // selected nodes get centroid Position + Scale; a single
 // object/group/reference plane gets local Position/Rotation (local
 // to the parent group, world at the root), Scale factor fields
-// (object/group only), mask assignment (objects) and
-// reference-plane settings. Scale factors are relative and reset
-// to 1 after applying; rotation deltas reset to 0.
+// (object/group only), mask assignment + Bake Mask/Bake All Masks
+// (objects/groups) and reference-plane settings. Scale factors are
+// relative and reset to 1 after applying; rotation deltas reset to 0.
 
 import { loadReferenceImageFile } from '../app/reference-image.js';
 import { referenceHeight } from '../model/reference.js';
-import { elementsCentroidWorld } from '../model/scene-model.js';
+import { elementsCentroidWorld, elementKindPlural } from '../model/scene-model.js';
 
 const ALIGN_VIEWS = [
   ['front', 'Front'], ['right', 'Right'], ['rear', 'Rear'],
@@ -147,7 +147,7 @@ export class InspectorPanel extends HTMLElement {
       } else {
         const kinds = [...new Set(elements.map((el) => el.kind))];
         title = kinds.length === 1
-          ? `${elements.length} ${kinds[0]}s`
+          ? `${elements.length} ${elementKindPlural(kinds[0])}`
           : `${elements.length} elements`;
         kindLabel = kinds.length === 1 ? kinds[0] : 'mixed';
       }
@@ -212,6 +212,19 @@ export class InspectorPanel extends HTMLElement {
     const maskedBy = Object.values(scene.nodes)
       .filter((n) => n.kind === 'object' && n.maskFor === node.id)
       .map((n) => n.name);
+    // Baking makes a mask permanent: target mesh replaced by the
+    // cut result, mask removed (one undo step). Offered on the mask
+    // itself, and as bake-all on a masked object/group.
+    const bakeButtons = (node.kind === 'object' && node.maskFor
+      && scene.nodes[node.maskFor]) || maskedBy.length ? `
+      <div class="button-grid">
+        ${node.kind === 'object' && node.maskFor && scene.nodes[node.maskFor]
+          ? '<sed-button data-bake-mask title="Apply this mask to its target permanently and remove the mask">Bake Mask</sed-button>'
+          : ''}
+        ${maskedBy.length
+          ? '<sed-button data-bake-all-masks title="Apply every mask on this target permanently and remove the masks">Bake All Masks</sed-button>'
+          : ''}
+      </div>` : '';
     // Reference plane settings. Height is derived (width / aspect).
     const checkbox = (attr, label, checked) => `
       <sed-checkbox data-ref-${attr} data-focus-key="ref-${attr}"
@@ -269,6 +282,7 @@ export class InspectorPanel extends HTMLElement {
       ${maskField}
       ${maskedBy.length
         ? `<p class="hint">Masked by: ${maskedBy.map(escapeHtml).join(', ')}</p>` : ''}
+      ${bakeButtons}
       ${vectorFields('Position (m)', node.position, 0.25, 'data-position-axis')}
       ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
       ${node.kind === 'reference' ? '' : scaleFields()}
@@ -299,6 +313,12 @@ export class InspectorPanel extends HTMLElement {
     this.querySelector('[data-mask-for]')?.addEventListener('change', (event) => {
       store.setMaskFor(node.id, event.target.value || null);
       event.target.blur();
+    });
+    this.querySelector('[data-bake-mask]')?.addEventListener('click', () => {
+      store.bakeMask(node.id);
+    });
+    this.querySelector('[data-bake-all-masks]')?.addEventListener('click', () => {
+      store.bakeAllMasks(node.id);
     });
     bindScale();
     bindMoveButtons();

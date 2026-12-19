@@ -27,6 +27,7 @@ import {
   REFERENCE_DEFAULTS, REFERENCE_VIEWS, aspectFromDataUrl,
   normalizeReference, referenceRotationForView,
 } from './reference.js';
+import { subtractMeshes, meshFromTriangles } from './csg.js';
 
 const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8', '#9a7ff2', '#f26464'];
 
@@ -223,6 +224,11 @@ export const translateNodeWorld = (scene, id, delta) => {
 // converting through the node's world matrix so rotated/grouped
 // objects behave. Scale is a relative factor about the centroid,
 // baked into vertices (nodes carry no scale of their own).
+
+// Plural label for an element kind ("8 vertices", not "8 vertexs").
+export const elementKindPlural = (kind) => ({
+  vertex: 'vertices', edge: 'edges', face: 'faces',
+}[kind] ?? 'elements');
 
 export const elementVertexIndices = (scene, element) => {
   const node = scene.nodes[element?.nodeId];
@@ -534,6 +540,123 @@ export const deleteNode = (scene, id) => {
   const gone = [id, ...descendantsOf(scene, id)];
   for (const descendant of gone) delete scene.nodes[descendant];
   clearMasksPointingAt(scene, gone);
+};
+
+// --- Baking masks -------------------------------------------------------------
+// Baking makes a mask permanent: each target object's mesh is
+// replaced in place by target-minus-mask (computed in world space,
+// welded back into shared-vertex topology, transformed back into the
+// target's local space so id/name/color/transform/group survive),
+// then the mask node is removed. Other masks on the same target stay
+// live. A mask that cuts nothing just goes away with the target
+// untouched (no needless triangulation); a mask that swallows a
+// target entirely removes that target too — the resulting object is
+// gone, which is the logical bake, and undo restores everything.
+
+export const meshInWorld = (scene, id) => {
+  const node = scene.nodes[id];
+  const matrix = worldMatrix(scene, id);
+  return {
+    vertices: node.mesh.vertices.map((v) => transformPoint(matrix, v)),
+    faces: node.mesh.faces,
+  };
+};
+
+// Shared core: bake `maskIds` into every object under `targetId`
+// (the object itself, or each descendant object of a group; the
+// masks themselves are never targets). Returns a summary, or null
+// when there is nothing valid to bake. Mutates the scene.
+const bakeMasksInto = (scene, maskIds, targetId) => {
+  const target = scene.nodes[targetId];
+  const masks = maskIds.filter((id) => scene.nodes[id]?.kind === 'object');
+  if (!target || target.kind === 'reference' || !masks.length) return null;
+  const maskSet = new Set(masks);
+  const targetObjectIds = (target.kind === 'object'
+    ? [targetId]
+    : descendantsOf(scene, targetId)
+      .filter((id) => scene.nodes[id]?.kind === 'object'))
+    .filter((id) => !maskSet.has(id));
+  const maskWorldMeshes = masks.map((id) => meshInWorld(scene, id));
+
+  // Compute every cut before mutating, so deleting a swallowed
+  // target (or a mask inside the target group) can't disturb the
+  // remaining computations.
+  const plans = targetObjectIds.map((id) => {
+    const world = meshInWorld(scene, id);
+    const originalVolume = Math.abs(signedVolume(world));
+    const result = subtractMeshes(world, maskWorldMeshes);
+    const tolerance = Math.max(1e-9, originalVolume * 1e-7);
+    let outcome = 'baked';
+    if (!result.triangles.length || result.volume <= tolerance) {
+      outcome = 'swallowed';
+    } else if (result.volume >= originalVolume - tolerance) {
+      outcome = 'untouched'; // no intersection (or a mere touch)
+    }
+    return { id, outcome, result };
+  });
+
+  const bakedIds = [];
+  const swallowedIds = [];
+  const untouchedIds = [];
+  for (const plan of plans) {
+    if (plan.outcome === 'untouched') {
+      untouchedIds.push(plan.id);
+    } else if (plan.outcome === 'swallowed') {
+      swallowedIds.push(plan.id);
+    } else {
+      const welded = meshFromTriangles(plan.result.triangles);
+      const inverse = invert(worldMatrix(scene, plan.id));
+      const mesh = {
+        vertices: welded.vertices.map((v) => transformPoint(inverse, v)),
+        faces: welded.faces,
+      };
+      // Rigid transforms preserve winding; flip defensively so a
+      // closed baked solid always winds outward.
+      if (signedVolume(mesh) < -1e-9) {
+        mesh.faces = mesh.faces.map((face) => [...face].reverse());
+      }
+      scene.nodes[plan.id].mesh = mesh;
+      bakedIds.push(plan.id);
+    }
+  }
+  // Swallowed targets go first (this also clears mask assignments
+  // pointing at them), then the baked masks themselves.
+  for (const id of swallowedIds) {
+    if (scene.nodes[id]) deleteNode(scene, id);
+  }
+  const removedMaskIds = masks.filter((id) => scene.nodes[id]);
+  for (const id of removedMaskIds) deleteNode(scene, id);
+
+  const outcome = bakedIds.length
+    ? 'baked'
+    : swallowedIds.length
+      ? 'swallowed'
+      : 'no-intersection';
+  return {
+    targetId,
+    maskIds: removedMaskIds,
+    bakedIds,
+    swallowedIds,
+    untouchedIds,
+    outcome,
+  };
+};
+
+// Bake one mask into its target. Null when `maskId` isn't a mask.
+export const bakeMask = (scene, maskId) => {
+  if (!isMask(scene, maskId)) return null;
+  return bakeMasksInto(scene, [maskId], scene.nodes[maskId].maskFor);
+};
+
+// Bake every mask directly targeting `targetId` (object or group)
+// at once. Masks targeting an ancestor group are not included —
+// they also cut siblings outside this target. Null when none apply.
+export const bakeAllMasks = (scene, targetId) => {
+  const maskIds = Object.values(scene.nodes)
+    .filter((node) => node.kind === 'object' && node.maskFor === targetId)
+    .map((node) => node.id);
+  if (!maskIds.length) return null;
+  return bakeMasksInto(scene, maskIds, targetId);
 };
 
 // --- Serialization ------------------------------------------------------------

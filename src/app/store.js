@@ -16,6 +16,7 @@ import {
   elementsCentroidWorld, moveElementsWorld,
   rotateElementsWorld, elementTargets,
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
+  bakeMask, bakeAllMasks, isMask,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
@@ -291,6 +292,52 @@ export class Store extends EventTarget {
       ? `${mask.name} is now a mask for ${this.scene.nodes[targetId].name} `
         + '(cut shown in Rendered panes)'
       : `${mask.name} is no longer a mask`);
+  }
+
+  // Bake a mask permanently into its target (mesh replaced in
+  // place, mask removed, one undo step). Selection lands on the
+  // baked target — or its parent group when the mask swallowed it.
+  bakeMask(maskId) {
+    if (!isMask(this.scene, maskId)) return null;
+    const maskName = this.scene.nodes[maskId].name;
+    const targetId = this.scene.nodes[maskId].maskFor;
+    const targetName = this.scene.nodes[targetId].name;
+    const targetParent = parentOf(this.scene, targetId);
+    const result = this.mutate((scene) => bakeMask(scene, maskId));
+    if (!result) return null;
+    this.selectAfterBake(targetId, targetParent);
+    this.setStatus(result.outcome === 'no-intersection'
+      ? `${maskName} did not intersect ${targetName}; mask removed, target unchanged`
+      : result.outcome === 'swallowed' && !this.scene.nodes[targetId]
+        ? `${maskName} swallowed ${targetName}; both removed`
+        : `Baked ${maskName} into ${targetName}; mask removed`);
+    return result;
+  }
+
+  // Bake every mask directly targeting this object/group at once.
+  bakeAllMasks(targetId) {
+    const target = this.scene.nodes[targetId];
+    const maskCount = Object.values(this.scene.nodes)
+      .filter((node) => node.kind === 'object' && node.maskFor === targetId).length;
+    if (!target || !maskCount) return null;
+    const targetParent = parentOf(this.scene, targetId);
+    const result = this.mutate((scene) => bakeAllMasks(scene, targetId));
+    if (!result) return null;
+    this.selectAfterBake(targetId, targetParent);
+    const masksLabel = maskCount === 1 ? '1 mask' : `${maskCount} masks`;
+    this.setStatus(result.outcome === 'no-intersection'
+      ? `No mask intersected ${target.name}; ${masksLabel} removed, target unchanged`
+      : result.outcome === 'swallowed' && !this.scene.nodes[targetId]
+        ? `${masksLabel} swallowed ${target.name}; all removed`
+        : `Baked ${masksLabel} into ${target.name}; masks removed`);
+    return result;
+  }
+
+  selectAfterBake(targetId, targetParent) {
+    if (this.scene.nodes[targetId]) this.selectNodes([targetId]);
+    else if (targetParent && this.scene.nodes[targetParent]) {
+      this.selectNodes([targetParent]);
+    } else this.clearSelection();
   }
 
   duplicateSelected() {
