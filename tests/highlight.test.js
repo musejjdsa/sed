@@ -1,0 +1,89 @@
+// Selected / hover / unselected element appearance (v1.10.0).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  ACCENT, HOVER, OWNER_EDGE, SELECTED_HOVER, edgeOnHoverStyle,
+  elementStyle, elementVisualState, objectEdgeColor,
+} from '../src/view/highlight.js';
+
+test('elementVisualState: selection wins over hover', () => {
+  assert.equal(elementVisualState(false, false), 'unselected');
+  assert.equal(elementVisualState(false, true), 'hover');
+  assert.equal(elementVisualState(true, false), 'selected');
+  assert.equal(elementVisualState(true, true), 'selected-hover');
+});
+
+test('vertex: pale hover dot, larger ringed accent selected dot', () => {
+  const base = elementStyle('vertex', 'unselected');
+  const hover = elementStyle('vertex', 'hover');
+  const selected = elementStyle('vertex', 'selected');
+  const both = elementStyle('vertex', 'selected-hover');
+  assert.equal(hover.color, HOVER);
+  assert.equal(selected.color, ACCENT);
+  assert.equal(both.color, SELECTED_HOVER);
+  assert.ok(selected.size > hover.size && hover.size > base.size);
+  assert.equal(selected.ring, true);
+  assert.equal(both.ring, true);
+  assert.equal(hover.ring, false);
+  assert.equal(base.ring, false);
+});
+
+test('edge: pale hover line, accent selected line with endpoint dots', () => {
+  assert.equal(elementStyle('edge', 'unselected').color, null);
+  const hover = elementStyle('edge', 'hover');
+  const selected = elementStyle('edge', 'selected');
+  assert.equal(hover.color, HOVER);
+  assert.equal(hover.endpointDots, false);
+  assert.equal(selected.color, ACCENT);
+  assert.equal(selected.endpointDots, true);
+  assert.equal(elementStyle('edge', 'selected-hover').color, SELECTED_HOVER);
+  assert.equal(elementStyle('edge', 'selected-hover').endpointDots, true);
+});
+
+test('face: pale hover fill, stronger accent selected fill + outline', () => {
+  const hover = elementStyle('face', 'hover');
+  const selected = elementStyle('face', 'selected');
+  assert.equal(hover.color, HOVER);
+  assert.equal(hover.outline, false);
+  assert.equal(selected.color, ACCENT);
+  assert.equal(selected.outline, true);
+  assert.ok(selected.opacity > hover.opacity);
+  assert.ok(elementStyle('face', 'selected-hover').opacity > selected.opacity);
+});
+
+test('edge-on hover stays in the hover family, below selected', () => {
+  const style = edgeOnHoverStyle();
+  assert.equal(style.color, HOVER);
+  assert.equal(style.outline, true);
+  assert.ok(style.opacity > elementStyle('face', 'hover').opacity);
+  assert.ok(style.opacity < elementStyle('face', 'selected').opacity);
+});
+
+test('objectEdgeColor: accent reserved for selected element/object', () => {
+  // Object mode: selected object edges are accent.
+  assert.equal(objectEdgeColor({
+    selected: true, mode: 'object', renderMode: 'rendered',
+  }), ACCENT);
+  // Element modes: owner edges pale, so the one accent selected
+  // edge is not lost among accent neighbours.
+  for (const mode of ['vertex', 'edge', 'face']) {
+    assert.equal(objectEdgeColor({
+      selected: true, mode, renderMode: 'rendered',
+    }), OWNER_EDGE);
+    assert.equal(objectEdgeColor({
+      selected: true, mode, renderMode: 'wireframe',
+    }), OWNER_EDGE);
+  }
+  // Ghost masks keep magenta in element modes; unselected dark,
+  // unselected Wireframe derives from the node colour (null).
+  assert.equal(objectEdgeColor({
+    selected: true, ghost: true, mode: 'edge', renderMode: 'solids',
+  }), '#ff5fd2');
+  assert.equal(objectEdgeColor({
+    selected: false, mode: 'edge', renderMode: 'solids',
+  }), '#14181f');
+  assert.equal(objectEdgeColor({
+    selected: false, mode: 'edge', renderMode: 'wireframe',
+  }), null);
+});

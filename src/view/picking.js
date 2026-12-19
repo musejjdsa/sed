@@ -109,3 +109,27 @@ export class ClickCycle {
     this.state = { x, y, mode, renderMode, keys: [...keys], index };
   }
 }
+
+// Hover/click consistency: the element highlighted under the
+// cursor is the element a click there selects. Click candidates
+// are recomputed at pointerdown, and if that recomputation comes
+// back without the hovered element (visibility cache, camera or
+// layout settling between the last hover move and the press),
+// the click used to fall through to the object-body fallback and
+// select the whole object in an element mode. When the hovered
+// element is still under the click (same mode, near the hover
+// spot) and missing from the fresh stack, it heads the stack.
+// When it is present, the fresh order stands, so click cycling
+// through a Wireframe stack still walks front -> back.
+export const HOVER_CLICK_TOLERANCE_PX = 12;
+
+export const mergeHoverCandidate = (candidates, hover, click) => {
+  if (!hover?.candidate || hover.mode !== click.mode) return candidates;
+  if (hover.candidate.kind !== click.mode) return candidates;
+  if (Math.hypot(click.x - hover.x, click.y - hover.y)
+    > HOVER_CLICK_TOLERANCE_PX) return candidates;
+  if (candidates.some((candidate) => candidate.key === hover.key)) {
+    return candidates;
+  }
+  return [{ ...hover.candidate, key: hover.key }, ...candidates];
+};

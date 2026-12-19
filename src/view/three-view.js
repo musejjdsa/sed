@@ -36,10 +36,11 @@ import { normalLinePositions } from './normals.js';
 import { candidatesInRect } from './marquee.js';
 import { nearestEdgePoint2D } from '../model/cleave.js';
 import { elementKey } from '../app/store.js';
+import {
+  ACCENT, MASK_TINT, edgeOnHoverStyle, elementStyle,
+  elementVisualState, objectEdgeColor,
+} from './highlight.js';
 
-const ACCENT = '#ffb454';
-const HOVER = '#ffe1b0';
-const MASK_TINT = '#ff5fd2'; // masks read magenta in Solids/Wireframe
 const NORMAL_COLOR = '#2ee66b'; // face-normal arrows, distinct from both
 
 const toVector3 = ([x, y, z]) => new THREE.Vector3(x, y, z);
@@ -127,18 +128,22 @@ export class ThreeView {
   }
 
   // Face + edge materials for one object in this pane's render mode.
-  // Selection must read in every mode: accent edges everywhere, plus
+  // Selection must read in every mode: accent edges in Object mode
+  // (pale owner edges in element modes — highlight.js), plus
   // emissive (rendered) / lightened fill (solids). Wireframe
   // faces use an invisible material — the mesh stays in pickMeshes,
   // so face/vertex/edge picking and dragging are unaffected.
   materialsFor(node, selected, { ghost = false } = {}) {
-    const accent = new THREE.Color(ACCENT);
     if (this.renderMode === 'wireframe') {
-      const edgeColor = selected
-        ? accent
-        : ghost
-          ? new THREE.Color(MASK_TINT)
-          : new THREE.Color(node.color).lerp(new THREE.Color('#ffffff'), 0.3);
+      // Accent is reserved for the selected element (Object mode:
+      // the selected object); in an element mode the owner's other
+      // edges go pale so the selected edge stands out (highlight.js).
+      const edgeHex = objectEdgeColor({
+        selected, ghost, mode: this.store.mode, renderMode: this.renderMode,
+      });
+      const edgeColor = edgeHex
+        ? new THREE.Color(edgeHex)
+        : new THREE.Color(node.color).lerp(new THREE.Color('#ffffff'), 0.3);
       return {
         face: new THREE.MeshBasicMaterial({ visible: false }),
         edge: new THREE.LineBasicMaterial({ color: edgeColor }),
@@ -162,7 +167,9 @@ export class ThreeView {
           polygonOffsetUnits: 1,
         }),
         edge: new THREE.LineBasicMaterial({
-          color: selected ? ACCENT : ghost ? MASK_TINT : '#14181f',
+          color: objectEdgeColor({
+            selected, ghost, mode: this.store.mode, renderMode: this.renderMode,
+          }),
           transparent: ghost,
           opacity: ghost ? 0.9 : 1,
           depthTest: !ghost,
@@ -180,7 +187,11 @@ export class ThreeView {
         polygonOffsetFactor: 1,
         polygonOffsetUnits: 1,
       }),
-      edge: new THREE.LineBasicMaterial({ color: selected ? ACCENT : '#14181f' }),
+      edge: new THREE.LineBasicMaterial({
+        color: objectEdgeColor({
+          selected, mode: this.store.mode, renderMode: this.renderMode,
+        }),
+      }),
     };
   }
 
@@ -310,7 +321,9 @@ export class ThreeView {
         'position', new THREE.Float32BufferAttribute(edgePositions, 3),
       );
       group.add(new THREE.LineSegments(edgeGeometry, new THREE.LineBasicMaterial({
-        color: selected ? ACCENT : '#14181f',
+        color: objectEdgeColor({
+          selected, mode: this.store.mode, renderMode: this.renderMode,
+        }),
       })));
     }
     return group;
@@ -521,37 +534,74 @@ export class ThreeView {
       }
     }
 
+    // Element overlays follow highlight.js: hover is pale,
+    // selected is strong accent plus a marker (ringed vertex dot,
+    // edge endpoint dots, face outline), selected+hover is the
+    // selected treatment brightened. Multi-selected elements all
+    // get the selected treatment.
+    const selectedKeys = new Set(selection.elements.map(elementKey));
+    const hoverKey = this.hover && this.hover.kind !== 'object'
+      ? elementKey(this.hover) : null;
+    const stateOf = (element) => elementVisualState(
+      selectedKeys.has(elementKey(element)),
+      hoverKey === elementKey(element),
+    );
+
+    // Ring texture for selected vertex dots: accent ring around a
+    // filled centre, drawn once and shared. PointsMaterial size is
+    // per-geometry, so dots are grouped by visual state below.
+    const ringTexture = () => {
+      if (this.ringTexture) return this.ringTexture;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(32, 32, 26, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(32, 32, 13, 0, Math.PI * 2);
+      ctx.fill();
+      this.ringTexture = new THREE.CanvasTexture(canvas);
+      return this.ringTexture;
+    };
+    const drawDots = (points, style, { depthTest = false } = {}) => {
+      if (!points.length) return;
+      const geometry = new THREE.BufferGeometry().setFromPoints(points);
+      const material = new THREE.PointsMaterial({
+        color: style.color,
+        size: style.size,
+        sizeAttenuation: false,
+        depthTest,
+        ...(style.ring
+          ? { map: ringTexture(), transparent: true, alphaTest: 0.1 }
+          : {}),
+      });
+      const dots = new THREE.Points(geometry, material);
+      dots.renderOrder = 10;
+      this.overlayGroup.add(dots);
+    };
+
     if (mode === 'vertex') {
-      const positions = [];
-      const colors = [];
-      const base = new THREE.Color('#dbe4f5');
-      const hot = new THREE.Color(ACCENT);
+      const byState = new Map();
       // Dots only for the active objects (element owners after a
       // marquee); hover on another object never enters this loop.
-      const hotVertices = new Set(selection.elements
-        .filter((el) => el.kind === 'vertex').map(elementKey));
       for (const nodeId of this.activeVertexObjectIds()) {
-        worldVerts(nodeId).forEach((p, index) => {
+        worldVerts(nodeId).forEach((point, index) => {
           // Solids/Rendered: occluded vertices get no dot — they
           // aren't pickable there either (picking.js). Wireframe
           // shows every dot, matching through-selection.
-          if (!this.isPointVisible(p, nodeId)) return;
-          positions.push(p.x, p.y, p.z);
-          const isHot = hotVertices.has(elementKey({ kind: 'vertex', nodeId, index }))
-            || (this.hover?.kind === 'vertex' && this.hover.nodeId === nodeId
-              && this.hover.index === index);
-          const c = isHot ? hot : base;
-          colors.push(c.r, c.g, c.b);
+          if (!this.isPointVisible(point, nodeId)) return;
+          const state = stateOf({ kind: 'vertex', nodeId, index });
+          if (!byState.has(state)) byState.set(state, []);
+          byState.get(state).push(point);
         });
       }
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-      const points = new THREE.Points(geometry, new THREE.PointsMaterial({
-        size: 9, sizeAttenuation: false, vertexColors: true, depthTest: false,
-      }));
-      points.renderOrder = 10;
-      this.overlayGroup.add(points);
+      for (const [state, points] of byState) {
+        drawDots(points, elementStyle('vertex', state));
+      }
     }
 
     // Edge highlight is just the edge redrawn in the highlight
@@ -560,7 +610,10 @@ export class ThreeView {
     // varied with zoom and perspective distance). Depth-tested in
     // Solids/Rendered like the edges themselves, so an occluded
     // selected edge hides with its object; Wireframe has no face
-    // depth to test against, so it draws on top there.
+    // depth to test against, so it draws on top there. Selected
+    // edges also get accent endpoint dots (same depth rule) so
+    // they read differently from a merely hovered edge and from
+    // the owner's pale edges.
     const drawEdge = (edge, color) => {
       if (!edge || !objectIds.includes(edge.nodeId)) return;
       const verts = worldVerts(edge.nodeId);
@@ -574,9 +627,20 @@ export class ThreeView {
       line.renderOrder = 9;
       this.overlayGroup.add(line);
     };
-    if (this.hover?.kind === 'edge') drawEdge(this.hover, HOVER);
-    for (const el of selection.elements) {
-      if (el.kind === 'edge') drawEdge(el, ACCENT);
+    const edgeElements = selection.elements.filter((el) => el.kind === 'edge');
+    if (this.hover?.kind === 'edge'
+      && !selectedKeys.has(elementKey(this.hover))) {
+      drawEdge(this.hover, elementStyle('edge', 'hover').color);
+    }
+    for (const el of edgeElements) {
+      const style = elementStyle('edge', stateOf(el));
+      drawEdge(el, style.color);
+      if (style.endpointDots && objectIds.includes(el.nodeId)) {
+        const verts = worldVerts(el.nodeId);
+        drawDots([verts[el.a], verts[el.b]], {
+          color: style.color, size: style.endpointSize, ring: false,
+        }, { depthTest: this.renderMode !== 'wireframe' });
+      }
     }
 
     const drawFace = (face, color, opacity) => {
@@ -593,29 +657,39 @@ export class ThreeView {
       }
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      // Fill draws through (depthTest off) so a cycled-to back
+      // face selection stays visible in Wireframe; the outline
+      // follows the edge depth rule below.
       const highlight = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
         color, transparent: true, opacity, depthTest: false, side: THREE.DoubleSide,
       }));
       highlight.renderOrder = 8;
       this.overlayGroup.add(highlight);
     };
-    if (this.hover?.kind === 'face') {
+    const drawFaceOutline = (face, color) => {
+      const ring = scene.nodes[face.nodeId]?.mesh.faces[face.index];
+      ring?.forEach((a, i) => drawEdge(
+        { nodeId: face.nodeId, a, b: ring[(i + 1) % ring.length] },
+        color,
+      ));
+    };
+    if (this.hover?.kind === 'face'
+      && !selectedKeys.has(elementKey(this.hover))) {
       // Edge-on hover (picked by screen proximity in an ortho pane)
-      // reads bolder: stronger fill plus an accent outline at
-      // normal edge width, same treatment as the edge highlight.
-      if (this.hover.edgeOn) {
-        drawFace(this.hover, ACCENT, 0.45);
-        const ring = scene.nodes[this.hover.nodeId]?.mesh.faces[this.hover.index];
-        ring?.forEach((a, i) => drawEdge(
-          { nodeId: this.hover.nodeId, a, b: ring[(i + 1) % ring.length] },
-          ACCENT,
-        ));
-      } else {
-        drawFace(this.hover, HOVER, 0.25);
-      }
+      // reads bolder than ordinary hover — stronger pale fill plus
+      // a pale outline — but stays in the hover family, below a
+      // selected face's accent treatment.
+      const style = this.hover.edgeOn
+        ? edgeOnHoverStyle()
+        : elementStyle('face', 'hover');
+      drawFace(this.hover, style.color, style.opacity);
+      if (style.outline) drawFaceOutline(this.hover, style.color);
     }
     for (const el of selection.elements) {
-      if (el.kind === 'face') drawFace(el, ACCENT, 0.4);
+      if (el.kind !== 'face') continue;
+      const style = elementStyle('face', stateOf(el));
+      drawFace(el, style.color, style.opacity);
+      if (style.outline) drawFaceOutline(el, style.color);
     }
   }
 
