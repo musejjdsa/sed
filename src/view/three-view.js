@@ -128,22 +128,20 @@ export class ThreeView {
   }
 
   // Face + edge materials for one object in this pane's render mode.
-  // Selection must read in every mode: accent edges in Object mode
-  // (pale owner edges in element modes — highlight.js), plus
+  // Selection must read in every mode: accent edges for a selected
+  // object in Object mode, default dark unselected edges elsewhere
+  // (highlight.js), plus
   // emissive (rendered) / lightened fill (solids). Wireframe
   // faces use an invisible material — the mesh stays in pickMeshes,
   // so face/vertex/edge picking and dragging are unaffected.
   materialsFor(node, selected, { ghost = false } = {}) {
     if (this.renderMode === 'wireframe') {
       // Accent is reserved for the selected element (Object mode:
-      // the selected object); in an element mode the owner's other
-      // edges go pale so the selected edge stands out (highlight.js).
-      const edgeHex = objectEdgeColor({
+      // the selected object); unselected edges stay the default
+      // dark colour so the selected edge stands out (highlight.js).
+      const edgeColor = new THREE.Color(objectEdgeColor({
         selected, ghost, mode: this.store.mode, renderMode: this.renderMode,
-      });
-      const edgeColor = edgeHex
-        ? new THREE.Color(edgeHex)
-        : new THREE.Color(node.color).lerp(new THREE.Color('#ffffff'), 0.3);
+      }));
       return {
         face: new THREE.MeshBasicMaterial({ visible: false }),
         edge: new THREE.LineBasicMaterial({ color: edgeColor }),
