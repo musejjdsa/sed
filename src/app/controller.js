@@ -20,6 +20,7 @@ import {
   snapEdgeParameter,
 } from '../model/cleave.js';
 import { ClickCycle } from '../view/picking.js';
+import { hideCleaveOverlay, showCleaveOverlay } from '../view/cleave-overlay.js';
 import { elementKey } from './store.js';
 
 const fmt = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
@@ -60,7 +61,6 @@ export class Controller {
     const svgNs = 'http://www.w3.org/2000/svg';
     this.cleaveEl = document.createElementNS(svgNs, 'svg');
     this.cleaveEl.setAttribute('class', 'cleave-overlay');
-    this.cleaveEl.hidden = true;
     this.cleaveLineEl = document.createElementNS(svgNs, 'line');
     this.cleaveLineEl.setAttribute('class', 'cleave-line');
     this.cleavePointEls = [0, 1].map(() => {
@@ -72,18 +72,26 @@ export class Controller {
     this.cleaveGhost = null; // current face-cleave ghost candidate
     this.cleavePointer = null; // last pane pixel while face cleave armed
     this.cleaveEl.append(this.cleaveLineEl, ...this.cleavePointEls);
+    hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls);
     viewportEl.append(this.cleaveEl);
     // Crosshair cursor in every pane while cleave is armed.
     store.addEventListener('change', ({ detail }) => {
       if (detail.kind === 'scene' || detail.kind === 'mode') {
         this.pickCycle.reset();
       }
+      // Any scene/selection/mode/history change (undo and redo
+      // included) invalidates drawn cleave markers. The store
+      // disarms an armed cleave on scene/selection changes, and
+      // completion/cancel disarm too, so a disarmed tool must
+      // never leave ghost/placed/dotted overlay behind.
+      if (['scene', 'selection', 'mode', 'history'].includes(detail.kind)
+        && !store.cleaveArmed) {
+        this.clearCleaveOverlay();
+      }
       if (detail.kind === 'cleave') {
         this.el.style.cursor = store.cleaveArmed ? 'crosshair' : 'default';
         if (!store.cleaveArmed) {
-          this.cleaveEl.hidden = true;
-          this.cleaveGhost = null;
-          this.cleavePointer = null;
+          this.clearCleaveOverlay();
         } else if (store.mode === 'face') {
           // Show the placed marker in every pane; the pane under
           // the mouse adds the ghost on its next move/click.
@@ -100,7 +108,7 @@ export class Controller {
       this.marqueeEl.hidden = true;
       if (store.cleaveArmed && store.mode === 'face') {
         this.renderFaceCleaveOverlay(null);
-      } else this.cleaveEl.hidden = true;
+      } else this.clearCleaveOverlay();
     });
     viewportEl.addEventListener('pointerleave', () => {
       if (this.drag) return;
@@ -123,6 +131,16 @@ export class Controller {
     });
     // Losing focus mid-Space-drag must not leave pan stuck on.
     window.addEventListener('blur', () => { this.spaceDown = false; });
+  }
+
+  // Remove every cleave marker (ghost, placed, dotted/solid
+  // line) and forget the ghost candidate/pointer. Called on
+  // completion, cancel/Escape, undo/redo and any scene,
+  // selection or mode change that disarms the tool.
+  clearCleaveOverlay() {
+    hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls);
+    this.cleaveGhost = null;
+    this.cleavePointer = null;
   }
 
   // --- navigation ---------------------------------------------------------------
@@ -307,7 +325,7 @@ export class Controller {
     const points = this.cleaveEndpoints(shiftKey).map((world) => (
       this.view.project(new THREE.Vector3(...world))
     ));
-    this.cleaveEl.hidden = false;
+    showCleaveOverlay(this.cleaveEl);
     this.cleaveLineEl.style.display = '';
     this.cleaveLineEl.setAttribute('class', 'cleave-line');
     this.cleavePointEls.forEach((el) => {
@@ -381,10 +399,10 @@ export class Controller {
     const placed = this.placedCleaveScreen();
     const [placedEl, ghostEl] = this.cleavePointEls;
     if (!placed && !ghost) {
-      this.cleaveEl.hidden = true;
+      hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls);
       return;
     }
-    this.cleaveEl.hidden = false;
+    showCleaveOverlay(this.cleaveEl);
     const show = (el, point, className, r) => {
       el.style.display = point ? '' : 'none';
       if (!point) return;
@@ -464,6 +482,9 @@ export class Controller {
         // a refusal the first point stays and the ghost remains.
         if (this.store.cleaveArmed) {
           this.renderFaceCleaveOverlay(this.cleaveGhost);
+        } else {
+          // Split completed: no marker may outlive the tool.
+          this.clearCleaveOverlay();
         }
         return;
       }
@@ -783,7 +804,7 @@ export class Controller {
   onPointerUp(event) {
     const { drag, store } = this;
     if (drag?.type === 'cleave') {
-      this.cleaveEl.hidden = true;
+      this.clearCleaveOverlay();
       const lengthPx = Math.hypot(drag.px - drag.startPx, drag.py - drag.startPy);
       if (lengthPx < 4) {
         store.disarmCleave();
@@ -922,7 +943,7 @@ export class Controller {
         if (this.drag?.type === 'marquee' || this.drag?.type === 'cleave') {
           this.drag = null;
           this.marqueeEl.hidden = true;
-          this.cleaveEl.hidden = true;
+          this.clearCleaveOverlay();
           if (store.cleaveArmed) {
             store.disarmCleave();
             store.setStatus('Cleave cancelled');

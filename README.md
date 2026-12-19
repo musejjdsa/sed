@@ -65,6 +65,7 @@ src/view/
   face-picking.js           edge-on face screen-distance picking (tested)
   picking.js                occlusion picking + click cycling (tested)
   marquee.js                marquee rectangle inclusion math (tested)
+  cleave-overlay.js         cleave SVG overlay show/hide (tested)
   three-view.js             Three.js rendering, overlays, picking helpers
 src/components/             custom web elements (light DOM panels)
   controls/                 SED control library (shadow DOM, themed)
