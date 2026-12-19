@@ -45,6 +45,7 @@ import {
   ACCENT, MASK_TINT, RENDER_ORDER, edgeOnHoverStyle, elementStyle,
   elementVisualState, objectEdgeColor, overlayDepthSettings,
 } from './highlight.js';
+import { gizmoHandles, pickGizmoHandle } from './gizmo.js';
 
 const NORMAL_COLOR = '#2ee66b'; // face-normal arrows, distinct from both
 
@@ -116,6 +117,8 @@ export class ThreeView {
     // render-modes.js. Materials are chosen per mode in rebuild().
     this.renderMode = isRenderMode(renderMode) ? renderMode : 'rendered';
     this.hover = null; // {kind:'vertex'|'edge'|'face'|'object', ...} or null
+    this.gizmoHover = null; // gizmo handle id under the cursor (this pane)
+    this.gizmoActive = null; // gizmo handle id being dragged (this pane)
     this.raycaster = new THREE.Raycaster();
     this.pickMeshes = []; // face meshes with userData.nodeId
     this.referencePickMeshes = []; // pickable reference planes only
@@ -248,6 +251,7 @@ export class ThreeView {
     this.renderer.setSize(w, h);
     this.rig.setAspect(w / h);
     this.rebuildGrid();
+    this.rebuildOverlay(); // gizmo size is screen-constant
     this.requestRender();
   }
 
@@ -583,6 +587,137 @@ export class ThreeView {
     this.requestRender();
   }
 
+  setGizmoHover(handleId) {
+    if (handleId === this.gizmoHover) return;
+    this.gizmoHover = handleId;
+    this.rebuildOverlay();
+    this.requestRender();
+  }
+
+  setGizmoActive(handleId) {
+    if (handleId === this.gizmoActive) return;
+    this.gizmoActive = handleId;
+    this.rebuildOverlay();
+    this.requestRender();
+  }
+
+  // Gizmo layout in this pane: centroid, screen-constant world
+  // size (axis tip ≈88px from the centroid in ortho and
+  // perspective alike), and each handle's world + screen points.
+  // Null when no gizmo tool is active or nothing is selectable.
+  gizmoLayout() {
+    const centroid = this.store.gizmoCentroid();
+    if (!centroid) return null;
+    const centre = toVector3(centroid);
+    const tipPx = 88;
+    const size = this.rig.isOrtho
+      ? this.rig.metresPerPixel(this.height) * tipPx
+      : (2 * centre.distanceTo(this.rig.camera.position)
+        * Math.tan(this.rig.perspCamera.fov * Math.PI / 360)
+        * tipPx) / this.height;
+    const toWorld = (unit) => centre.clone()
+      .add(toVector3(unit).multiplyScalar(size));
+    const handles = gizmoHandles(this.store.gizmoMode).map((handle) => {
+      const worldPoints = handle.points.map(toWorld);
+      const worldTip = handle.tip ? toWorld(handle.tip) : null;
+      return {
+        handle,
+        worldPoints,
+        worldTip,
+        points: worldPoints.map((point) => this.project(point)),
+        tip: worldTip ? this.project(worldTip) : null,
+      };
+    });
+    if (handles.some(({ points }) => points.some((p) => p.behind))) return null;
+    return { centroid, centre, size, handles };
+  }
+
+  // Gizmo handle under a pane pixel, or null. Handles take
+  // picking precedence over elements (controller checks first).
+  pickGizmoHandle(px, py) {
+    const layout = this.gizmoLayout();
+    if (!layout) return null;
+    return pickGizmoHandle(layout.handles, px, py);
+  }
+
+  // Draw the transform gizmo into the overlay: axis arrows (Move),
+  // axis rings (Rotate), axis cube tips (Scale), plane squares and
+  // a centre handle. Depth test off — always on top, traditional
+  // manipulator style; hovered/dragged handle turns yellow.
+  drawGizmo() {
+    const layout = this.gizmoLayout();
+    if (!layout) return;
+    const { centre, size } = layout;
+    const mode = this.store.gizmoMode;
+    for (const { handle, worldPoints, worldTip } of layout.handles) {
+      const hot = handle.id === this.gizmoHover
+        || handle.id === this.gizmoActive;
+      const color = hot ? '#ffd94d' : handle.color;
+      const lineMaterial = () => new THREE.LineBasicMaterial({
+        color, transparent: true, opacity: hot ? 1 : 0.9,
+        depthTest: false, depthWrite: false,
+      });
+      const solidMaterial = (opacity = 1) => new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity,
+        depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+      });
+      const add = (object) => {
+        object.renderOrder = RENDER_ORDER.gizmo;
+        this.overlayGroup.add(object);
+      };
+      if (handle.kind === 'plane') {
+        const positions = [];
+        for (let i = 1; i + 1 < worldPoints.length; i += 1) {
+          for (const point of [worldPoints[0], worldPoints[i], worldPoints[i + 1]]) {
+            positions.push(point.x, point.y, point.z);
+          }
+        }
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute(
+          'position', new THREE.Float32BufferAttribute(positions, 3),
+        );
+        add(new THREE.Mesh(geometry, solidMaterial(hot ? 0.55 : 0.28)));
+        add(new THREE.LineLoop(
+          new THREE.BufferGeometry().setFromPoints(worldPoints),
+          lineMaterial(),
+        ));
+      } else if (handle.kind === 'center') {
+        const geometry = mode === 'scale'
+          ? new THREE.BoxGeometry(size * 0.15, size * 0.15, size * 0.15)
+          : new THREE.SphereGeometry(size * 0.085, 20, 14);
+        const centreMesh = new THREE.Mesh(geometry, solidMaterial());
+        centreMesh.position.copy(centre);
+        add(centreMesh);
+      } else {
+        add(new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(
+            worldTip ? [...worldPoints, worldTip] : worldPoints,
+          ),
+          lineMaterial(),
+        ));
+        if (worldTip) {
+          const dir = toVector3(handle.tip).normalize();
+          const tipMesh = mode === 'scale'
+            ? new THREE.Mesh(
+              new THREE.BoxGeometry(size * 0.16, size * 0.16, size * 0.16),
+              solidMaterial(),
+            )
+            : new THREE.Mesh(
+              new THREE.ConeGeometry(size * 0.09, size * 0.26, 20),
+              solidMaterial(),
+            );
+          tipMesh.position.copy(worldTip);
+          if (mode !== 'scale') {
+            tipMesh.quaternion.setFromUnitVectors(
+              new THREE.Vector3(0, 1, 0), dir,
+            );
+          }
+          add(tipMesh);
+        }
+      }
+    }
+  }
+
   // Vertices / highlighted edge / highlighted face, in world space.
   rebuildOverlay() {
     for (const child of [...this.overlayGroup.children]) disposeObject(child);
@@ -794,6 +929,8 @@ export class ThreeView {
       drawFace(el, style.color, style.opacity);
       if (style.outline) drawFaceOutline(el, style.color);
     }
+
+    this.drawGizmo();
   }
 
   // --- picking ------------------------------------------------------------------

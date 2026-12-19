@@ -69,6 +69,7 @@ src/view/
   highlight.js              selected/hover element appearance (tested)
   marquee.js                marquee rectangle inclusion math (tested)
   cleave-overlay.js         cleave SVG overlay show/hide (tested)
+  gizmo.js                  transform gizmo handles + drag math (tested)
   three-view.js             Three.js rendering, overlays, picking helpers
 src/components/             custom web elements (light DOM panels)
   controls/                 SED control library (shadow DOM, themed)
@@ -197,6 +198,22 @@ panel). Hover highlights; click selects; drag pulls:
   its normal by the distance in the tool panel (negative = inward).
   Dragging in Face mode moves the object; Shift-dragging moves the
   whole selection (adding the face's object first if needed).
+
+Transform gizmo (Transform section, or `W` Move / `R` Rotate /
+`T` Scale / `Q` Select — `E` is Edge mode, so Maya's W/E/R cluster
+can't be used verbatim): traditional axis handles at the selection
+centroid in every pane, screen-constant size, drawn on top, with
+picking precedence over elements. Move has axis arrows, plane
+squares and a centre free-move handle; Rotate has axis rings;
+Scale has axis cube tips, plane squares and a centre uniform
+handle (drag up/down). Applies to objects, groups, element sets
+and single elements about their combined centroid; reference
+planes move/rotate but size by Width. Grid snap applies as drag
+increments (move = grid cell, rotate = 15°, scale = 0.1). Hover
+highlights the handle, the status bar reads the axis and amount
+while dragging, Escape cancels the drag restoring the scene, and
+each drag is one undo step. Clicking elsewhere still selects
+normally; the gizmo follows.
 
 Materials (left panel): a scene library of named materials (colour,
 roughness, metalness, opacity, emissive). Select one, then **Apply to

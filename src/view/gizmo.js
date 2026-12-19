@@ -1,0 +1,214 @@
+// Transform gizmo math + handle layout (pure, tested).
+//
+// The gizmo is the traditional Move / Rotate / Scale manipulator:
+// world-axis handles (X red, Y green, Z blue) at the selection
+// centroid, drawn screen-constant size and on top of the model.
+// This module owns the unit-space handle geometry and the drag
+// math (ray/axis projection, rotation angle from a drag plane,
+// scale factor from drag distance, snapping); three-view.js draws
+// and picks the handles, controller.js drives the drag, and the
+// store applies the transform to the selection.
+
+export const GIZMO_MODES = ['move', 'rotate', 'scale'];
+
+export const GIZMO_AXES = [
+  { axis: 0, name: 'X', color: '#f04444' },
+  { axis: 1, name: 'Y', color: '#3ecf5a' },
+  { axis: 2, name: 'Z', color: '#3b82f6' },
+];
+
+export const axisVector = (axis) => {
+  const v = [0, 0, 0];
+  v[axis] = 1;
+  return v;
+};
+
+const add = (a, b) => a.map((c, i) => c + b[i]);
+const sub = (a, b) => a.map((c, i) => c - b[i]);
+const scaleVec = (a, s) => a.map((c) => c * s);
+const dot = (a, b) => a.reduce((sum, c, i) => sum + c * b[i], 0);
+const cross = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const length = (a) => Math.hypot(...a);
+
+// Unit-space handle layout for one gizmo mode. Points are offsets
+// from the centroid in units of the gizmo's world size (the tip of
+// an axis handle sits at 1). Handle kinds:
+//   axis   translate/scale along one world axis (arrow / cube tip)
+//   plane  translate/scale in the plane of two axes (small square)
+//   center free move in the view plane / uniform scale
+//   ring   rotate about one world axis (circle in its plane)
+export const gizmoHandles = (mode) => {
+  if (!GIZMO_MODES.includes(mode)) return [];
+  const handles = [];
+  if (mode === 'rotate') {
+    for (const { axis, name, color } of GIZMO_AXES) {
+      const [u, v] = [0, 1, 2].filter((a) => a !== axis);
+      const points = [];
+      const segments = 64;
+      for (let i = 0; i <= segments; i += 1) {
+        const angle = (i / segments) * Math.PI * 2;
+        const point = [0, 0, 0];
+        point[u] = Math.cos(angle) * 0.88;
+        point[v] = Math.sin(angle) * 0.88;
+        points.push(point);
+      }
+      handles.push({
+        id: `ring-${axis}`, kind: 'ring', axis, name, color, points,
+      });
+    }
+    return handles;
+  }
+  for (const { axis, name, color } of GIZMO_AXES) {
+    const dir = axisVector(axis);
+    handles.push({
+      id: `axis-${axis}`,
+      kind: 'axis',
+      axis,
+      name,
+      color,
+      points: [scaleVec(dir, 0.14), scaleVec(dir, 0.84)],
+      tip: scaleVec(dir, 0.96),
+    });
+  }
+  // Plane handles: square in the quadrant between two axes.
+  for (const [a, b] of [[0, 1], [1, 2], [0, 2]]) {
+    const corner = (sa, sb) => {
+      const point = [0, 0, 0];
+      point[a] = sa;
+      point[b] = sb;
+      return point;
+    };
+    handles.push({
+      id: `plane-${a}${b}`,
+      kind: 'plane',
+      axes: [a, b],
+      axis: [0, 1, 2].find((x) => x !== a && x !== b),
+      name: `${GIZMO_AXES[a].name}${GIZMO_AXES[b].name}`,
+      color: '#e8eefc',
+      points: [
+        corner(0.18, 0.18), corner(0.38, 0.18),
+        corner(0.38, 0.38), corner(0.18, 0.38),
+      ],
+    });
+  }
+  handles.push({
+    id: 'center',
+    kind: 'center',
+    name: mode === 'scale' ? 'Uniform' : 'Free',
+    color: '#e8eefc',
+    points: [[0, 0, 0]],
+  });
+  return handles;
+};
+
+// Parameter along the axis line (axisPoint + t·axisDir) of the
+// point closest to the picking ray, or null when ray and axis are
+// (near-)parallel — an ortho view looking straight down the axis,
+// where dragging along it has no screen direction anyway.
+export const rayAxisParam = (rayOrigin, rayDir, axisPoint, axisDir) => {
+  const da = dot(rayDir, axisDir);
+  const denom = 1 - da * da;
+  if (Math.abs(denom) < 1e-9) return null;
+  const rel = sub(rayOrigin, axisPoint);
+  return (dot(rel, axisDir) - da * dot(rel, rayDir)) / denom;
+};
+
+// Ray ∩ plane (planePoint, planeNormal), or null when parallel.
+export const rayPlanePoint = (rayOrigin, rayDir, planePoint, planeNormal) => {
+  const denom = dot(rayDir, planeNormal);
+  if (Math.abs(denom) < 1e-12) return null;
+  const t = dot(sub(planePoint, rayOrigin), planeNormal) / denom;
+  return add(rayOrigin, scaleVec(rayDir, t));
+};
+
+// Signed rotation (degrees, right-hand rule about +axis) from the
+// drag start point to the current point, measured in the plane
+// perpendicular to the axis through the centroid. Points are
+// projected into that plane first, so a drag ray that meets the
+// plane off-axis still reads correctly. Null when either point
+// sits on the axis (angle undefined).
+export const rotationAngleDelta = (centroid, axis, startPoint, currentPoint) => {
+  const dir = axisVector(axis);
+  const radial = (point) => {
+    const rel = sub(point, centroid);
+    return sub(rel, scaleVec(dir, dot(rel, dir)));
+  };
+  const a = radial(startPoint);
+  const b = radial(currentPoint);
+  if (length(a) < 1e-9 || length(b) < 1e-9) return null;
+  const sin = dot(dir, cross(a, b));
+  const cos = dot(a, b);
+  return Math.atan2(sin, cos) * 180 / Math.PI;
+};
+
+// Scale factor from drag distance ratio, clamped so a drag through
+// the centroid can't collapse or invert the selection.
+export const scaleFactorFromDistances = (startDistance, currentDistance) => {
+  if (!Number.isFinite(startDistance) || startDistance <= 1e-9) return null;
+  if (!Number.isFinite(currentDistance)) return null;
+  return Math.max(0.05, currentDistance / startDistance);
+};
+
+// Snap a drag amount to an increment (grid cell metres, 15°,
+// 0.1 factor). A non-positive increment disables snapping.
+export const snapValue = (value, increment) => (
+  increment > 0 ? Math.round(value / increment) * increment : value
+);
+
+// --- screen-space picking -----------------------------------------------------
+
+export const pointSegmentDistance2D = (px, py, a, b) => {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq
+    ? Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / lenSq))
+    : 0;
+  return Math.hypot(px - (a.x + dx * t), py - (a.y + dy * t));
+};
+
+export const pointInPolygon2D = (px, py, points) => {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i, i += 1) {
+    const a = points[i];
+    const b = points[j];
+    if ((a.y > py) !== (b.y > py)
+      && px < ((b.x - a.x) * (py - a.y)) / (b.y - a.y) + a.x) {
+      inside = !inside;
+    }
+  }
+  return inside;
+};
+
+// Pick a gizmo handle from projected screen points. `projected` is
+// [{ handle, points: [{x, y}], tip?: {x, y} }]. Centre and plane
+// handles get a small priority bonus so they win over an axis line
+// passing underneath; everything must land within ~12px.
+export const pickGizmoHandle = (projected, px, py, thresholdPx = 12) => {
+  let best = null;
+  for (const { handle, points, tip } of projected) {
+    let distance;
+    if (handle.kind === 'center') {
+      distance = Math.hypot(px - points[0].x, py - points[0].y) - 4;
+    } else if (handle.kind === 'plane') {
+      distance = pointInPolygon2D(px, py, points)
+        ? 0
+        : Math.min(...points.map((point, i) => pointSegmentDistance2D(
+          px, py, point, points[(i + 1) % points.length],
+        ))) - 2;
+    } else {
+      const line = tip ? [...points, tip] : points;
+      distance = Math.min(...line.slice(1).map((point, i) => (
+        pointSegmentDistance2D(px, py, line[i], point)
+      )));
+    }
+    if (distance <= thresholdPx && (!best || distance < best.distance)) {
+      best = { handle, distance };
+    }
+  }
+  return best?.handle ?? null;
+};

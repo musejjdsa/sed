@@ -9,10 +9,7 @@
 import {
   EYE_ICON, EYE_OFF_ICON, LOCK_ICON, REFERENCE_ICON, UNLOCK_ICON,
 } from './icons.js';
-
-const escapeHtml = (text) => String(text)
-  .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-  .replaceAll('"', '&quot;');
+import { escapeHtml } from './escape-html.js';
 
 export class SceneOutliner extends HTMLElement {
   set store(store) {
@@ -32,7 +29,7 @@ export class SceneOutliner extends HTMLElement {
       const node = store.scene.nodes[id];
       const selected = store.selection.nodes.includes(id);
       const swatch = node.kind === 'object'
-        ? `<span class="swatch" style="background:${node.color}"></span>`
+        ? `<span class="swatch" style="background:${escapeHtml(node.color)}"></span>`
         : node.kind === 'reference'
           ? `<span class="swatch reference-swatch">${REFERENCE_ICON}</span>`
           : '<span class="swatch group-swatch"></span>';
@@ -46,32 +43,32 @@ export class SceneOutliner extends HTMLElement {
         ? `${node.name} — mask → ${maskTarget.name}`
         : node.name;
       const title = maskTarget
-        ? `Mask for ${escapeHtml(maskTarget.name)} — hidden in Rendered panes, cuts its target there`
+        ? `Mask for ${maskTarget.name} — hidden in Rendered panes, cuts its target there`
         : node.kind === 'reference'
           ? `Reference plane${node.locked ? ' (locked — viewport clicks pass through)' : ''}`
             + ' — Shift-click to add to selection'
           : `${node.kind === 'group' ? 'Group' : 'Object'} — Shift-click to add to selection`;
       const toggles = node.kind === 'reference' ? `
           <sed-tooltip text="${node.visible ? 'Hide reference plane' : 'Show reference plane'}">
-            <sed-button variant="icon" toggle data-ref-visible="${id}"
-              data-focus-key="eye-${id}" ${node.visible ? 'pressed' : ''}
+            <sed-button variant="icon" toggle data-ref-visible="${escapeHtml(id)}"
+              data-focus-key="eye-${escapeHtml(id)}" ${node.visible ? 'pressed' : ''}
               aria-label="${node.visible ? 'Hide' : 'Show'} ${escapeHtml(node.name)}">
               ${node.visible ? EYE_ICON : EYE_OFF_ICON}</sed-button>
           </sed-tooltip>
           <sed-tooltip text="${node.locked ? 'Unlock (viewport clicks select it)' : 'Lock (viewport clicks pass through)'}">
-            <sed-button variant="icon" toggle data-ref-locked="${id}"
-              data-focus-key="lock-${id}" ${node.locked ? 'pressed' : ''}
+            <sed-button variant="icon" toggle data-ref-locked="${escapeHtml(id)}"
+              data-focus-key="lock-${escapeHtml(id)}" ${node.locked ? 'pressed' : ''}
               aria-label="${node.locked ? 'Unlock' : 'Lock'} ${escapeHtml(node.name)}">
               ${node.locked ? LOCK_ICON : UNLOCK_ICON}</sed-button>
           </sed-tooltip>` : '';
       return `
         <li>
           <div class="outliner-row-wrap">
-            <sed-button variant="row" toggle data-node="${id}"
+            <sed-button variant="row" toggle data-node="${escapeHtml(id)}"
               class="outliner-row" ${selected ? 'pressed' : ''}
-              style="--depth:${depth}" title="${title}">
+              style="--depth:${depth}" title="${escapeHtml(title)}">
               ${swatch}<span>${escapeHtml(label)}</span>
-              <span class="kind">${node.kind}</span>
+              <span class="kind">${escapeHtml(node.kind)}</span>
             </sed-button>
             ${toggles}
           </div>
@@ -101,6 +98,6 @@ export class SceneOutliner extends HTMLElement {
     };
     wireToggle('[data-ref-visible]', 'visible', 'visible');
     wireToggle('[data-ref-locked]', 'locked', 'locked');
-    if (focusKey) this.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
+    if (focusKey) this.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
   }
 }
