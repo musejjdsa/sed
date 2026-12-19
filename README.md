@@ -156,7 +156,8 @@ orbit) and editing works in every pane.
 Click a pane to make it the active pane (accent frame + lit dot in its
 header). Each pane header sets its own view/render style; keys `1` Front,
 `2` Right, `3` Rear, `4` Left, `5` Top, `6` Perspective and `F` (frame
-scene) act on the active pane / its view type. The top bar holds the
+selection — the whole scene when nothing is selected) act on the
+active pane / its view type. The top bar holds the
 menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/delete/
 group/Merge & Weld; Model: add primitives/reference, cleave/inset/
 extrude/split/bake; View: frame, Normals/Grid/Snap toggles, Reset
@@ -181,8 +182,12 @@ right panel moves to a strip along the bottom so the panes keep usable
 width.
 
 Navigation per pane: mouse wheel zooms (to the cursor in ortho views).
-Pan with middle/right-drag or Space-drag; in Perspective,
-right/middle/Alt-drag orbits and left-drag still edits.
+Ortho panes pan with middle/right-drag or Space/Alt-drag. In
+Perspective those drags orbit; hold Shift with any of them
+(Shift+right/middle-drag, Shift+Space/Alt-drag) to pan instead.
+`F`, View > Frame Selection and the pane frame button fit the
+current selection (object, group, elements or reference plane) in
+the active pane, or the whole scene when nothing is selected.
 
 Edit modes: `O` Object, `V` Vertex, `E` Edge, `A` Face (or the top
 bar icons). Hover highlights; click selects; drag pulls:
@@ -474,4 +479,4 @@ existed) and the version sync between `src/version.js` and
   The cut result keeps the target's clipped edges but no rim outline
   where the mask surface meets the target.
 - Camera positions are not persisted (only the layout is); panes frame
-  the scene on load. Reference images are not persisted either.
+  the whole scene on load. Reference images are not persisted either.

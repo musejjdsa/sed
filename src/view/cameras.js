@@ -4,6 +4,9 @@
 // snapping happen in that plane. Y is up in the world.
 
 import * as THREE from 'three';
+import {
+  orthoFrameFrustumHeight, perspectiveFrameRadius,
+} from './navigation.js';
 
 const AXIS = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
 const neg = (v) => v.map((c) => -c);
@@ -147,17 +150,16 @@ export class CameraRig {
     const size = box.getSize(new THREE.Vector3());
     if (this.isOrtho) {
       this.center.copy(center);
-      const extentU = size.getComponent(this.def.uAxis);
-      const extentV = size.getComponent(this.def.vAxis);
-      this.frustumHeight = Math.max(extentV, extentU / this.aspect, 2) * 1.25;
+      this.frustumHeight = orthoFrameFrustumHeight(
+        size.toArray(), this.def.uAxis, this.def.vAxis, this.aspect,
+      );
     } else {
       this.orbitTarget.copy(center);
       // Fit the bounding sphere in whichever FOV is tighter — the large
       // pane can be portrait-shaped, where horizontal FOV is the limit.
-      const vFov = THREE.MathUtils.degToRad(this.perspCamera.fov);
-      const hFov = 2 * Math.atan(Math.tan(vFov / 2) * this.aspect);
-      const fitRadius = (size.length() / 2) / Math.sin(Math.min(vFov, hFov) / 2);
-      this.orbitRadius = Math.max(fitRadius * 1.05, 4);
+      this.orbitRadius = perspectiveFrameRadius(
+        size.toArray(), this.aspect, this.perspCamera.fov,
+      );
     }
     this.update();
   }

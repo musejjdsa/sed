@@ -22,7 +22,8 @@
 import * as THREE from 'three';
 import { edgesOf, faceNormal } from '../model/mesh-data.js';
 import {
-  activeVertexObjectIds, isMask, masksApplyingTo, worldMatrix,
+  activeVertexObjectIds, frameBoundsWorld, isMask, masksApplyingTo,
+  sceneBoundsWorld, worldMatrix,
 } from '../model/scene-model.js';
 import { isReferencePickable, referenceHeight } from '../model/reference.js';
 import { transformPoint, transformDirection } from '../model/mat4.js';
@@ -1447,23 +1448,32 @@ export class ThreeView {
     };
   }
 
-  // World-space bounds of everything (for Frame), reference plane
-  // corners included so framing shows the blueprint too.
+  // World-space bounds of everything (visible reference plane
+  // corners included so framing shows the blueprint too), as a
+  // THREE.Box3 for CameraRig.frame. Empty scenes get a default box.
   sceneBounds() {
-    const box = new THREE.Box3();
-    for (const nodeId of this.objectIds()) {
-      this.worldVertices(nodeId).forEach((p) => box.expandByPoint(p));
+    return ThreeView.toBox3(sceneBoundsWorld(this.store.scene));
+  }
+
+  // What Frame (F) fits in this pane: the selection when something
+  // is selected (objects/groups/elements/reference planes), the
+  // whole scene only when nothing is. Returns the Box3 plus which
+  // of the two it was, so the controller can say so in the status.
+  frameBounds(selection = this.store.selection) {
+    const { bounds, framedSelection } = frameBoundsWorld(
+      this.store.scene, selection,
+    );
+    return { box: ThreeView.toBox3(bounds), framedSelection };
+  }
+
+  static toBox3(bounds) {
+    if (!bounds) {
+      return new THREE.Box3(
+        new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1),
+      );
     }
-    for (const node of Object.values(this.store.scene.nodes)) {
-      if (node.kind !== 'reference' || !node.visible) continue;
-      const matrix = new THREE.Matrix4().fromArray(worldMatrix(this.store.scene, node.id));
-      const w = node.width / 2;
-      const h = referenceHeight(node) / 2;
-      for (const [x, y] of [[-w, -h], [w, -h], [w, h], [-w, h]]) {
-        box.expandByPoint(new THREE.Vector3(x, y, 0).applyMatrix4(matrix));
-      }
-    }
-    if (box.isEmpty()) box.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1));
-    return box;
+    return new THREE.Box3(
+      new THREE.Vector3(...bounds.min), new THREE.Vector3(...bounds.max),
+    );
   }
 }

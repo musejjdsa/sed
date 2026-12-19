@@ -30,7 +30,7 @@ import {
 } from './mesh-data.js';
 import {
   REFERENCE_DEFAULTS, REFERENCE_VIEWS, aspectFromDataUrl,
-  normalizeReference, referenceRotationForView,
+  normalizeReference, referenceHeight, referenceRotationForView,
 } from './reference.js';
 import { subtractMeshes, meshFromTriangles } from './csg.js';
 import {
@@ -374,6 +374,122 @@ export const nodeCentroidWorld = (scene, id) => (
   targetsCentroidWorld(scene, nodeVertexTargets(scene, id))
   ?? (scene.nodes[id] ? worldPosition(scene, id) : null)
 );
+
+// --- World-space bounds (Frame) ----------------------------------------------
+// Bounds are plain { min:[x,y,z], max:[x,y,z] } so the model layer
+// stays Three-free and unit-testable; ThreeView converts to Box3.
+
+const emptyBounds = () => ({
+  min: [Infinity, Infinity, Infinity],
+  max: [-Infinity, -Infinity, -Infinity],
+});
+
+const expandBounds = (bounds, point) => {
+  if (!point?.every(Number.isFinite)) return bounds;
+  for (let axis = 0; axis < 3; axis += 1) {
+    bounds.min[axis] = Math.min(bounds.min[axis], point[axis]);
+    bounds.max[axis] = Math.max(bounds.max[axis], point[axis]);
+  }
+  return bounds;
+};
+
+const finishBounds = (bounds) => (
+  bounds.min.every(Number.isFinite) ? bounds : null
+);
+
+const expandNodeBounds = (scene, id, bounds, visited = new Set()) => {
+  const node = scene.nodes[id];
+  if (!node || visited.has(id)) return bounds;
+  visited.add(id);
+  if (node.kind === 'group') {
+    const before = [...bounds.min];
+    for (const childId of node.children ?? []) {
+      expandNodeBounds(scene, childId, bounds, visited);
+    }
+    // An empty group still has a place in the world; frame its origin
+    // rather than falling back to the whole scene.
+    if (before.every((value, axis) => value === bounds.min[axis])) {
+      expandBounds(bounds, worldPosition(scene, id));
+    }
+    return bounds;
+  }
+  if (node.kind === 'reference') {
+    const matrix = worldMatrix(scene, id);
+    const halfWidth = Math.abs(node.width ?? 0) / 2;
+    const halfHeight = Math.abs(referenceHeight(node) || 0) / 2;
+    for (const [x, y] of [
+      [-halfWidth, -halfHeight], [halfWidth, -halfHeight],
+      [halfWidth, halfHeight], [-halfWidth, halfHeight],
+    ]) expandBounds(bounds, transformPoint(matrix, [x, y, 0]));
+    return bounds;
+  }
+  if (node.kind === 'object') {
+    const matrix = worldMatrix(scene, id);
+    const vertices = node.mesh?.vertices ?? [];
+    if (!vertices.length) expandBounds(bounds, worldPosition(scene, id));
+    for (const vertex of vertices) {
+      expandBounds(bounds, transformPoint(matrix, vertex));
+    }
+  }
+  return bounds;
+};
+
+// Bounds of one node: an object mesh, a group's descendants
+// (objects and reference planes), or a reference plane's corners.
+export const nodeBoundsWorld = (scene, id) => finishBounds(
+  expandNodeBounds(scene, id, emptyBounds()),
+);
+
+// Bounds of everything Frame should show with no selection: every
+// object plus visible reference planes (a hidden blueprint should
+// not widen the shot). Null for an empty scene.
+export const sceneBoundsWorld = (scene) => {
+  const bounds = emptyBounds();
+  for (const node of Object.values(scene.nodes)) {
+    if (node.kind === 'object') expandNodeBounds(scene, node.id, bounds);
+    else if (node.kind === 'reference' && node.visible) {
+      expandNodeBounds(scene, node.id, bounds);
+    }
+  }
+  return finishBounds(bounds);
+};
+
+// Bounds of the current selection, or null when nothing usable is
+// selected. Element selections frame only the selected vertices /
+// edge endpoints / face rings — selection.nodes merely mirrors the
+// owners there and must not widen the shot to whole objects. Node
+// selections expand groups; an explicitly selected reference plane
+// frames even when hidden (it was picked in the outliner).
+export const selectionBoundsWorld = (scene, selection) => {
+  const bounds = emptyBounds();
+  const elements = selection?.elements ?? [];
+  if (elements.length) {
+    for (const { nodeId, indices } of elementTargets(scene, elements)) {
+      const node = scene.nodes[nodeId];
+      if (node?.kind !== 'object') continue;
+      const matrix = worldMatrix(scene, nodeId);
+      for (const index of indices) {
+        if (!Number.isInteger(index) || index < 0) continue;
+        const vertex = node.mesh?.vertices?.[index];
+        if (vertex) expandBounds(bounds, transformPoint(matrix, vertex));
+      }
+    }
+    return finishBounds(bounds);
+  }
+  const visited = new Set();
+  for (const id of selection?.nodes ?? []) {
+    expandNodeBounds(scene, id, bounds, visited);
+  }
+  return finishBounds(bounds);
+};
+
+// What Frame (F) should fit: the selection when there is one, the
+// whole scene otherwise. `framedSelection` lets the UI say which.
+export const frameBoundsWorld = (scene, selection) => {
+  const selected = selectionBoundsWorld(scene, selection);
+  if (selected) return { bounds: selected, framedSelection: true };
+  return { bounds: sceneBoundsWorld(scene), framedSelection: false };
+};
 
 // Move an element's vertices by a world-space delta.
 export const moveElementWorld = (scene, element, delta) => {

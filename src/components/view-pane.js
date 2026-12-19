@@ -43,7 +43,7 @@ export class ViewPane extends HTMLElement {
     const actionButtons = [
       ['zoom-in', 'Zoom in'],
       ['zoom-out', 'Zoom out'],
-      ['frame', 'Frame scene (F)'],
+      ['frame', 'Frame selection (F)'],
     ].map(([action, label]) => `
         <sed-tooltip text="${label}">
           <sed-button variant="icon" data-pane-action="${action}"
