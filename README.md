@@ -192,7 +192,13 @@ every object in the group; several masks can target the same
 object/group; moving/rotating/editing either side updates the cut
 immediately. Setting Mask for back to None restores normal rendering.
 Deleting a target (or ungrouping a target group) clears masks pointing
-at it; deleting a mask restores its target. Mask assignments are
+at it; deleting a mask restores its target. **Bake Mask** (inspector,
+when a mask is selected) makes the cut permanent: the target's mesh is
+replaced in place by the CSG result — triangulated, vertices welded —
+and the mask is removed; **Bake All Masks** on a masked object/group
+applies every mask on it at once. A mask that doesn't intersect its
+target is simply removed; one that swallows the target removes both.
+Baking is one undo step. Mask assignments are
 undoable and saved in Export/Import JSON. The outliner labels masks as
 "Sphere 1 — mask → Cube". Note a mask completely inside its target
 leaves the outer surface intact (the cavity is enclosed); the mask
@@ -305,7 +311,8 @@ and volumes, snap math, split watertightness and vertex counts, extrude
 volume/face counts, matrix round-trips, group/ungroup world-transform
 preservation, duplicate/delete, serialization round-trip), mask CSG
 (cube-minus-sphere volume and cavity, protruding/disjoint/containing/
-multiple masks, mask assignment clearing and remapping), the pure
+multiple masks, mask assignment clearing and remapping, baking masks
+into targets with welded watertight results), the pure
 layout math (separator drag clamps, double-click reset semantics,
 minimum pane sizes, stored-layout normalization), render-mode
 defaults/normalization (including layouts saved before render modes

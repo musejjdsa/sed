@@ -12,6 +12,7 @@ import { VIEW_DEFS } from '../view/cameras.js';
 import { snapInPlane } from '../model/operations.js';
 import {
   parentOf, translateNodeWorld, worldPosition, moveTargetsWorld,
+  elementKindPlural,
 } from '../model/scene-model.js';
 import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
 
@@ -421,7 +422,7 @@ export class Controller {
       const kind = store.selection.elements[0]?.kind ?? 'vertex';
       const what = count === 1
         ? kind[0].toUpperCase() + kind.slice(1)
-        : `${count} ${kind}s`;
+        : `${count} ${elementKindPlural(kind)}`;
       store.setStatus(
         `${what} at ${fmtVec(anchorNow.toArray())} `
         + `(Δ ${fmt(delta.x)}, ${fmt(delta.y)}, ${fmt(delta.z)})`,
