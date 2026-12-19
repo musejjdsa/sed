@@ -1,8 +1,9 @@
 // <tool-panel> — edit modes, object actions, face operations,
 // materials library, grouping, and grid settings (cell size + snap).
 
-import { MODE_ICONS } from './icons.js';
+import { MODE_ICONS, GIZMO_ICONS } from './icons.js';
 import { loadReferenceImageFile } from '../app/reference-image.js';
+import { escapeHtml } from './escape-html.js';
 
 const hasSelectionForMaterial = (store) => (
   store.selection.elements.length > 0 || store.selection.nodes.length > 0
@@ -19,7 +20,7 @@ export class ToolPanel extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (!['mode', 'selection', 'scene', 'cleave', 'materials']
+      if (!['mode', 'selection', 'scene', 'cleave', 'materials', 'gizmo']
         .includes(detail.kind)) return;
       // Don't clobber a material field being edited / slider being
       // dragged (edits stream transient scene changes).
@@ -35,14 +36,11 @@ export class ToolPanel extends HTMLElement {
     const store = this._store;
     const materials = Object.values(store.scene.materials ?? {});
     const selected = store.scene.materials?.[store.selectedMaterialId] ?? null;
-    const escapeHtml = (text) => String(text)
-      .replaceAll('&', '&amp;').replaceAll('<', '&lt;')
-      .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
     const rows = materials.map((material) => `
-      <sed-button variant="row" toggle data-material="${material.id}"
+      <sed-button variant="row" toggle data-material="${escapeHtml(material.id)}"
         ${material.id === store.selectedMaterialId ? 'pressed' : ''}
         aria-label="Select material ${escapeHtml(material.name)}">
-        <span class="swatch" style="background:${material.color}"></span>
+        <span class="swatch" style="background:${escapeHtml(material.color)}"></span>
         <span class="material-name">${escapeHtml(material.name)}</span>
       </sed-button>`).join('');
     const slider = (field, label) => `
@@ -59,9 +57,9 @@ export class ToolPanel extends HTMLElement {
         <span class="material-color-row">
           <input type="color" data-material-${field}
             aria-label="Material ${label.toLowerCase()}"
-            value="${selected[field]}">
+            value="${escapeHtml(selected[field])}">
           <span class="material-color-value" data-material-${field}-value>${
-            selected[field]}</span>
+            escapeHtml(selected[field])}</span>
         </span>
       </label>`;
     return `
@@ -103,10 +101,25 @@ export class ToolPanel extends HTMLElement {
           ${store.mode === mode ? 'pressed' : ''}
           aria-label="${label} mode (key ${key})">${MODE_ICONS[mode]}${label}<kbd>${key}</kbd></sed-button>
       </sed-tooltip>`).join('');
+    const gizmoButtons = [
+      ['select', 'Select', 'Q', null],
+      ['move', 'Move', 'W', 'move'],
+      ['rotate', 'Rotate', 'R', 'rotate'],
+      ['scale', 'Scale', 'T', 'scale'],
+    ].map(([icon, label, key, gizmoMode]) => `
+      <sed-tooltip text="${label} gizmo (${key})">
+        <sed-button toggle data-gizmo="${gizmoMode ?? ''}"
+          ${store.gizmoMode === gizmoMode ? 'pressed' : ''}
+          aria-label="${label} gizmo (key ${key})">${GIZMO_ICONS[icon]}${label}<kbd>${key}</kbd></sed-button>
+      </sed-tooltip>`).join('');
     this.innerHTML = `
       <section>
         <h2>Edit mode</h2>
         <div class="button-grid">${modeButtons}</div>
+      </section>
+      <section>
+        <h2>Transform</h2>
+        <div class="button-grid">${gizmoButtons}</div>
       </section>
       <section>
         <h2>Objects</h2>
@@ -176,6 +189,11 @@ export class ToolPanel extends HTMLElement {
       `;
     this.querySelectorAll('[data-mode]').forEach((button) => {
       button.addEventListener('click', () => store.setMode(button.dataset.mode));
+    });
+    this.querySelectorAll('[data-gizmo]').forEach((button) => {
+      button.addEventListener('click', () => {
+        store.setGizmoMode(button.dataset.gizmo || null);
+      });
     });
     const actions = {
       add: () => store.addBox(),

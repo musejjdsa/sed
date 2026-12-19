@@ -13,8 +13,9 @@ import {
   createStarterScene, addBox, addSphere, addCylinder, addReference,
   groupNodes, ungroupNode, duplicateNode, deleteNode,
   translateNodeWorld, serializeScene, deserializeScene, descendantsOf, parentOf,
-  elementsCentroidWorld, moveElementsWorld,
-  rotateElementsWorld, elementTargets,
+  elementsCentroidWorld, moveElementsWorld, moveTargetsWorld,
+  rotateElementsWorld, rotateTargetsWorld, rotateNodeWorldAbout,
+  elementTargets,
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
   bakeMask, bakeAllMasks, isMask,
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
@@ -32,6 +33,13 @@ import {
 
 export const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
 export const MODES = ['object', 'vertex', 'edge', 'face'];
+
+export const MODE_HINTS = {
+  object: 'Object mode — C cleave',
+  vertex: 'Vertex mode — active object only',
+  edge: 'Edge mode',
+  face: 'Face mode — S split · X extrude · C cleave',
+};
 
 // Selection: `nodes` (object/group/reference ids) plus `elements`,
 // a set of { kind:'vertex'|'edge'|'face', nodeId, index|a,b } from
@@ -70,6 +78,10 @@ export class Store extends EventTarget {
     this.cleaveArmed = false; // C / Cleave button arms the cleave tool
     this.cleaveFaceTarget = null; // {nodeId, index} captured at arm (Face mode)
     this.cleavePoint = null; // first placed edge point {a, b, t}, awaiting second
+    // Transform gizmo: null (normal select/drag) | 'move' |
+    // 'rotate' | 'scale'. Handles draw at the selection centroid
+    // in every pane and take picking precedence (controller).
+    this.gizmoMode = null;
     // Material library selection (UI state, not serialized): the
     // material the Materials panel edits / Apply assigns.
     ensureSceneMaterials(this.scene);
@@ -127,6 +139,130 @@ export class Store extends EventTarget {
     if (value === this.showNormals) return;
     this.showNormals = value;
     this.emit('normals');
+  }
+
+  // --- transform gizmo --------------------------------------------------------
+  // W Move / R Rotate / T Scale (E is Edge mode, so Maya's W/E/R
+  // cluster can't be used verbatim); Q or re-pressing the active
+  // tool returns to normal select/drag. Arming cleave turns the
+  // gizmo off and vice versa — one drag tool at a time.
+  setGizmoMode(mode) {
+    const next = ['move', 'rotate', 'scale'].includes(mode) ? mode : null;
+    const value = next === this.gizmoMode ? null : next;
+    if (value === this.gizmoMode) return;
+    if (value) this.disarmCleave();
+    this.gizmoMode = value;
+    this.emit('gizmo');
+    this.setStatus(value
+      ? `${{ move: 'Move', rotate: 'Rotate', scale: 'Scale' }[value]} gizmo`
+        + ' — drag a handle (Q for select)'
+      : MODE_HINTS[this.mode]);
+  }
+
+  // Where the gizmo sits, or null when it shouldn't draw: no
+  // selection, a scale gizmo over reference planes only (they size
+  // by Width), or move/rotate over locked reference planes only.
+  gizmoCentroid() {
+    if (!this.gizmoMode) return null;
+    if (!this.selection.elements.length && !this.selection.nodes.length) {
+      return null;
+    }
+    if (this.gizmoMode === 'scale' && !this.selection.elements.length
+      && !this.selection.nodes.some(
+        (id) => nodeVertexTargets(this.scene, id).length,
+      )) return null;
+    if (this.gizmoMode !== 'scale' && !this.selection.elements.length
+      && this.selection.nodes.every((id) => {
+        const node = this.scene.nodes[id];
+        return !node || (node.kind === 'reference' && node.locked);
+      })) return null;
+    return this.selectionCentroidWorld();
+  }
+
+  // Selected node ids with descendants of other selected nodes
+  // dropped (a group plus its child would transform twice).
+  selectedRootIds() {
+    const ids = this.selection.nodes.filter((id) => this.scene.nodes[id]);
+    return ids.filter((id) => !ids.some(
+      (other) => other !== id && descendantsOf(this.scene, other).includes(id),
+    ));
+  }
+
+  // Apply one incremental gizmo drag step transiently (history is
+  // begun once by the controller at drag start; autosave rides the
+  // 'scene' emit). Transform shapes:
+  //   { kind:'move', delta:[x,y,z] }
+  //   { kind:'rotate', axis, degrees, centroid }
+  //   { kind:'scale', axes:[...], factor, centroid }
+  // Element sets transform their deduped vertices about the
+  // centroid; nodes translate/rotate as rigid bodies about it and
+  // scale by baking vertices (reference planes move/rotate but
+  // never scale — Width sizes them; locked planes don't move).
+  applyGizmoTransform(transform) {
+    const { kind, centroid } = transform;
+    let applied = false;
+    this.mutateTransient((scene) => {
+      if (this.selection.elements.length) {
+        const targets = this.elementTargets();
+        if (kind === 'move') {
+          applied = moveTargetsWorld(scene, targets, transform.delta);
+        } else if (kind === 'rotate') {
+          applied = rotateTargetsWorld(
+            scene, targets, centroid, transform.axis, transform.degrees,
+          );
+        } else if (kind === 'scale') {
+          applied = transform.axes.every((axis) => scaleTargetsWorld(
+            scene, targets, centroid, axis, transform.factor,
+          ));
+        }
+        return;
+      }
+      const roots = this.selectedRootIds().filter((id) => {
+        const node = scene.nodes[id];
+        return node && !(node.kind === 'reference' && node.locked);
+      });
+      if (kind === 'move') {
+        for (const id of roots) translateNodeWorld(scene, id, transform.delta);
+        applied = roots.length > 0;
+      } else if (kind === 'rotate') {
+        applied = roots.map((id) => rotateNodeWorldAbout(
+          scene, id, centroid, transform.axis, transform.degrees,
+        )).some(Boolean);
+      } else if (kind === 'scale') {
+        const targets = this.selection.nodes
+          .flatMap((id) => nodeVertexTargets(scene, id));
+        applied = targets.length > 0 && transform.axes.every(
+          (axis) => scaleTargetsWorld(
+            scene, targets, centroid, axis, transform.factor,
+          ),
+        );
+      }
+    });
+    return applied;
+  }
+
+  // Snapshot for Escape-cancels-the-drag: an exact clone (the
+  // serialized history form rounds coordinates; cancelling must
+  // restore the scene bit-for-bit).
+  beginGizmoDrag() {
+    return JSON.parse(JSON.stringify(this.scene));
+  }
+
+  cancelGizmoDrag(snapshot, historyBegun) {
+    this.scene = snapshot;
+    if (historyBegun) this.undoStack.pop();
+    this.pruneMaterialSelection();
+    this.pruneSelection();
+    this.emit('scene');
+    this.emit('selection');
+    this.emit('history');
+  }
+
+  // Drag finished: one more 'scene' emit so autosave schedules
+  // from the final state even if the last transient emit was
+  // already debounced away.
+  commitGizmoDrag() {
+    this.emit('scene');
   }
 
   setExtrudeDistance(distance) {
@@ -551,6 +687,10 @@ export class Store extends EventTarget {
       && !cleavableObjectIds(this.scene, this.selection.nodes).length) {
       this.setStatus('Select an object first, then Cleave (C)');
       return false;
+    }
+    if (this.gizmoMode) {
+      this.gizmoMode = null;
+      this.emit('gizmo');
     }
     this.cleaveArmed = true;
     this.cleaveFaceTarget = this.mode === 'face'

@@ -21,17 +21,16 @@ import {
 } from '../model/cleave.js';
 import { ClickCycle, mergeHoverCandidate } from '../view/picking.js';
 import { hideCleaveOverlay, showCleaveOverlay } from '../view/cleave-overlay.js';
-import { elementKey } from './store.js';
+import {
+  axisVector, rayAxisParam, rayPlanePoint, rotationAngleDelta,
+  scaleFactorFromDistances, snapValue,
+} from '../view/gizmo.js';
+import { elementKey, MODE_HINTS } from './store.js';
+
+export { MODE_HINTS };
 
 const fmt = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
 const fmtVec = ([x, y, z]) => `(${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)})`;
-
-export const MODE_HINTS = {
-  object: 'Object mode — C cleave',
-  vertex: 'Vertex mode — active object only',
-  edge: 'Edge mode',
-  face: 'Face mode — S split · X extrude · C cleave',
-};
 
 export class Controller {
   constructor(viewportEl, store, rig, view, hooks = {}) {
@@ -93,6 +92,10 @@ export class Controller {
         && !store.cleaveArmed) {
         this.clearCleaveOverlay();
       }
+      if (detail.kind === 'gizmo' && !store.gizmoMode) {
+        this.view.setGizmoHover(null);
+        this.view.setGizmoActive(null);
+      }
       if (detail.kind === 'cleave') {
         this.el.style.cursor = store.cleaveArmed ? 'crosshair' : 'default';
         if (!store.cleaveArmed) {
@@ -109,6 +112,7 @@ export class Controller {
     viewportEl.addEventListener('pointermove', (e) => this.onPointerMove(e));
     viewportEl.addEventListener('pointerup', (e) => this.onPointerUp(e));
     viewportEl.addEventListener('pointercancel', () => {
+      if (this.drag?.type === 'gizmo') this.cancelGizmoDrag();
       this.drag = null;
       this.marqueeEl.hidden = true;
       if (store.cleaveArmed && store.mode === 'face') {
@@ -119,6 +123,7 @@ export class Controller {
       if (this.drag) return;
       this.hoverCandidate = null;
       this.view.setHover(null);
+      this.view.setGizmoHover(null);
       if (store.cleaveArmed && store.mode === 'face') {
         this.cleaveGhost = null;
         this.cleavePointer = null;
@@ -458,6 +463,241 @@ export class Controller {
     this.renderFaceCleaveOverlay(this.cleaveGhost);
   }
 
+  // --- transform gizmo ----------------------------------------------------------
+  rayFromEvent(event) {
+    const ndc = this.view.ndcFromEvent(event);
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), this.rig.camera);
+    return {
+      origin: raycaster.ray.origin.toArray(),
+      dir: raycaster.ray.direction.toArray(),
+      px: ndc.px,
+      py: ndc.py,
+    };
+  }
+
+  gizmoHandleLabel(handle) {
+    const tool = { move: 'Move', rotate: 'Rotate', scale: 'Scale' }[this.store.gizmoMode];
+    return `${tool} ${handle.name}`;
+  }
+
+  // Start a gizmo drag on a picked handle. Returns false when the
+  // handle can't drag in this view (axis pointing at the camera).
+  startGizmoDrag(event, handle) {
+    const { store } = this;
+    const centroid = store.gizmoCentroid();
+    if (!centroid) return false;
+    const ray = this.rayFromEvent(event);
+    const drag = {
+      type: 'gizmo',
+      handle,
+      mode: store.gizmoMode,
+      centroid,
+      snapshot: store.beginGizmoDrag(),
+      historyBegun: false,
+      moved: false,
+      startX: event.clientX,
+      startY: event.clientY,
+      appliedDelta: [0, 0, 0],
+      appliedDegrees: 0,
+      rawDegrees: 0,
+      appliedFactor: 1,
+    };
+    if (handle.kind === 'axis') {
+      drag.startParam = rayAxisParam(
+        ray.origin, ray.dir, centroid, axisVector(handle.axis),
+      );
+      if (drag.startParam === null
+        || (store.gizmoMode === 'scale' && Math.abs(drag.startParam) < 1e-6)) {
+        store.setStatus(
+          `${handle.name} axis points at the camera — drag it in another pane`,
+        );
+        return false;
+      }
+    } else if (handle.kind === 'plane' || handle.kind === 'ring') {
+      drag.startPlanePoint = rayPlanePoint(
+        ray.origin, ray.dir, centroid, axisVector(handle.axis),
+      );
+      if (handle.kind === 'plane' && !drag.startPlanePoint) return false;
+      if (handle.kind === 'plane') {
+        drag.startDistance = Math.hypot(
+          ...drag.startPlanePoint.map((c, i) => c - centroid[i]),
+        );
+      }
+      if (handle.kind === 'ring') {
+        // Screen-angle fallback for views where the ring plane is
+        // edge-on to the ray (ortho side views of a ring).
+        const centre = this.view.project(new THREE.Vector3(...centroid));
+        drag.centreScreen = centre;
+        drag.startScreenAngle = Math.atan2(
+          -(ray.py - centre.y), ray.px - centre.x,
+        );
+        const toCamera = this.rig.camera.position.clone()
+          .sub(new THREE.Vector3(...centroid)).normalize();
+        drag.screenSign = Math.sign(
+          toCamera.dot(new THREE.Vector3(...axisVector(handle.axis))),
+        ) || 1;
+      }
+    } else if (handle.kind === 'center' && store.gizmoMode === 'move') {
+      const normal = new THREE.Vector3();
+      this.rig.camera.getWorldDirection(normal);
+      drag.planeNormal = normal.toArray();
+      drag.startPlanePoint = rayPlanePoint(
+        ray.origin, ray.dir, centroid, drag.planeNormal,
+      );
+      if (!drag.startPlanePoint) return false;
+    }
+    this.drag = drag;
+    this.view.setGizmoActive(handle.id);
+    this.view.setHover(null);
+    store.setStatus(this.gizmoHandleLabel(handle));
+    return true;
+  }
+
+  // Total drag amount from drag start: { delta } for move,
+  // { degrees } for rotate, { factor } for scale. Snapping follows
+  // the grid toggle: move = grid cell, rotate = 15°, scale = 0.1.
+  gizmoDragTotal(event) {
+    const { drag, store } = this;
+    const { handle, centroid } = drag;
+    const ray = this.rayFromEvent(event);
+    const snap = store.grid.snap;
+    if (drag.mode === 'move') {
+      let delta = [0, 0, 0];
+      if (handle.kind === 'axis') {
+        const param = rayAxisParam(
+          ray.origin, ray.dir, centroid, axisVector(handle.axis),
+        );
+        if (param === null) return null;
+        let amount = param - drag.startParam;
+        if (snap) amount = snapValue(amount, store.grid.cell);
+        delta[handle.axis] = amount;
+      } else {
+        const normal = handle.kind === 'plane'
+          ? axisVector(handle.axis) : drag.planeNormal;
+        const point = rayPlanePoint(ray.origin, ray.dir, centroid, normal);
+        if (!point) return null;
+        delta = point.map((c, i) => c - drag.startPlanePoint[i]);
+        if (handle.kind === 'plane') delta[handle.axis] = 0;
+        if (snap) {
+          const axes = handle.kind === 'plane'
+            ? handle.axes
+            : (this.rig.isOrtho
+              ? [this.rig.def.uAxis, this.rig.def.vAxis] : [0, 1, 2]);
+          for (const axis of axes) {
+            delta[axis] = snapValue(delta[axis], store.grid.cell);
+          }
+        }
+      }
+      return { delta };
+    }
+    if (drag.mode === 'rotate') {
+      const point = rayPlanePoint(
+        ray.origin, ray.dir, centroid, axisVector(handle.axis),
+      );
+      let degrees = point && drag.startPlanePoint
+        ? rotationAngleDelta(centroid, handle.axis, drag.startPlanePoint, point)
+        : null;
+      if (degrees === null) {
+        const angle = Math.atan2(
+          -(ray.py - drag.centreScreen.y), ray.px - drag.centreScreen.x,
+        );
+        degrees = (angle - drag.startScreenAngle)
+          * drag.screenSign * 180 / Math.PI;
+      }
+      // Unwrap past ±180° so long drags keep winding.
+      while (degrees - drag.rawDegrees > 180) degrees -= 360;
+      while (degrees - drag.rawDegrees < -180) degrees += 360;
+      drag.rawDegrees = degrees;
+      if (snap) degrees = snapValue(degrees, 15);
+      return { degrees };
+    }
+    // scale
+    let factor;
+    if (handle.kind === 'axis') {
+      const param = rayAxisParam(
+        ray.origin, ray.dir, centroid, axisVector(handle.axis),
+      );
+      if (param === null) return null;
+      factor = scaleFactorFromDistances(drag.startParam, param);
+    } else if (handle.kind === 'plane') {
+      const point = rayPlanePoint(
+        ray.origin, ray.dir, centroid, axisVector(handle.axis),
+      );
+      if (!point) return null;
+      factor = scaleFactorFromDistances(
+        drag.startDistance,
+        Math.hypot(...point.map((c, i) => c - centroid[i])),
+      );
+    } else {
+      factor = Math.exp((drag.startY - event.clientY) / 120);
+    }
+    if (factor === null) return null;
+    if (snap) factor = Math.max(0.1, snapValue(factor, 0.1));
+    return { factor };
+  }
+
+  onGizmoDragMove(event) {
+    const { drag, store } = this;
+    if (!drag.moved
+      && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 3) {
+      return;
+    }
+    const total = this.gizmoDragTotal(event);
+    if (!total) return;
+    let step = null;
+    let status = null;
+    const label = this.gizmoHandleLabel(drag.handle);
+    if (drag.mode === 'move') {
+      const delta = total.delta.map((c, i) => c - drag.appliedDelta[i]);
+      if (delta.some((c) => c !== 0)) {
+        step = { kind: 'move', delta, centroid: drag.centroid };
+        drag.appliedDelta = total.delta;
+      }
+      status = `${label} Δ ${fmt(total.delta[0])}, `
+        + `${fmt(total.delta[1])}, ${fmt(total.delta[2])} m`;
+    } else if (drag.mode === 'rotate') {
+      const degrees = total.degrees - drag.appliedDegrees;
+      if (degrees !== 0) {
+        step = {
+          kind: 'rotate', axis: drag.handle.axis, degrees,
+          centroid: drag.centroid,
+        };
+        drag.appliedDegrees = total.degrees;
+      }
+      status = `${label} ${Math.round(total.degrees * 10) / 10}°`;
+    } else {
+      const factor = total.factor / drag.appliedFactor;
+      if (factor !== 1) {
+        const axes = drag.handle.kind === 'axis'
+          ? [drag.handle.axis]
+          : drag.handle.kind === 'plane' ? drag.handle.axes : [0, 1, 2];
+        step = {
+          kind: 'scale', axes, factor, centroid: drag.centroid,
+        };
+        drag.appliedFactor = total.factor;
+      }
+      status = `${label} ×${total.factor.toFixed(2)}`;
+    }
+    if (step) {
+      if (!drag.historyBegun) {
+        store.beginHistory();
+        drag.historyBegun = true;
+      }
+      if (store.applyGizmoTransform(step)) drag.moved = true;
+    }
+    if (status) store.setStatus(status);
+  }
+
+  cancelGizmoDrag() {
+    const { drag, store } = this;
+    if (drag?.type !== 'gizmo') return;
+    store.cancelGizmoDrag(drag.snapshot, drag.historyBegun);
+    this.view.setGizmoActive(null);
+    this.drag = null;
+    store.setStatus('Gizmo drag cancelled');
+  }
+
   onPointerDown(event) {
     this.hooks.onActivate?.();
     this.el.setPointerCapture(event.pointerId);
@@ -478,6 +718,16 @@ export class Controller {
       return;
     }
     if (event.button !== 0) return;
+
+    // Transform gizmo handles take precedence over element/object
+    // picking; clicking elsewhere still selects normally (the
+    // gizmo follows the new selection).
+    if (this.store.gizmoMode && !this.store.cleaveArmed) {
+      const { px, py } = this.view.ndcFromEvent(event);
+      const handle = this.view.pickGizmoHandle(px, py);
+      if (handle && this.startGizmoDrag(event, handle)) return;
+      if (handle) return; // handle refused (axis at camera): no fall-through
+    }
 
     // Cleave armed: clicks belong to the tool, not selection/move.
     // Face mode is two-point and works in every pane (the ghost
@@ -724,7 +974,24 @@ export class Controller {
 
   onPointerMove(event) {
     const { drag, store } = this;
+    if (drag?.type === 'gizmo') {
+      this.onGizmoDragMove(event);
+      return;
+    }
     if (!drag) {
+      if (store.gizmoMode && !store.cleaveArmed) {
+        const { px, py } = this.view.ndcFromEvent(event);
+        const handle = this.view.pickGizmoHandle(px, py);
+        this.view.setGizmoHover(handle?.id ?? null);
+        if (handle) {
+          this.view.setHover(null);
+          this.hoverCandidate = null;
+          this.el.style.cursor = 'grab';
+          const label = this.gizmoHandleLabel(handle);
+          if (store.status !== label) store.setStatus(label);
+          return;
+        }
+      }
       if (store.cleaveArmed) {
         this.el.style.cursor = 'crosshair';
         if (store.mode === 'face') {
@@ -837,6 +1104,18 @@ export class Controller {
 
   onPointerUp(event) {
     const { drag, store } = this;
+    if (drag?.type === 'gizmo') {
+      this.view.setGizmoActive(null);
+      if (drag.moved) {
+        store.commitGizmoDrag(); // autosave from the final state
+        store.setStatus(
+          `${{ move: 'Move', rotate: 'Rotate', scale: 'Scale' }[drag.mode]}`
+          + ' gizmo — drag a handle (Q for select)',
+        );
+      }
+      this.drag = null;
+      return;
+    }
     if (drag?.type === 'cleave') {
       this.clearCleaveOverlay();
       const lengthPx = Math.hypot(drag.px - drag.startPx, drag.py - drag.startPy);
@@ -970,6 +1249,12 @@ export class Controller {
       case 'v': store.setMode('vertex'); break;
       case 'e': store.setMode('edge'); break;
       case 'a': store.setMode('face'); break;
+      // Transform gizmo (E is Edge mode, so Rotate is R and
+      // Scale is T rather than Maya's W/E/R cluster).
+      case 'q': store.setGizmoMode(null); break;
+      case 'w': store.setGizmoMode('move'); break;
+      case 'r': store.setGizmoMode('rotate'); break;
+      case 't': store.setGizmoMode('scale'); break;
       case 'f': this.frame(); break;
       case 'b': store.addBox(); break;
       case 'p': store.addSphere(); break;
@@ -980,7 +1265,9 @@ export class Controller {
       case 'delete':
       case 'backspace': store.deleteSelected(); break;
       case 'escape':
-        if (this.drag?.type === 'marquee' || this.drag?.type === 'cleave') {
+        if (this.drag?.type === 'gizmo') {
+          this.cancelGizmoDrag(); // restores the pre-drag scene
+        } else if (this.drag?.type === 'marquee' || this.drag?.type === 'cleave') {
           this.drag = null;
           this.marqueeEl.hidden = true;
           this.clearCleaveOverlay();
@@ -991,6 +1278,8 @@ export class Controller {
         } else if (store.cleaveArmed) {
           store.disarmCleave();
           store.setStatus('Cleave cancelled');
+        } else if (store.gizmoMode) {
+          store.setGizmoMode(null);
         } else store.clearSelection();
         break;
       case 'pageup':

@@ -44,6 +44,7 @@ export const RENDER_ORDER = Object.freeze({
   faceHighlight: 8,
   elementHighlight: 9,
   elementDots: 10,
+  gizmo: 20, // transform gizmo: depthTest off, always on top
 });
 
 // Depth treatment for element overlay lines/dots (hover + selected

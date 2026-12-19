@@ -421,6 +421,11 @@ export class ModelerApp extends HTMLElement {
       for (const pane of this.panes) pane.view.rebuild();
     } else if (kind === 'grid') {
       for (const pane of this.panes) pane.view.rebuildGrid();
+    } else if (kind === 'gizmo') {
+      for (const pane of this.panes) {
+        pane.view.rebuildOverlay();
+        pane.view.requestRender();
+      }
     } else if (kind === 'normals') {
       this.layout.showNormals = this.store.showNormals;
       this.saveLayout();

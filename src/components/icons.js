@@ -110,3 +110,24 @@ export const MODE_ICONS = {
     <rect x="5" y="5" width="14" height="14" fill="currentColor" fill-opacity="0.55"
       stroke="currentColor" stroke-width="1.6"/>`),
 };
+
+// Transform gizmo icons: four-way move arrows, circular rotate
+// arrow, scale square with corner handle, plain select cursor.
+export const GIZMO_ICONS = {
+  select: svg(`
+    <path d="M6 3l13 9-7.5 1.5L8 21z" fill="currentColor"/>`),
+  move: svg(`
+    <path d="M12 2v20M2 12h20M12 2l-3 4h6zM12 22l-3-4h6zM2 12l4-3v6zM22 12l-4-3v6z"
+      fill="currentColor" stroke="currentColor" stroke-width="1.6"
+      stroke-linejoin="round"/>`),
+  rotate: svg(`
+    <path d="M20 12a8 8 0 1 1-2.3-5.6" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round"/>
+    <path d="M20.5 2.5v5h-5z" fill="currentColor"/>`),
+  scale: svg(`
+    <rect x="4" y="10" width="10" height="10" fill="none" stroke="currentColor"
+      stroke-width="1.8"/>
+    <path d="M14 10L21 3M15 3h6v6" fill="none" stroke="currentColor"
+      stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="17.5" y="6.5" width="4" height="4" fill="currentColor"/>`),
+};

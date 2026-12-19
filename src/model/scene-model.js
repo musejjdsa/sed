@@ -230,6 +230,37 @@ export const translateNodeWorld = (scene, id, delta) => {
   setFromWorldMatrix(scene, id, m);
 };
 
+// Rotate a node about a world-space centroid around one world
+// axis (transform gizmo): its world matrix is premultiplied by the
+// rotation-about-centroid, so the node orbits the centroid and
+// spins in place by the same angle, whatever its parentage.
+export const rotateNodeWorldAbout = (scene, id, centroid, axis, degrees) => {
+  if (!scene.nodes[id] || !centroid || !Number.isFinite(degrees) || !degrees) {
+    return false;
+  }
+  const angle = degrees * Math.PI / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  // Column-major rotation about one axis (mat4.js convention).
+  const rotation = [
+    [1, 0, 0, 0, 0, cos, sin, 0, 0, -sin, cos, 0, 0, 0, 0, 1],
+    [cos, 0, -sin, 0, 0, 1, 0, 0, sin, 0, cos, 0, 0, 0, 0, 1],
+    [cos, sin, 0, 0, -sin, cos, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+  ][axis];
+  // Translation part: centroid - R·centroid, so the centroid is fixed.
+  rotation[12] = centroid[0]
+    - (rotation[0] * centroid[0] + rotation[4] * centroid[1]
+      + rotation[8] * centroid[2]);
+  rotation[13] = centroid[1]
+    - (rotation[1] * centroid[0] + rotation[5] * centroid[1]
+      + rotation[9] * centroid[2]);
+  rotation[14] = centroid[2]
+    - (rotation[2] * centroid[0] + rotation[6] * centroid[1]
+      + rotation[10] * centroid[2]);
+  setFromWorldMatrix(scene, id, multiply(rotation, worldMatrix(scene, id)));
+  return true;
+};
+
 // --- Element / vertex-set transforms -------------------------------------------
 // Inspector position/scale apply to whatever is selected: a vertex,
 // edge or face element, a whole object, or a group. Elements are
