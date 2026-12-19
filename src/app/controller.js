@@ -88,6 +88,23 @@ export class Controller {
         };
       }
     }
+    // Face mode in an ortho pane: an edge-on face (perpendicular to
+    // the image plane, e.g. a cube's top face from the front)
+    // projects to a sliver the raycast misses, so a cursor within a
+    // few pixels of it wins over the raycast hit. Face-on picking
+    // and perspective panes are untouched.
+    if (mode === 'face' && this.rig.isOrtho) {
+      const edgeOn = this.view.pickEdgeOnFace(ndc.px, ndc.py);
+      if (edgeOn) {
+        return {
+          kind: 'face',
+          nodeId: edgeOn.nodeId,
+          index: edgeOn.faceIndex,
+          point: edgeOn.point,
+          edgeOn: true,
+        };
+      }
+    }
     const faceHit = this.view.pickFace(ndc);
     // Reference planes are pickable in Object mode only; in the
     // element modes clicks pass through them to the model. Precedence
