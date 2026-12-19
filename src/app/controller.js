@@ -11,9 +11,9 @@ import * as THREE from 'three';
 import { VIEW_DEFS } from '../view/cameras.js';
 import { snapInPlane } from '../model/operations.js';
 import {
-  parentOf, translateNodeWorld, worldPosition, worldMatrix,
+  parentOf, translateNodeWorld, worldPosition, moveTargetsWorld,
 } from '../model/scene-model.js';
-import { invert, transformDirection } from '../model/mat4.js';
+import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
 
 const fmt = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
 const fmtVec = ([x, y, z]) => `(${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)})`;
@@ -36,11 +36,19 @@ export class Controller {
     this.hooks = hooks;
     this.drag = null;
     this.spaceDown = false;
+    // Marquee rubber-band overlay (accent border, translucent fill).
+    this.marqueeEl = document.createElement('div');
+    this.marqueeEl.className = 'marquee-rect';
+    this.marqueeEl.hidden = true;
+    viewportEl.append(this.marqueeEl);
 
     viewportEl.addEventListener('pointerdown', (e) => this.onPointerDown(e));
     viewportEl.addEventListener('pointermove', (e) => this.onPointerMove(e));
     viewportEl.addEventListener('pointerup', (e) => this.onPointerUp(e));
-    viewportEl.addEventListener('pointercancel', () => { this.drag = null; });
+    viewportEl.addEventListener('pointercancel', () => {
+      this.drag = null;
+      this.marqueeEl.hidden = true;
+    });
     viewportEl.addEventListener('pointerleave', () => {
       if (!this.drag) this.view.setHover(null);
     });
@@ -171,44 +179,70 @@ export class Controller {
 
     const hit = this.pickAt(event);
     const { store } = this;
-    if (!hit) {
-      if (!event.shiftKey) store.clearSelection();
-      this.drag = { type: 'maybe-pan', lastX: event.clientX, lastY: event.clientY };
+    const elementKind = { vertex: 'vertex', edge: 'edge', face: 'face' }[store.mode];
+    const elementHit = hit && elementKind && hit.kind === elementKind ? hit : null;
+
+    // No element under the cursor (empty space, or an object body in
+    // an element mode): a left-drag is a marquee sweep; a plain
+    // click keeps the old behavior (clear, or select the object
+    // body to make it active) on pointer-up. Object mode drags the
+    // object itself, so only empty space marquees there.
+    if (!elementHit && !(store.mode === 'object' && hit)) {
+      const { px, py } = this.view.ndcFromEvent(event);
+      this.drag = {
+        type: 'marquee',
+        startPx: px,
+        startPy: py,
+        rect: normalizeRect(px, py, px, py),
+        active: false,
+        shiftKey: event.shiftKey,
+        hit,
+      };
       return;
     }
 
-    // Apply selection for this click, then set up the potential drag.
-    // Shift semantics: Shift+drag adds the hit object to the selection
-    // (if not already there) and drags the whole selection together.
-    // Shift-click (press + release without moving) on an already
-    // selected object still toggles it off — but that toggle is
-    // deferred to pointer-up, because toggling off at pointer-down
-    // left an empty drag selection that crashed on the first move
-    // (and made Shift+dragging a selected object impossible).
+    // Apply selection for this press, then set up the potential drag.
+    // Shift semantics: Shift+drag adds the element/object to the
+    // selection (if not already there) and drags the whole set
+    // together. Shift-click (press + release without moving) on an
+    // already-selected item toggles it off — deferred to pointer-up,
+    // because toggling off at pointer-down would leave nothing to
+    // drag. Plain press on an already-selected element likewise
+    // keeps the set for the drag and collapses to just it on a
+    // click without movement.
     let dragTarget = null;
     let pendingToggleOff = null;
-    if (hit.kind === 'vertex') {
-      store.selectElement('vertex', { nodeId: hit.nodeId, index: hit.index });
-      dragTarget = { type: 'vertices', nodeId: hit.nodeId, indices: [hit.index], anchor: hit.point };
-    } else if (hit.kind === 'edge') {
-      store.selectElement('edge', { nodeId: hit.nodeId, a: hit.a, b: hit.b });
-      dragTarget = { type: 'vertices', nodeId: hit.nodeId, indices: [hit.a, hit.b], anchor: hit.point };
-    } else if (hit.kind === 'face' && !event.shiftKey) {
-      store.selectElement('face', { nodeId: hit.nodeId, index: hit.index });
-      dragTarget = { type: 'nodes', ids: [hit.nodeId], anchor: hit.point };
-    } else {
-      // Object mode (and Shift in Face mode): work with the top-level
-      // ancestor so groups move as a unit.
-      const rootId = store.rootAncestorOf(hit.nodeId);
-      const faceElement = hit.kind === 'face'
-        ? { kind: 'face', nodeId: hit.nodeId, index: hit.index }
-        : null;
+    let pendingToggleOffElement = null;
+    let pendingCollapse = null;
+    if (elementHit) {
+      const element = elementHit.kind === 'edge'
+        ? { kind: 'edge', nodeId: elementHit.nodeId, a: elementHit.a, b: elementHit.b }
+        : { kind: elementHit.kind, nodeId: elementHit.nodeId, index: elementHit.index };
       if (event.shiftKey) {
-        if (hit.kind === 'object' && store.selection.nodes.includes(rootId)) {
+        if (store.isElementSelected(element)) pendingToggleOffElement = element;
+        else store.selectElements([element], { additive: true });
+      } else if (store.isElementSelected(element)) {
+        pendingCollapse = element;
+      } else {
+        store.selectElements([element]);
+      }
+      // Dragging any selected vertex/edge/face moves the whole set
+      // (deduped shared vertices move once).
+      dragTarget = {
+        type: 'vertices',
+        targets: store.elementTargets(),
+        anchor: elementHit.point,
+      };
+    } else {
+      // Object mode: work with the top-level ancestor so groups
+      // move as a unit.
+      const rootId = store.rootAncestorOf(hit.nodeId);
+      if (event.shiftKey) {
+        if (store.selection.nodes.includes(rootId)) {
           pendingToggleOff = rootId; // toggle only if this stays a click
-          store.addNodeToSelection(rootId); // clears any element selection
+          store.addNodeToSelection(rootId);
         } else {
-          store.addNodeToSelection(rootId, faceElement);
+          store.addNodeToSelection(rootId);
         }
         dragTarget = {
           type: 'nodes',
@@ -227,10 +261,10 @@ export class Controller {
       }
     }
 
-    // Never start a node drag with nothing to drag (defence in depth:
-    // an empty ids list used to crash the move handler's status line).
-    if (dragTarget.type === 'nodes' && !dragTarget.ids.length) {
-      this.drag = { type: 'maybe-pan', lastX: event.clientX, lastY: event.clientY };
+    // Never start a drag with nothing to drag.
+    if ((dragTarget.type === 'nodes' && !dragTarget.ids.length)
+      || (dragTarget.type === 'vertices' && !dragTarget.targets.length)) {
+      this.drag = null;
       return;
     }
 
@@ -243,6 +277,8 @@ export class Controller {
     this.drag = {
       ...dragTarget,
       pendingToggleOff,
+      pendingToggleOffElement,
+      pendingCollapse,
       startX: event.clientX,
       startY: event.clientY,
       moved: false,
@@ -251,11 +287,6 @@ export class Controller {
       anchorStart: dragTarget.anchor.clone(),
       nodeStarts: dragTarget.type === 'nodes'
         ? new Map(dragTarget.ids.map((id) => [id, worldPosition(store.scene, id)]))
-        : null,
-      vertexStarts: dragTarget.type === 'vertices'
-        ? dragTarget.indices.map(
-          (i) => [...store.scene.nodes[dragTarget.nodeId].mesh.vertices[i]],
-        )
         : null,
       // Perspective dragging happens on a plane through the anchor.
       dragPlane: this.rig.isOrtho ? null : this.perspectiveDragPlane(dragTarget),
@@ -322,16 +353,28 @@ export class Controller {
       this.el.style.cursor = hit ? 'grab' : 'default';
       return;
     }
-    if (drag.type === 'pan' || drag.type === 'maybe-pan') {
+    if (drag.type === 'marquee') {
+      const { px, py } = this.view.ndcFromEvent(event);
+      drag.rect = normalizeRect(drag.startPx, drag.startPy, px, py);
+      drag.active = isMarqueeDrag(drag.rect);
+      if (drag.active && this.view.hover) this.view.setHover(null);
+      this.marqueeEl.hidden = !drag.active;
+      if (drag.active) {
+        this.marqueeEl.style.left = `${drag.rect.x0}px`;
+        this.marqueeEl.style.top = `${drag.rect.y0}px`;
+        this.marqueeEl.style.width = `${drag.rect.x1 - drag.rect.x0}px`;
+        this.marqueeEl.style.height = `${drag.rect.y1 - drag.rect.y0}px`;
+      }
+      return;
+    }
+    if (drag.type === 'pan') {
       const dx = event.clientX - drag.lastX;
       const dy = event.clientY - drag.lastY;
       drag.lastX = event.clientX;
       drag.lastY = event.clientY;
-      if (drag.type === 'pan' || Math.hypot(dx, dy) > 0) {
-        this.rig.pan(dx, dy, this.view.height);
-        this.view.rebuildGrid();
-        this.view.requestRender();
-      }
+      this.rig.pan(dx, dy, this.view.height);
+      this.view.rebuildGrid();
+      this.view.requestRender();
       return;
     }
     if (drag.type === 'orbit') {
@@ -368,17 +411,17 @@ export class Controller {
         );
       }
     } else {
-      // World delta -> object-local delta (undo the object's world rotation).
-      const inverse = invert(worldMatrix(store.scene, drag.nodeId));
-      const localStep = transformDirection(inverse, step.toArray());
+      // Whole element set moves as a unit (deduped targets, each
+      // converted through its node's world matrix in the model).
       store.mutateTransient((scene) => {
-        const { vertices } = scene.nodes[drag.nodeId].mesh;
-        for (const index of drag.indices) {
-          vertices[index] = vertices[index].map((c, axis) => c + localStep[axis]);
-        }
+        moveTargetsWorld(scene, drag.targets, step.toArray());
       });
       const anchorNow = drag.anchorStart.clone().add(delta);
-      const what = drag.indices.length > 1 ? 'Edge' : 'Vertex';
+      const count = store.selection.elements.length;
+      const kind = store.selection.elements[0]?.kind ?? 'vertex';
+      const what = count === 1
+        ? kind[0].toUpperCase() + kind.slice(1)
+        : `${count} ${kind}s`;
       store.setStatus(
         `${what} at ${fmtVec(anchorNow.toArray())} `
         + `(Δ ${fmt(delta.x)}, ${fmt(delta.y)}, ${fmt(delta.z)})`,
@@ -388,13 +431,49 @@ export class Controller {
   }
 
   onPointerUp() {
-    // A Shift-press on an already-selected object that never turned
-    // into a drag is a Shift-click: toggle it out of the selection.
-    // If it did move, the object stays selected (Shift+drag semantics).
-    if (this.drag?.pendingToggleOff && !this.drag.moved) {
-      this.store.toggleNode(this.drag.pendingToggleOff);
+    const { drag, store } = this;
+    if (drag?.type === 'marquee') {
+      this.marqueeEl.hidden = true;
+      if (drag.active) {
+        const result = this.view.marqueeSelect(drag.rect, store.mode);
+        if (result.nodeIds) {
+          result.nodeIds = [...new Set(
+            result.nodeIds.map((id) => store.rootAncestorOf(id)),
+          )];
+        }
+        const count = store.applyMarquee(result, { additive: drag.shiftKey });
+        const nouns = {
+          vertex: ['vertex', 'vertices'],
+          edge: ['edge', 'edges'],
+          face: ['face', 'faces'],
+        }[store.mode] ?? ['item', 'items'];
+        store.setStatus(count
+          ? `Selected ${count} ${nouns[count === 1 ? 0 : 1]}`
+          : 'Nothing selected');
+      } else if (drag.hit) {
+        // Plain click on an object body in an element mode: select
+        // it (makes it the active object in Vertex mode).
+        const rootId = store.rootAncestorOf(drag.hit.nodeId);
+        if (drag.shiftKey) store.addNodeToSelection(rootId);
+        else store.selectNodes([rootId]);
+      } else if (!drag.shiftKey) {
+        store.clearSelection();
+      }
+      this.drag = null;
+      return;
     }
-    if (this.drag?.moved) this.store.setStatus(MODE_HINTS[this.store.mode]);
+    // Deferred click semantics (see onPointerDown): a press that
+    // never became a drag toggles/collapses the selection.
+    if (drag?.pendingToggleOff && !drag.moved) {
+      store.toggleNode(drag.pendingToggleOff);
+    }
+    if (drag?.pendingToggleOffElement && !drag.moved) {
+      store.toggleElement(drag.pendingToggleOffElement);
+    }
+    if (drag?.pendingCollapse && !drag.moved) {
+      store.selectElements([drag.pendingCollapse]);
+    }
+    if (drag?.moved) store.setStatus(MODE_HINTS[store.mode]);
     this.drag = null;
   }
 
@@ -464,7 +543,12 @@ export class Controller {
       case 'x': store.extrudeSelectedFace(); break;
       case 'delete':
       case 'backspace': store.deleteSelected(); break;
-      case 'escape': store.clearSelection(); break;
+      case 'escape':
+        if (this.drag?.type === 'marquee') {
+          this.drag = null;
+          this.marqueeEl.hidden = true;
+        } else store.clearSelection();
+        break;
       case 'pageup':
         event.preventDefault();
         store.moveSelectedWorld([0, event.shiftKey ? step / 10 : step, 0]);

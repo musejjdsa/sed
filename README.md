@@ -60,6 +60,7 @@ src/view/
   grid-coverage.js          pure grid-rebuild decision (pan reuse, tested)
   normals.js                face-normal arrows for the Normals checkbox (tested)
   face-picking.js           edge-on face screen-distance picking (tested)
+  marquee.js                marquee rectangle inclusion math (tested)
   three-view.js             Three.js rendering, overlays, picking helpers
 src/components/             custom web elements (light DOM panels)
   controls/                 SED control library (shadow DOM, themed)

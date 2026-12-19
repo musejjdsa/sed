@@ -350,6 +350,14 @@ view-pane {
 
     & canvas { display: block; }
   }
+
+  & .marquee-rect {
+    position: absolute;
+    border: 1px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    pointer-events: none;
+    z-index: 6;
+  }
 }
 
 .status-bar {

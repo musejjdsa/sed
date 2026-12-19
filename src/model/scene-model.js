@@ -260,10 +260,35 @@ export const nodeVertexTargets = (scene, id) => {
   return [];
 };
 
+// Merge vertex targets per node with duplicate indices removed, so
+// a vertex shared by several selected faces/edges is transformed
+// (and counted in the centroid) exactly once.
+export const dedupeTargets = (targets) => {
+  const byNode = new Map();
+  for (const { nodeId, indices } of targets ?? []) {
+    if (!nodeId || !indices?.length) continue;
+    if (!byNode.has(nodeId)) byNode.set(nodeId, new Set());
+    indices.forEach((index) => byNode.get(nodeId).add(index));
+  }
+  return [...byNode.entries()].map(([nodeId, indices]) => ({
+    nodeId,
+    indices: [...indices].sort((a, b) => a - b),
+  }));
+};
+
+// Vertex targets for a set of elements (marquee/shift-click sets),
+// deduped across elements and objects.
+export const elementTargets = (scene, elements) => dedupeTargets(
+  (elements ?? []).map((element) => ({
+    nodeId: element?.nodeId,
+    indices: elementVertexIndices(scene, element),
+  })),
+);
+
 export const targetsCentroidWorld = (scene, targets) => {
   const sum = [0, 0, 0];
   let count = 0;
-  for (const { nodeId, indices } of targets) {
+  for (const { nodeId, indices } of dedupeTargets(targets)) {
     const matrix = worldMatrix(scene, nodeId);
     const { vertices } = scene.nodes[nodeId].mesh;
     for (const index of indices) {
@@ -280,8 +305,13 @@ export const targetsCentroidWorld = (scene, targets) => {
 // World centroid of a selected element (vertex: its own position).
 export const elementCentroidWorld = (scene, element) => targetsCentroidWorld(
   scene,
-  [{ nodeId: element?.nodeId, indices: elementVertexIndices(scene, element) }]
-    .filter((target) => target.indices.length),
+  [{ nodeId: element?.nodeId, indices: elementVertexIndices(scene, element) }],
+);
+
+// World centroid of an element set: average of the unique vertices
+// the set covers (shared vertices counted once).
+export const elementsCentroidWorld = (scene, elements) => targetsCentroidWorld(
+  scene, elementTargets(scene, elements),
 );
 
 // World centroid of a node's mesh vertices (group: all descendants;
@@ -305,6 +335,69 @@ export const moveElementWorld = (scene, element, delta) => {
   return true;
 };
 
+// Move vertex targets by a world-space delta (deduped).
+export const moveTargetsWorld = (scene, targets, delta) => {
+  const usable = dedupeTargets(targets)
+    .filter((target) => scene.nodes[target.nodeId]?.kind === 'object');
+  if (!usable.length) return false;
+  for (const { nodeId, indices } of usable) {
+    const local = transformDirection(invert(worldMatrix(scene, nodeId)), delta);
+    const { vertices } = scene.nodes[nodeId].mesh;
+    for (const index of indices) {
+      vertices[index] = vertices[index].map((c, axis) => c + local[axis]);
+    }
+  }
+  return true;
+};
+
+export const moveElementsWorld = (scene, elements, delta) => moveTargetsWorld(
+  scene, elementTargets(scene, elements), delta,
+);
+
+// Rotate vertex targets about a world centroid around one world
+// axis by `degrees` (right-hand rule). Each vertex goes world ->
+// rotated -> local, so node/group rotation is honoured and
+// distances to the centroid are preserved. Returns false on a bad
+// angle or empty target set, leaving the scene untouched.
+export const rotateTargetsWorld = (scene, targets, centroid, axis, degrees) => {
+  if (!Number.isFinite(degrees) || !degrees || !centroid) return false;
+  const usable = dedupeTargets(targets)
+    .filter((target) => scene.nodes[target.nodeId]?.kind === 'object');
+  if (!usable.length) return false;
+  const angle = degrees * Math.PI / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const [u, v] = [0, 1, 2].filter((a) => a !== axis);
+  // Sign so rotation about +axis follows the right-hand rule:
+  // rotating the u axis toward v when (axis, u, v) is right-handed.
+  const sign = (axis === 0 && u === 1) || (axis === 1 && u === 2)
+    || (axis === 2 && u === 0) ? 1 : -1;
+  for (const { nodeId, indices } of usable) {
+    const matrix = worldMatrix(scene, nodeId);
+    const inverse = invert(matrix);
+    const { vertices } = scene.nodes[nodeId].mesh;
+    for (const index of indices) {
+      const world = transformPoint(matrix, vertices[index]);
+      const du = world[u] - centroid[u];
+      const dv = world[v] - centroid[v];
+      world[u] = centroid[u] + du * cos - sign * dv * sin;
+      world[v] = centroid[v] + sign * du * sin + dv * cos;
+      vertices[index] = transformPoint(inverse, world);
+    }
+  }
+  return true;
+};
+
+export const rotateElementsWorld = (scene, elements, axis, degrees) => (
+  rotateTargetsWorld(
+    scene,
+    elementTargets(scene, elements),
+    elementsCentroidWorld(scene, elements),
+    axis,
+    degrees,
+  )
+);
+
 // Scale vertex targets about a world centroid along one world axis
 // by `factor` (> 0). Each vertex goes world -> scaled -> local, so
 // rotation/grouping are honoured and a face shrinks in its plane
@@ -312,7 +405,8 @@ export const moveElementWorld = (scene, element, delta) => {
 // empty target set, leaving the scene untouched.
 export const scaleTargetsWorld = (scene, targets, centroid, axis, factor) => {
   if (!Number.isFinite(factor) || factor <= 0 || !centroid) return false;
-  const usable = targets.filter((target) => target.indices.length);
+  const usable = dedupeTargets(targets)
+    .filter((target) => scene.nodes[target.nodeId]?.kind === 'object');
   if (!usable.length) return false;
   for (const { nodeId, indices } of usable) {
     const matrix = worldMatrix(scene, nodeId);
