@@ -339,7 +339,8 @@ view-pane {
   min-height: 0;
   position: relative;
   /* Header icon buttons shrink with the pane (container queries
-     below) so the minimum-width pane still fits all nine toggles. */
+     below) so the minimum-width pane still fits all ten toggles
+     (6 views + 3 render styles + grid). */
   container-type: inline-size;
 
   /* Active pane: accent frame + lit header dot. */
@@ -407,7 +408,7 @@ view-pane {
 
   /* Narrow panes: shrink the icon buttons; below 320px the
      zoom/frame group drops out (wheel zoom, F and the toolbar
-     Frame still work) so the nine toggles always fit. */
+     Frame still work) so the ten toggles always fit. */
   @container (max-width: 360px) {
     & .pane-header sed-button[variant="icon"] {
       width: 20px;
@@ -422,15 +423,15 @@ view-pane {
 
   @container (max-width: 230px) {
     & .pane-header {
-      gap: 1px;
+      gap: 0;
       padding: 3px 4px;
 
-      & .pane-header-group { gap: 1px; }
+      & .pane-header-group { gap: 0; }
       & .pane-header-separator { margin: 0 2px; }
       & sed-button[variant="icon"] {
-        width: 17px;
-        height: 17px;
-        & svg { width: 12px; height: 12px; }
+        width: 16px;
+        height: 16px;
+        & svg { width: 11px; height: 11px; }
       }
     }
   }

@@ -6,6 +6,7 @@
 // multiples, so snapping still aligns with a subset of drawn lines.
 
 import * as THREE from 'three';
+import { floorGridSegments } from './floor-grid.js';
 
 const AXIS_COLORS = ['#e5534b', '#57c785', '#4f8ff7'];
 const MINOR = new THREE.Color('#3a4152');
@@ -86,6 +87,60 @@ export const buildGrid = ({
   const axes = lineSegments(axisPositions, axisColors);
   axes.material.opacity = 1;
   group.add(axes);
+  return group;
+};
+
+const FLOOR_COLORS = {
+  minor: MINOR,
+  major: MAJOR,
+  'axis-x': new THREE.Color(AXIS_COLORS[0]),
+  'axis-z': new THREE.Color(AXIS_COLORS[2]),
+};
+
+// Perspective floor grid: the feathered circular XZ disc from
+// floor-grid.js. Per-vertex alpha needs a small shader (stock
+// LineBasicMaterial has one opacity for the whole draw); colour
+// rides the usual vertex-colour attribute. Depth-tests so solids
+// resting on the floor hide the lines beneath them, but never
+// writes depth (transparent pass, renderOrder stamped by caller).
+export const buildFloorGrid = (spec, cell) => {
+  const segments = floorGridSegments(spec, cell);
+  const group = new THREE.Group();
+  if (!segments.length) return group;
+  const positions = [];
+  const colors = [];
+  const alphas = [];
+  for (const segment of segments) {
+    const color = FLOOR_COLORS[segment.kind];
+    positions.push(...segment.from, ...segment.to);
+    colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+    alphas.push(segment.alpha[0], segment.alpha[1]);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('alpha', new THREE.Float32BufferAttribute(alphas, 1));
+  const material = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    vertexShader: `
+      attribute float alpha;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vColor = color;
+        vAlpha = alpha;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        gl_FragColor = vec4(vColor, vAlpha);
+      }`,
+    vertexColors: true,
+  });
+  group.add(new THREE.LineSegments(geometry, material));
   return group;
 };
 

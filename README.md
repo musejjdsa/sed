@@ -62,6 +62,7 @@ src/view/
   render-modes.js           per-pane Rendered/Solids/Wireframe (tested)
   cameras.js                5 ortho views + perspective orbit rig
   grid.js                   configurable grid + coloured axis lines
+  floor-grid.js             Perspective floor disc + spotlight math (tested)
   grid-coverage.js          pure grid-rebuild decision (pan reuse, tested)
   normals.js                face-normal arrows for View > Normals (tested)
   face-picking.js           edge-on face screen-distance picking (tested)
@@ -154,15 +155,16 @@ modes. Each pane keeps its own camera (ortho zoom/pan, perspective
 orbit) and editing works in every pane.
 
 Click a pane to make it the active pane (accent frame + lit dot in its
-header). Each pane header sets its own view/render style; keys `1` Front,
+header). Each pane header sets its own view/render style/grid visibility; keys `1` Front,
 `2` Right, `3` Rear, `4` Left, `5` Top, `6` Perspective and `F` (frame
 selection — the whole scene when nothing is selected) act on the
 active pane / its view type. The top bar holds the
 menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/delete/
 group/Merge & Weld; Model: add primitives/reference, cleave/inset/
 extrude/split/bake; View: frame, Normals/Grid/Snap toggles, Reset
-Layout; Preferences: Theme — Dark, Light not yet available), edit-mode
-and transform-gizmo icons, and grid show/snap/cell-size. The sidebar
+Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
+Grid), edit-mode and transform-gizmo icons, and grid show (active
+pane)/snap/cell-size. The sidebar
 holds the outliner, inspector, Face operations (Face mode only) and
 Materials (collapsed to a swatch row until expanded).
 
@@ -174,9 +176,10 @@ it divides (the third pane is untouched — double-click both for equal
 thirds). Panes can't be dragged below a usable minimum (180px wide,
 120px tall, shrinking proportionally on very small windows). A focused
 separator also responds to arrow keys (nudge) and Enter (reset). Pane
-view choices, rendering modes, separator positions and the active pane
-are remembered in `localStorage` across reloads (layouts saved before
-rendering modes existed load with the default modes); double-click
+view choices, rendering modes, grid visibility, separator positions,
+the active pane and the Spotlight Grid preference are remembered in
+`localStorage` across reloads (layouts saved before those existed load
+with the defaults: grids on, spotlight off); double-click
 resets are the way back to separator defaults. On narrow screens the
 right panel moves to a strip along the bottom so the panes keep usable
 width.
@@ -291,11 +294,20 @@ mode refuses rather than deleting the object. Boundary or
 non-manifold edges refuse with a status note. Marquee-selected
 edge/face sets act as one undo step.
 
-Grid: cell size (default 1 m), show and snap toggles in the top bar
-(also View menu); every
-ortho pane draws its own grid. With snapping on, dragged
-vertices/edges/objects land on grid points of the pane's ortho view;
-axis lines are coloured X red, Y green, Z blue.
+Grid: cell size (default 1 m) and snap toggle in the top bar (also
+View menu). Grid visibility is per pane — the grid toggle in each
+pane header (the top-bar/View-menu Grid toggle acts on the active
+pane) — and persists with the layout; all panes default on. Ortho
+panes draw their view-plane grid; Perspective panes draw a circular
+floor grid on the XZ plane at y = 0, feathered to transparent at
+its rim and sized to the orbit distance. Preferences > Spotlight
+Grid instead shows the Perspective floor grid only as a feathered
+disc around the selection (centred under it on the floor, radius =
+its footprint diagonal, so the diameter is ~2x the selection; no
+selection, no grid). Spotlight never affects ortho panes. With
+snapping on, dragged vertices/edges/objects land on grid points of
+the pane's ortho view; axis lines are coloured X red, Y green,
+Z blue.
 
 Objects: Add Box (`B`), Sphere (`P`), Cylinder (`Y`) — all editable
 shared-vertex meshes — Duplicate (`Ctrl+D`), Delete (`Del`). Group two
