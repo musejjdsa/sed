@@ -118,3 +118,37 @@ test('ClickCycle: resets on move, mode/render change, different stack', () => {
   cycle.reset();
   assert.equal(cycle.nextIndex(click), 0);
 });
+
+test('mergeHoverCandidate: hovered edge heads an empty click stack', async () => {
+  const { mergeHoverCandidate } = await import('../src/view/picking.js');
+  const edge = { kind: 'edge', nodeId: 'a', a: 3, b: 12 };
+  const hover = { candidate: edge, key: 'edge:a:3:12', x: 100, y: 50, mode: 'edge' };
+  // Fresh recomputation missed the hovered edge: click selects it,
+  // not the object body behind the fallback.
+  assert.deepEqual(
+    mergeHoverCandidate([], hover, { x: 102, y: 51, mode: 'edge' }),
+    [{ ...edge, key: 'edge:a:3:12' }],
+  );
+  // Present in the fresh stack: order stands (click cycling).
+  const stack = [
+    { kind: 'edge', nodeId: 'a', a: 3, b: 12, key: 'edge:a:3:12' },
+    { kind: 'edge', nodeId: 'a', a: 0, b: 1, key: 'edge:a:0:1' },
+  ];
+  assert.equal(
+    mergeHoverCandidate(stack, hover, { x: 100, y: 50, mode: 'edge' }),
+    stack,
+  );
+  // Stale hover (moved away / other mode) never injects.
+  assert.deepEqual(
+    mergeHoverCandidate([], hover, { x: 200, y: 50, mode: 'edge' }),
+    [],
+  );
+  assert.deepEqual(
+    mergeHoverCandidate([], hover, { x: 100, y: 50, mode: 'face' }),
+    [],
+  );
+  assert.deepEqual(
+    mergeHoverCandidate([], null, { x: 100, y: 50, mode: 'edge' }),
+    [],
+  );
+});

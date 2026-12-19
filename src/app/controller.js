@@ -19,7 +19,7 @@ import {
   cleavePlaneFromLine, nearestVertexSnap, snapCleaveEndpoint,
   snapEdgeParameter,
 } from '../model/cleave.js';
-import { ClickCycle } from '../view/picking.js';
+import { ClickCycle, mergeHoverCandidate } from '../view/picking.js';
 import { hideCleaveOverlay, showCleaveOverlay } from '../view/cleave-overlay.js';
 import { elementKey } from './store.js';
 
@@ -48,6 +48,10 @@ export class Controller {
     // walk the candidate stack nearest-first. Scene/mode changes
     // reset it; mouse wandering off the spot resets it too.
     this.pickCycle = new ClickCycle();
+    // Last hovered element candidate {candidate, key, x, y, mode}.
+    // A click at that spot selects that element even if the
+    // pointerdown recomputation misses it (picking.js).
+    this.hoverCandidate = null;
     // Marquee rubber-band overlay (accent border, translucent fill).
     this.marqueeEl = document.createElement('div');
     this.marqueeEl.className = 'marquee-rect';
@@ -78,6 +82,7 @@ export class Controller {
     store.addEventListener('change', ({ detail }) => {
       if (detail.kind === 'scene' || detail.kind === 'mode') {
         this.pickCycle.reset();
+        this.hoverCandidate = null;
       }
       // Any scene/selection/mode/history change (undo and redo
       // included) invalidates drawn cleave markers. The store
@@ -112,6 +117,7 @@ export class Controller {
     });
     viewportEl.addEventListener('pointerleave', () => {
       if (this.drag) return;
+      this.hoverCandidate = null;
       this.view.setHover(null);
       if (store.cleaveArmed && store.mode === 'face') {
         this.cleaveGhost = null;
@@ -248,6 +254,19 @@ export class Controller {
       };
     }
     return null;
+  }
+
+  // Does a remembered hover element still exist in the scene?
+  elementExists(element) {
+    const node = this.store.scene.nodes[element?.nodeId];
+    if (!node || node.kind !== 'object') return false;
+    if (element.kind === 'vertex') return element.index < node.mesh.vertices.length;
+    if (element.kind === 'face') return Boolean(node.mesh.faces[element.index]);
+    if (element.kind === 'edge') {
+      return element.a < node.mesh.vertices.length
+        && element.b < node.mesh.vertices.length;
+    }
+    return false;
   }
 
   // Node ids that should actually translate for a drag: unique,
@@ -505,9 +524,19 @@ export class Controller {
     // click at the same spot picks the next element behind the
     // last one, wrapping; Shift-click cycles too, adding the
     // cycled element to the selection instead of replacing it.
-    const candidates = this.elementCandidatesAt(event);
     const { px, py } = this.view.ndcFromEvent(event);
-    const cycleKeys = candidates.map((candidate) => elementKey(candidate));
+    const fresh = this.elementCandidatesAt(event)
+      .map((candidate) => ({ ...candidate, key: elementKey(candidate) }));
+    // The highlighted hover element is what this click selects:
+    // if the recomputation lost it, it heads the stack instead of
+    // falling through to the object-body fallback below.
+    const hover = this.hoverCandidate
+      && this.elementExists(this.hoverCandidate.candidate)
+      ? this.hoverCandidate : null;
+    const candidates = mergeHoverCandidate(fresh, hover, {
+      x: px, y: py, mode: store.mode,
+    });
+    const cycleKeys = candidates.map((candidate) => candidate.key);
     const cycleIndex = this.pickCycle.nextIndex({
       x: px,
       y: py,
@@ -711,6 +740,11 @@ export class Controller {
       const { px, py } = this.view.ndcFromEvent(event);
       this.pickCycle.invalidateIfMoved(px, py);
       const hit = this.pickAt(event);
+      this.hoverCandidate = hit && hit.kind !== 'object'
+        ? {
+          candidate: hit, key: elementKey(hit), x: px, y: py, mode: store.mode,
+        }
+        : null;
       this.view.setHover(hit && hit.kind !== 'object' ? hit : null);
       this.el.style.cursor = hit ? 'grab' : 'default';
       return;
@@ -838,10 +872,16 @@ export class Controller {
           : 'Nothing selected');
       } else if (drag.hit) {
         // Plain click on an object body in an element mode: select
-        // it (makes it the active object in Vertex mode).
+        // it (makes it the active object in Vertex mode) — and say
+        // so, so it never looks like an element click that
+        // silently became an object selection.
         const rootId = store.rootAncestorOf(drag.hit.nodeId);
         if (drag.shiftKey) store.addNodeToSelection(rootId);
         else store.selectNodes([rootId]);
+        const name = store.scene.nodes[rootId]?.name ?? 'Object';
+        store.setStatus(
+          `${name} selected — click ${store.mode === 'edge' ? 'an' : 'a'} ${store.mode} to select it`,
+        );
       } else if (!drag.shiftKey) {
         store.clearSelection();
       }
