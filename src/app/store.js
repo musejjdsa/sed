@@ -17,7 +17,7 @@ import {
   rotateElementsWorld, elementTargets,
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
   bakeMask, bakeAllMasks, isMask,
-  cleaveFaceElement, cleaveObjects, cleavableObjectIds,
+  cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
@@ -63,7 +63,9 @@ export class Store extends EventTarget {
     this.grid = { cell: 1, snap: true };
     this.showNormals = false; // face-normal arrows (toolbar checkbox)
     this.extrudeDistance = 1;
-    this.cleaveArmed = false; // C / Cleave button: next ortho drag cuts
+    this.cleaveArmed = false; // C / Cleave button arms the cleave tool
+    this.cleaveFaceTarget = null; // {nodeId, index} captured at arm (Face mode)
+    this.cleavePoint = null; // first placed edge point {a, b, t}, awaiting second
     // Set by modeler-app: () => ({ view, viewHeight, center }) for
     // the active pane, so a new reference plane can face that view,
     // fitted to 90% of its visible height and centered on its view
@@ -75,6 +77,14 @@ export class Store extends EventTarget {
   }
 
   emit(kind) {
+    // An armed cleave names a specific face/object set; any scene
+    // or selection change underneath it (undo, inspector edit,
+    // outliner click…) cancels it rather than cutting stale
+    // indices. The cleave actions themselves disarm before they
+    // commit/select, so they don't trip this.
+    if (this.cleaveArmed && (kind === 'scene' || kind === 'selection')) {
+      this.disarmCleave();
+    }
     this.dispatchEvent(new CustomEvent('change', { detail: { kind } }));
   }
 
@@ -500,13 +510,15 @@ export class Store extends EventTarget {
     }
   }
 
-  // --- cleave (JED-style) -------------------------------------------------------
-  // C arms cleave; the next drag in an orthographic pane cuts along
-  // the dragged line's plane (controller builds the plane). Face
-  // mode cleaves the selected face (surface cleave); Object mode
-  // cleaves the selected object(s) into two objects each (sector
-  // cleave). Vertex/Edge modes refuse with a hint, as in JED the
-  // tool only means something in sector/surface mode.
+  // --- cleave -------------------------------------------------------------------
+  // C arms cleave. Face mode is two-point: a ghost vertex rides
+  // the nearest visible edge of the selected face; click places
+  // it, click a point on another edge and the face splits between
+  // the two (controller draws ghost + dotted line). Object mode
+  // keeps JED's sector cleave: drag a line in an ortho pane, the
+  // selected object(s) cut into two objects each along its plane.
+  // Vertex/Edge modes refuse with a hint. A face must be selected
+  // before arming — the ghost needs a face to ride.
   armCleave() {
     if (this.mode === 'vertex' || this.mode === 'edge') {
       this.setStatus('Cleave works in Face or Object mode');
@@ -524,9 +536,12 @@ export class Store extends EventTarget {
       return false;
     }
     this.cleaveArmed = true;
+    this.cleaveFaceTarget = this.mode === 'face'
+      ? { ...this.selection.face } : null;
+    this.cleavePoint = null;
     this.emit('cleave');
     this.setStatus(this.mode === 'face'
-      ? 'Cleave: drag a line across the face'
+      ? 'Cleave: click a point on a face edge'
       : 'Cleave: drag a line across the selection');
     return true;
   }
@@ -534,6 +549,8 @@ export class Store extends EventTarget {
   disarmCleave() {
     if (!this.cleaveArmed) return;
     this.cleaveArmed = false;
+    this.cleaveFaceTarget = null;
+    this.cleavePoint = null;
     this.emit('cleave');
   }
 
@@ -544,41 +561,65 @@ export class Store extends EventTarget {
     } else this.armCleave();
   }
 
-  // Apply a dragged cleave plane (world). One undo step; a plane
-  // that cuts nothing leaves scene and history untouched. Always
-  // disarms — JED leaves cleave mode after the drag.
+  // One click of the two-point face cleave. `point` is an edge
+  // descriptor { a, b, t } on the armed face (controller ghost).
+  // First click places the vertex marker; second splits the face
+  // between the points as ONE undo step — undo removes the new
+  // edge and both inserted vertices, restoring the exact mesh.
+  // A second point on the same edge (or otherwise degenerate) is
+  // refused and the first point stays placed.
+  placeFaceCleavePoint(point) {
+    if (!this.cleaveArmed || this.mode !== 'face' || !this.cleaveFaceTarget) {
+      return null;
+    }
+    if (!this.cleavePoint) {
+      this.cleavePoint = { a: point.a, b: point.b, t: point.t };
+      this.emit('cleave');
+      this.setStatus('Cleave: click a point on another edge');
+      return { placed: true };
+    }
+    const first = this.cleavePoint;
+    const sameEdge = (first.a === point.a && first.b === point.b)
+      || (first.a === point.b && first.b === point.a);
+    if (sameEdge) {
+      this.setStatus('Cleave points must be on different edges');
+      return null;
+    }
+    const target = this.cleaveFaceTarget;
+    const nodeName = this.scene.nodes[target.nodeId]?.name ?? 'object';
+    const before = serializeScene(this.scene);
+    const result = cleaveFaceBetweenPoints(
+      this.scene, target, first, { a: point.a, b: point.b, t: point.t },
+    );
+    if (!result) {
+      this.setStatus('Cleave points do not split the face');
+      return null;
+    }
+    this.disarmCleave();
+    this.commitSnapshot(before);
+    this.selectElement('face', {
+      nodeId: target.nodeId, index: result.selectedFaceIndex,
+    });
+    this.setStatus(`Cleaved a face of ${nodeName}`);
+    return result;
+  }
+
+  // Apply a dragged cleave plane (world) — Object mode sector
+  // cleave. One undo step; a plane that cuts nothing leaves scene
+  // and history untouched. Always disarms — JED leaves cleave
+  // mode after the drag.
   cleaveWithPlane(plane) {
     this.disarmCleave();
     if (!plane) {
       this.setStatus('Cleave cancelled');
       return null;
     }
-    const before = serializeScene(this.scene);
-    let result = null;
-    if (this.mode === 'face') {
-      const face = this.selection.face;
-      if (!face) {
-        this.setStatus('Select a face first, then Cleave (C)');
-        return null;
-      }
-      const nodeName = this.scene.nodes[face.nodeId]?.name ?? 'object';
-      result = cleaveFaceElement(this.scene, face, plane);
-      if (!result) {
-        this.setStatus('Cleave line missed the face');
-        return null;
-      }
-      this.commitSnapshot(before);
-      this.selectElement('face', {
-        nodeId: face.nodeId, index: result.positiveFaceIndex,
-      });
-      this.setStatus(`Cleaved a face of ${nodeName}`);
-      return result;
-    }
     if (this.mode !== 'object') {
       this.setStatus('Cleave works in Face or Object mode');
       return null;
     }
-    result = cleaveObjects(this.scene, this.selection.nodes, plane);
+    const before = serializeScene(this.scene);
+    const result = cleaveObjects(this.scene, this.selection.nodes, plane);
     if (!result) {
       this.setStatus('Cleave line missed the selection');
       return null;

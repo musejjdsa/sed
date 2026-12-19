@@ -28,7 +28,7 @@ import {
   normalizeReference, referenceRotationForView,
 } from './reference.js';
 import { subtractMeshes, meshFromTriangles } from './csg.js';
-import { cleaveFace } from './operations.js';
+import { cleaveFace, cleaveFaceBetween } from './operations.js';
 import { halfSpaceBoxMesh, planeDistance } from './cleave.js';
 
 const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8', '#9a7ff2', '#f26464'];
@@ -662,10 +662,27 @@ export const bakeAllMasks = (scene, targetId) => {
 };
 
 // --- Cleaving -----------------------------------------------------------------
-// JED-style cleave: a line dragged in an ortho pane becomes a world
-// cutting plane (src/model/cleave.js). Face mode splits one face
-// along the chord; Object mode cuts each selected object into two
-// objects along the plane, keeping both halves.
+// Face mode is two-point: click a point on one edge of the
+// selected face, click a point on another, and the face splits
+// between them (ghost vertex + dotted line in the controller).
+// Object mode is JED's sector cleave: a line dragged in an ortho
+// pane becomes a world cutting plane (src/model/cleave.js) and
+// each selected object is cut into two objects along it, keeping
+// both halves.
+
+// Two-point surface cleave of one face element. Points are
+// { a, b, t } edge descriptors in mesh-local terms (vertex
+// indices + parameter), so node transforms don't enter into it.
+// Returns the operations result, or null (scene untouched) when
+// the points don't split the face.
+export const cleaveFaceBetweenPoints = (scene, element, first, second) => {
+  const node = scene.nodes[element?.nodeId];
+  if (!node || node.kind !== 'object') return null;
+  const result = cleaveFaceBetween(node.mesh, element.index, first, second);
+  if (!result) return null;
+  node.mesh = result.mesh;
+  return result;
+};
 
 // Surface cleave of one face element by a world plane. The plane
 // is converted into the node's local space (rigid transform, so

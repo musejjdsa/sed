@@ -34,6 +34,7 @@ import {
 import { isRenderMode } from './render-modes.js';
 import { normalLinePositions } from './normals.js';
 import { candidatesInRect } from './marquee.js';
+import { nearestEdgePoint2D } from '../model/cleave.js';
 import { elementKey } from '../app/store.js';
 
 const ACCENT = '#ffb454';
@@ -773,6 +774,52 @@ export class ThreeView {
       edgeOn: true,
       dist: hit.dist,
     }));
+  }
+
+  // Two-point face cleave ghost: nearest point on a VISIBLE edge
+  // of the given face to the cursor, however far away (the ghost
+  // clamps onto the nearest edge). Visibility is judged at the
+  // candidate point itself, so in Solids/Rendered an edge hidden
+  // behind the object never wins, while a partly visible edge
+  // still offers its visible stretch; Wireframe sees through.
+  // Returns { a, b, t, x, y, dist, ax, ay, bx, by, world,
+  // worldA, worldB } (a/b vertex indices, t along a->b, x/y the
+  // ghost in pane pixels, world* THREE.Vector3) or null when no
+  // edge of the face is visible in this pane.
+  faceCleavePoint(px, py, nodeId, faceIndex) {
+    const node = this.store.scene.nodes[nodeId];
+    const ring = node?.kind === 'object' ? node.mesh.faces[faceIndex] : null;
+    if (!ring) return null;
+    const verts = this.worldVertices(nodeId);
+    const screen = verts.map((point) => this.project(point));
+    const edges = ring.map((a, i) => {
+      const b = ring[(i + 1) % ring.length];
+      return {
+        a,
+        b,
+        ax: screen[a].x,
+        ay: screen[a].y,
+        bx: screen[b].x,
+        by: screen[b].y,
+        behind: screen[a].behind && screen[b].behind,
+      };
+    }).filter((edge) => !edge.behind);
+    // Rank by screen distance, then take the nearest whose point
+    // is actually visible (usually the first).
+    const ranked = edges
+      .map((edge) => nearestEdgePoint2D(px, py, [edge]))
+      .sort((x, y) => x.dist - y.dist);
+    for (const hit of ranked) {
+      const world = verts[hit.a].clone().lerp(verts[hit.b], hit.t);
+      if (!this.isPointVisible(world, nodeId)) continue;
+      return {
+        ...hit,
+        world,
+        worldA: verts[hit.a],
+        worldB: verts[hit.b],
+      };
+    }
+    return null;
   }
 
   // Raycast reference planes (Object mode only — the pick list is
