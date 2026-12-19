@@ -1,0 +1,156 @@
+// Pure menu model for the top menu bar (File / Edit / Model /
+// View / Preferences). menu-bar.js renders this and dispatches
+// 'menu-action' with the item id; modeler-app owns what each id
+// does. Keeping the structure + enabled/checked logic here makes
+// it unit-testable without a DOM.
+//
+// Item shape: { id, label, shortcut?, disabled?, checked?,
+//               kind?: 'checkbox'|'radio', submenu?: [items] }
+// Separator:  { separator: true }
+
+const item = (id, label, extra = {}) => ({ id, label, ...extra });
+const sep = () => ({ separator: true });
+
+// `state` is a plain snapshot (menuStateFromStore below, or a
+// literal in tests) so this stays free of store internals.
+export const buildMenus = (state) => [
+  {
+    id: 'file',
+    label: 'File',
+    items: [
+      item('new-scene', 'New Scene'),
+      sep(),
+      item('import-scene', 'Import…'),
+      item('export-scene', 'Export…'),
+    ],
+  },
+  {
+    id: 'edit',
+    label: 'Edit',
+    items: [
+      item('undo', 'Undo', { shortcut: 'Ctrl+Z', disabled: !state.canUndo }),
+      item('redo', 'Redo', { shortcut: 'Ctrl+Shift+Z', disabled: !state.canRedo }),
+      sep(),
+      item('duplicate', 'Duplicate', {
+        shortcut: 'Ctrl+D', disabled: !state.hasSelection,
+      }),
+      item('delete', state.deleteLabel, {
+        shortcut: 'Del', disabled: !state.hasSelection,
+      }),
+      sep(),
+      item('group', 'Group', {
+        shortcut: 'Ctrl+G', disabled: state.selectionCount < 2,
+      }),
+      item('ungroup', 'Ungroup', {
+        shortcut: 'Ctrl+Shift+G', disabled: !state.singleGroup,
+      }),
+      item('merge-weld', 'Merge & Weld', { disabled: !state.canMergeWeld }),
+    ],
+  },
+  {
+    id: 'model',
+    label: 'Model',
+    items: [
+      item('add-box', 'Add Box', { shortcut: 'B' }),
+      item('add-sphere', 'Add Sphere', { shortcut: 'P' }),
+      item('add-cylinder', 'Add Cylinder', { shortcut: 'Y' }),
+      item('add-reference', 'Add Reference Image…'),
+      sep(),
+      item('cleave', 'Cleave', {
+        shortcut: 'C', kind: 'checkbox',
+        checked: state.cleaveArmed, disabled: !state.canCleave,
+      }),
+      item('inset', 'Inset', {
+        shortcut: 'I', kind: 'checkbox',
+        checked: state.insetArmed, disabled: !state.canInset,
+      }),
+      item('extrude', 'Extrude', {
+        shortcut: 'X', disabled: !state.hasFace,
+      }),
+      item('split-face', 'Split Face', {
+        shortcut: 'S', disabled: !state.hasFace,
+      }),
+      sep(),
+      item('bake-mask', 'Bake Mask', { disabled: !state.canBakeMask }),
+    ],
+  },
+  {
+    id: 'view',
+    label: 'View',
+    items: [
+      item('frame', 'Frame Selection', { shortcut: 'F' }),
+      sep(),
+      item('toggle-normals', 'Normals', {
+        kind: 'checkbox', checked: state.showNormals,
+      }),
+      item('toggle-grid', 'Grid', {
+        kind: 'checkbox', checked: state.showGrid,
+      }),
+      item('toggle-snap', 'Snap to Grid', {
+        kind: 'checkbox', checked: state.snap,
+      }),
+      sep(),
+      item('layout-reset', 'Reset Layout'),
+    ],
+  },
+  {
+    id: 'preferences',
+    label: 'Preferences',
+    items: [
+      item('theme', 'Theme', {
+        submenu: [
+          // Light theme is not implemented yet (Sampson: keep it
+          // disabled for now) — present but disabled, no theme code.
+          item('theme-dark', 'Dark', { kind: 'radio', checked: true }),
+          item('theme-light', 'Light', {
+            kind: 'radio', checked: false, disabled: true,
+          }),
+        ],
+      }),
+    ],
+  },
+];
+
+const DELETE_LABELS = {
+  object: 'Delete',
+  vertex: 'Delete (unavailable in Vertex mode)',
+  edge: 'Dissolve Edge(s)',
+  face: 'Delete Face(s)',
+};
+
+// Snapshot the store fields the menus depend on. Bake Mask is
+// enabled when the single selected node is a mask (bake it) or a
+// target with masks on it (bake all) — mirroring the inspector
+// buttons, which stay as the contextual route.
+export const menuStateFromStore = (store) => {
+  const { selection } = store;
+  const single = selection.nodes.length === 1
+    ? store.scene.nodes[selection.nodes[0]]
+    : null;
+  const maskedTarget = single && Object.values(store.scene.nodes)
+    .some((node) => node.kind === 'object' && node.maskFor === single.id);
+  return {
+    canUndo: store.undoStack.length > 0,
+    canRedo: store.redoStack.length > 0,
+    hasSelection: selection.nodes.length > 0,
+    selectionCount: selection.nodes.length,
+    singleGroup: single?.kind === 'group',
+    canMergeWeld: store.mode === 'object' && store.mergeableObjectCount() > 0,
+    deleteLabel: DELETE_LABELS[store.mode] ?? 'Delete',
+    cleaveArmed: store.cleaveArmed,
+    canCleave: (store.mode === 'face' && Boolean(selection.face))
+      || (store.mode === 'object' && selection.nodes.length > 0)
+      || store.cleaveArmed,
+    insetArmed: Boolean(store.insetArmed),
+    canInset: (store.mode === 'face'
+      && selection.elements.some((el) => el.kind === 'face'))
+      || Boolean(store.insetArmed),
+    hasFace: Boolean(selection.face)
+      || selection.elements.some((el) => el.kind === 'face'),
+    canBakeMask: Boolean(single
+      && ((single.kind === 'object' && single.maskFor) || maskedTarget)),
+    showNormals: store.showNormals,
+    showGrid: store.grid.show !== false,
+    snap: store.grid.snap,
+  };
+};

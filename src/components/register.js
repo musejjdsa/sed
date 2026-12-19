@@ -4,6 +4,7 @@
 import { registerControls } from './controls/register-controls.js';
 import { ModelerApp } from './modeler-app.js';
 import { ViewToolbar } from './view-toolbar.js';
+import { MenuBar } from './menu-bar.js';
 import { ToolPanel } from './tool-panel.js';
 import { SceneOutliner } from './scene-outliner.js';
 import { InspectorPanel } from './inspector-panel.js';
@@ -14,6 +15,7 @@ import { ViewPane } from './view-pane.js';
 // store to its child elements — they must already be upgraded so their
 // `store` setters run instead of becoming plain properties.
 const ELEMENTS = {
+  'sed-menu-bar': MenuBar,
   'view-toolbar': ViewToolbar,
   'tool-panel': ToolPanel,
   'scene-outliner': SceneOutliner,
