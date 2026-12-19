@@ -4,7 +4,7 @@ SED is a basic 3D modeling webapp with four view panes on screen at once —
 three stacked on the left, one large pane on the right — each showing
 any of five orthographic views (Front, Right, Rear, Left, Top) or a free
 perspective camera. Editable mesh topology (shared vertices + polygon
-faces), grid snapping, face split/extrude, grouping, rotation,
+faces), grid snapping, face split/extrude/inset, grouping, rotation,
 per-pane Rendered/Solids/Wireframe rendering, mask objects (boolean
 difference in Rendered panes), a material library (per-object and
 per-face assignment), and reference image planes.
@@ -46,7 +46,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   mat4.js                   4x4 matrices, XYZ Euler (matches Three.js)
   mesh-data.js              shared-vertex/polygon-face topology, primitives
   operations.js             snap math, split/cleave face, edge dissolve,
-                            face delete, extrude, pull vertices
+                            face delete, extrude, inset, pull vertices
   cleave.js                 cleave plane/ghost-edge math, polygon clip, snap
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
@@ -196,8 +196,19 @@ panel). Hover highlights; click selects; drag pulls:
   midpoints of two opposite edges — midpoints propagate into neighbouring
   faces so the mesh stays watertight — or Extrude (`X`) pushes it along
   its normal by the distance in the tool panel (negative = inward).
-  Dragging in Face mode moves the object; Shift-dragging moves the
-  whole selection (adding the face's object first if needed).
+  An accent **extrude arrow** also appears at the selected face(s)'
+  centroid along the (average) face normal: drag it to push/pull a
+  live extrusion (grid snap applies, negative pushes inward, release
+  commits as one undo step, Escape cancels). **Inset** (`I`, or the
+  Face operations button) creates a coplanar frame ring inside the
+  selected face(s) without extruding: drag horizontally to adjust the
+  inset amount (or set the exact distance in the tool panel), click/
+  Enter commits, Escape cancels; the inner face stays selected, ready
+  to extrude — inset a rectangle, then pull the inner face in for a
+  window frame and glass recess. Amounts clamp below the collapse
+  point; non-planar faces refuse. Dragging in Face mode moves the
+  object; Shift-dragging moves the whole selection (adding the face's
+  object first if needed).
 
 Transform gizmo (Transform section, or `W` Move / `R` Rotate /
 `T` Scale / `Q` Select — `E` is Edge mode, so Maya's W/E/R cluster
@@ -222,7 +233,7 @@ mode assigns the adjacent faces; Object mode sets each selected
 object's default material (groups expand) and clears face overrides.
 Editing a material updates every assigned face live; deleting one
 falls back to the object default (or the object's flat colour).
-Split/extrude/cleave halves inherit the source face's material, the
+Split/extrude/inset/cleave halves inherit the source face's material, the
 cleave cap and mask-bake cavity take the object default, and
 dissolving a seam between two materials falls back to the default.
 Old scenes migrate their flat object colours into shared materials.

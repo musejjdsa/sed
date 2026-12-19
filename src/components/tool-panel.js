@@ -20,7 +20,7 @@ export class ToolPanel extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (!['mode', 'selection', 'scene', 'cleave', 'materials', 'gizmo']
+      if (!['mode', 'selection', 'scene', 'cleave', 'materials', 'gizmo', 'inset']
         .includes(detail.kind)) return;
       // Don't clobber a material field being edited / slider being
       // dragged (edits stream transient scene changes).
@@ -155,6 +155,12 @@ export class ToolPanel extends HTMLElement {
             aria-label="Extrude distance (m)"
             value="${store.extrudeDistance}"></sed-input>
         </label>
+        <label class="field">
+          <span>Inset distance (m)</span>
+          <sed-input type="number" min="0.001" step="0.05" data-inset-distance
+            aria-label="Inset distance (m)"
+            value="${store.insetDistance}"></sed-input>
+        </label>
         <div class="button-grid">
           <sed-button data-action="split" ${selection.face ? '' : 'disabled'}
             title="Split selected face across opposite edge midpoints (S)">
@@ -162,6 +168,11 @@ export class ToolPanel extends HTMLElement {
           <sed-button data-action="extrude" ${selection.face ? '' : 'disabled'}
             title="Extrude selected face along its normal (X)">
             Extrude<kbd>X</kbd></sed-button>
+          <sed-button data-action="inset" toggle
+            ${store.insetArmed ? 'pressed' : ''}
+            ${store.mode === 'face' && selection.elements.some((el) => el.kind === 'face') ? '' : 'disabled'}
+            title="Inset selected face(s) (I): drag to adjust amount, click/Enter commits, Escape cancels">
+            Inset<kbd>I</kbd></sed-button>
           <sed-button data-action="cleave" toggle
             ${store.cleaveArmed ? 'pressed' : ''}
             ${(store.mode === 'face' && selection.face)
@@ -205,6 +216,7 @@ export class ToolPanel extends HTMLElement {
       ungroup: () => store.ungroupSelected(),
       split: () => store.splitSelectedFace(),
       extrude: () => store.extrudeSelectedFace(),
+      inset: () => (store.insetArmed ? store.commitInset() : store.armInset()),
       cleave: () => store.toggleCleave(),
     };
     this.querySelectorAll('[data-action]').forEach((button) => {
@@ -223,6 +235,11 @@ export class ToolPanel extends HTMLElement {
       const value = Number.parseFloat(event.target.value);
       if (Number.isFinite(value) && value !== 0) store.setExtrudeDistance(value);
       else event.target.value = store.extrudeDistance;
+    });
+    this.querySelector('[data-inset-distance]').addEventListener('change', (event) => {
+      const value = Number.parseFloat(event.target.value);
+      if (Number.isFinite(value) && value > 0) store.setInsetDistance(value);
+      else event.target.value = store.insetDistance;
     });
     this.querySelector('[data-grid-cell]').addEventListener('change', (event) => {
       const value = Number.parseFloat(event.target.value);

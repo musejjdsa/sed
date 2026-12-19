@@ -542,6 +542,300 @@ export const deleteFaces = (mesh, faceIndices) => {
   return { ...pruned, deleted: drop.size, refused };
 };
 
+// --- Inset face ---------------------------------------------------------------
+
+const insetSub = (a, b) => a.map((c, axis) => c - b[axis]);
+const insetDot = (a, b) => a.reduce((sum, c, axis) => sum + c * b[axis], 0);
+const insetCross = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const insetLength = (a) => Math.hypot(...a);
+const insetUnit = (a) => {
+  const length = insetLength(a);
+  return length > 0 ? a.map((c) => c / length) : null;
+};
+
+// Prepare a face for insetting: validate it is a simple, planar
+// polygon and express its ring in a right-handed 2D basis
+// (u, v, normal) in which the ring winds counter-clockwise.
+// Returns null for a degenerate, self-intersecting or non-planar
+// face — inset refuses those rather than guessing (a warped
+// n-gon has no single plane to offset within).
+const insetFaceFrame = (mesh, faceIndex) => {
+  const face = mesh.faces[faceIndex];
+  if (!face || face.length < 3 || new Set(face).size !== face.length) {
+    return null;
+  }
+  const points = face.map((vi) => mesh.vertices[vi]);
+  if (points.some((p) => !p || p.some((c) => !Number.isFinite(c)))) return null;
+  const origin = [0, 1, 2].map((axis) => (
+    points.reduce((sum, p) => sum + p[axis], 0) / points.length
+  ));
+  const extent = Math.max(...points.map((p) => insetLength(insetSub(p, origin))));
+  if (!(extent > 0)) return null;
+  const normalRaw = [0, 0, 0];
+  points.forEach((p, i) => {
+    const q = points[(i + 1) % points.length];
+    normalRaw[0] += (p[1] - q[1]) * (p[2] + q[2]);
+    normalRaw[1] += (p[2] - q[2]) * (p[0] + q[0]);
+    normalRaw[2] += (p[0] - q[0]) * (p[1] + q[1]);
+  });
+  const normal = insetUnit(normalRaw);
+  if (!normal) return null;
+  const planarTolerance = 1e-7 * Math.max(1, extent);
+  if (points.some((p) => Math.abs(insetDot(insetSub(p, origin), normal))
+    > planarTolerance)) return null;
+  // Basis: u along the longest edge (stable for skinny faces),
+  // v = normal x u, so (u, v, normal) is right-handed and the
+  // ring is CCW in (u, v) whenever it winds CCW from outside.
+  let longest = null;
+  points.forEach((p, i) => {
+    const edge = insetSub(points[(i + 1) % points.length], p);
+    if (!longest || insetLength(edge) > insetLength(longest)) longest = edge;
+  });
+  const u = insetUnit(insetSub(
+    longest, normal.map((c) => c * insetDot(longest, normal)),
+  ));
+  if (!u) return null;
+  const v = insetCross(normal, u);
+  const ring2D = points.map((p) => {
+    const rel = insetSub(p, origin);
+    return [insetDot(rel, u), insetDot(rel, v)];
+  });
+  const signedArea = ring2D.reduce((sum, p, i) => {
+    const q = ring2D[(i + 1) % ring2D.length];
+    return sum + p[0] * q[1] - q[0] * p[1];
+  }, 0) / 2;
+  if (Math.abs(signedArea) <= 1e-14 * Math.max(1, extent * extent)) return null;
+  // A face wound clockwise from outside (inside-out mesh) still
+  // insets: flip the basis so the ring is CCW and "inward" is
+  // well-defined; the produced rings keep the original winding.
+  const flip = signedArea < 0;
+  return {
+    face,
+    points,
+    origin,
+    normal,
+    u: flip ? u.map((c) => -c) : u,
+    v,
+    ring2D: flip ? ring2D.map(([x, y]) => [-x, y]) : ring2D,
+    extent,
+  };
+};
+
+const insetSignedArea2D = (ring) => ring.reduce((sum, p, i) => {
+  const q = ring[(i + 1) % ring.length];
+  return sum + p[0] * q[1] - q[0] * p[1];
+}, 0) / 2;
+
+const insetSegmentsCross2D = (a, b, c, d) => {
+  const orient = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1])
+    - (q[1] - p[1]) * (r[0] - p[0]);
+  const o1 = orient(a, b, c);
+  const o2 = orient(a, b, d);
+  const o3 = orient(c, d, a);
+  const o4 = orient(c, d, b);
+  return ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0))
+    && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0));
+};
+
+// Simple-polygon check (no non-adjacent edge crossings/touches).
+const insetIsSimple2D = (ring, tolerance) => {
+  const n = ring.length;
+  const pointSegmentDistance = (p, a, b) => {
+    const ab = [b[0] - a[0], b[1] - a[1]];
+    const lengthSq = ab[0] * ab[0] + ab[1] * ab[1];
+    const t = lengthSq > 0
+      ? Math.min(1, Math.max(0,
+        ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / lengthSq))
+      : 0;
+    return Math.hypot(p[0] - (a[0] + ab[0] * t), p[1] - (a[1] + ab[1] * t));
+  };
+  for (let i = 0; i < n; i += 1) {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= tolerance) return false;
+    for (let j = i + 1; j < n; j += 1) {
+      const adjacent = j === i + 1 || (i === 0 && j === n - 1);
+      if (adjacent) continue;
+      const c = ring[j];
+      const d = ring[(j + 1) % n];
+      if (insetSegmentsCross2D(a, b, c, d)) return false;
+      // Touching a non-adjacent edge/vertex means the offset has
+      // collapsed onto itself (feature pinched shut).
+      if (pointSegmentDistance(c, a, b) <= tolerance
+        || pointSegmentDistance(a, c, d) <= tolerance) return false;
+    }
+  }
+  return true;
+};
+
+// Inner ring for an inset amount: intersect consecutive inward-
+// offset edge lines. Returns 2D points, or null when the amount
+// collapses/self-intersects the polygon (past the inradius, or a
+// non-convex feature pinches shut — true polygon offsetting would
+// trim there; inset refuses instead of producing a broken frame).
+const insetInnerRing2D = (frame, amount) => {
+  const { ring2D, extent } = frame;
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const n = ring2D.length;
+  const tolerance = 1e-9 * Math.max(1, extent);
+  const lines = ring2D.map((p, i) => {
+    const q = ring2D[(i + 1) % n];
+    const edge = [q[0] - p[0], q[1] - p[1]];
+    const length = Math.hypot(...edge);
+    if (length <= tolerance) return null;
+    const dir = edge.map((c) => c / length);
+    // CCW ring: interior is left of each directed edge.
+    const inward = [-dir[1], dir[0]];
+    return {
+      point: [p[0] + inward[0] * amount, p[1] + inward[1] * amount],
+      dir,
+      inward,
+    };
+  });
+  if (lines.some((line) => !line)) return null;
+  const inner = ring2D.map((p, i) => {
+    const prev = lines[(i + n - 1) % n];
+    const next = lines[i];
+    const denom = prev.dir[0] * next.dir[1] - prev.dir[1] * next.dir[0];
+    if (Math.abs(denom) <= 1e-12) {
+      // Collinear consecutive edges: offset the vertex straight in.
+      return [p[0] + next.inward[0] * amount, p[1] + next.inward[1] * amount];
+    }
+    const rel = [next.point[0] - prev.point[0], next.point[1] - prev.point[1]];
+    const t = (rel[0] * next.dir[1] - rel[1] * next.dir[0]) / denom;
+    return [prev.point[0] + prev.dir[0] * t, prev.point[1] + prev.dir[1] * t];
+  });
+  if (insetSignedArea2D(inner) <= 1e-14 * Math.max(1, extent * extent)) {
+    return null;
+  }
+  if (!insetIsSimple2D(inner, tolerance)) return null;
+  // Every inner vertex must lie inside the original polygon at
+  // least `amount` from its boundary (segment distance, not line
+  // distance — a reflex edge's line extension legitimately passes
+  // near far vertices of a non-convex face). Otherwise a feature
+  // has been overrun and the offset would need trimming.
+  const segmentDistance = (p, a, b) => {
+    const ab = [b[0] - a[0], b[1] - a[1]];
+    const lengthSq = ab[0] * ab[0] + ab[1] * ab[1];
+    const t = lengthSq > 0
+      ? Math.min(1, Math.max(0,
+        ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / lengthSq))
+      : 0;
+    return Math.hypot(p[0] - (a[0] + ab[0] * t), p[1] - (a[1] + ab[1] * t));
+  };
+  for (const p of inner) {
+    let inside = false;
+    for (let i = 0, j = n - 1; i < n; j = i, i += 1) {
+      const [xi, yi] = ring2D[i];
+      const [xj, yj] = ring2D[j];
+      if ((yi > p[1]) !== (yj > p[1])
+        && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+    if (!inside) return null;
+    for (let i = 0; i < n; i += 1) {
+      if (segmentDistance(p, ring2D[i], ring2D[(i + 1) % n])
+        < amount - 1e-7 * Math.max(1, extent)) return null;
+    }
+  }
+  // Frame quads must not bowtie: each outer->inner quad keeps the
+  // ring's orientation.
+  for (let i = 0; i < n; i += 1) {
+    const j = (i + 1) % n;
+    const quad = [ring2D[i], ring2D[j], inner[j], inner[i]];
+    if (insetSignedArea2D(quad) <= tolerance * tolerance) return null;
+  }
+  return inner;
+};
+
+// Largest inset amount before the inner polygon collapses
+// (inradius for convex faces; first pinch for non-convex), found
+// by bisection on the validity check. 0 for an un-insettable face.
+export const maxInsetAmount = (mesh, faceIndex) => {
+  const frame = insetFaceFrame(mesh, faceIndex);
+  if (!frame || !insetIsSimple2D(
+    frame.ring2D, 1e-9 * Math.max(1, frame.extent),
+  )) return 0;
+  let lo = 0;
+  let hi = frame.extent;
+  for (let step = 0; step < 60; step += 1) {
+    const mid = (lo + hi) / 2;
+    if (insetInnerRing2D(frame, mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+};
+
+// Inset a face by `amount` metres: a new inner ring, offset
+// inward in the face plane, joined to the untouched outer ring by
+// coplanar frame quads. Nothing extrudes — the inner face is
+// ready to scale/extrude (window frame, then glass). The inner
+// face and frame inherit the source face's material. Returns
+// { mesh, innerFaceIndex, frameFaceIndices, amount, maxAmount },
+// or null when the face is non-planar/degenerate or the amount
+// would collapse it (amount >= maxAmount).
+export const insetFace = (mesh, faceIndex, amount) => {
+  const frame = insetFaceFrame(mesh, faceIndex);
+  if (!frame) return null;
+  const inner2D = insetInnerRing2D(frame, amount);
+  if (!inner2D) return null;
+  const next = cloneMesh(mesh);
+  const innerRing = inner2D.map(([x, y]) => {
+    next.vertices.push(frame.origin.map(
+      (c, axis) => c + frame.u[axis] * x + frame.v[axis] * y,
+    ));
+    return next.vertices.length - 1;
+  });
+  const outer = frame.face;
+  const frameFaces = outer.map((a, i) => {
+    const j = (i + 1) % outer.length;
+    return [a, outer[j], innerRing[j], innerRing[i]];
+  });
+  const material = next.faceMaterials[faceIndex];
+  next.faces.splice(faceIndex, 1, innerRing, ...frameFaces);
+  next.faceMaterials.splice(
+    faceIndex, 1,
+    ...Array.from({ length: frameFaces.length + 1 }, () => material),
+  );
+  return {
+    mesh: next,
+    innerFaceIndex: faceIndex,
+    frameFaceIndices: frameFaces.map((_, i) => faceIndex + 1 + i),
+    amount,
+    maxAmount: maxInsetAmount(mesh, faceIndex),
+  };
+};
+
+// Inset several faces of one mesh by the same amount (marquee
+// selection), each individually. Applied highest-index-first so
+// earlier face indices stay valid while later faces expand.
+// All-or-nothing: returns null (mesh untouched) if any face
+// refuses. Returns { mesh, innerFaceIndices } in input order.
+export const insetFaces = (mesh, faceIndices, amount) => {
+  const unique = [...new Set(faceIndices)];
+  if (!unique.length) return null;
+  let next = mesh;
+  for (const faceIndex of [...unique].sort((a, b) => b - a)) {
+    const result = insetFace(next, faceIndex, amount);
+    if (!result) return null;
+    next = result.mesh;
+  }
+  // Each inset expands its face into 1 + ring-length faces, so an
+  // inner face's final index is its original index plus the frame
+  // faces inserted by insets of lower-indexed faces.
+  return {
+    mesh: next,
+    innerFaceIndices: unique.map((faceIndex) => faceIndex + unique
+      .filter((other) => other < faceIndex)
+      .reduce((sum, other) => sum + mesh.faces[other].length, 0)),
+  };
+};
+
 // --- Extrude face -------------------------------------------------------------
 
 // Extrude a face along its outward normal by `distance` (negative pushes
@@ -571,6 +865,28 @@ export const extrudeFace = (mesh, faceIndex, distance) => {
       () => next.faceMaterials[faceIndex]),
   );
   return { mesh: next, capFaceIndex: faceIndex };
+};
+
+// Extrude several faces of one mesh by the same distance, each
+// along its own normal (marquee selection / extrude arrow).
+// Applied highest-index-first so earlier indices stay valid.
+// Returns { mesh, capFaceIndices } in input order, or null for a
+// zero distance / empty set. Adjacent faces extrude independently
+// (each gains its own walls), like Blender's individual faces.
+export const extrudeFaces = (mesh, faceIndices, distance) => {
+  const unique = [...new Set(faceIndices)];
+  if (!unique.length || !distance) return null;
+  let next = mesh;
+  for (const faceIndex of [...unique].sort((a, b) => b - a)) {
+    if (!next.faces[faceIndex]) return null;
+    next = extrudeFace(next, faceIndex, distance).mesh;
+  }
+  return {
+    mesh: next,
+    capFaceIndices: unique.map((faceIndex) => faceIndex + unique
+      .filter((other) => other < faceIndex)
+      .reduce((sum, other) => sum + mesh.faces[other].length, 0)),
+  };
 };
 
 // --- Vertex / edge pulling ----------------------------------------------------

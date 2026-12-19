@@ -18,18 +18,21 @@ import {
   elementTargets,
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
   bakeMask, bakeAllMasks, isMask,
-  cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
+  cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds, worldMatrix,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
 } from '../model/reference.js';
 import {
   splitFace, extrudeFace, dissolveEdges, deleteFaces,
+  insetFaces, maxInsetAmount, extrudeFaces,
 } from '../model/operations.js';
 import {
   applyMaterialToSelection, createMaterial, deleteMaterial,
   duplicateMaterial, ensureSceneMaterials, updateMaterial,
 } from '../model/materials.js';
+import { faceCenter, faceNormal } from '../model/mesh-data.js';
+import { transformDirection, transformPoint } from '../model/mat4.js';
 
 export const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
 export const MODES = ['object', 'vertex', 'edge', 'face'];
@@ -38,7 +41,7 @@ export const MODE_HINTS = {
   object: 'Object mode — C cleave',
   vertex: 'Vertex mode — active object only',
   edge: 'Edge mode',
-  face: 'Face mode — S split · X extrude · C cleave',
+  face: 'Face mode — S split · X extrude · I inset · C cleave',
 };
 
 // Selection: `nodes` (object/group/reference ids) plus `elements`,
@@ -75,6 +78,15 @@ export class Store extends EventTarget {
     this.grid = { cell: 1, snap: true };
     this.showNormals = false; // face-normal arrows (toolbar checkbox)
     this.extrudeDistance = 1;
+    this.insetDistance = 0.25; // last inset amount (m), exact field
+    // Armed inset preview: { targets, amount, maxAmount, snapshot,
+    // selection } — scene shows the preview transiently; click/
+    // Enter commits as one undo step, Escape restores snapshot.
+    this.insetArmed = null;
+    // Extrude arrow drag preview: { targets, centroid, normal,
+    // distance, snapshot, selection } or null. The arrow itself
+    // shows whenever faces are selected in Face mode.
+    this.extrudeDrag = null;
     this.cleaveArmed = false; // C / Cleave button arms the cleave tool
     this.cleaveFaceTarget = null; // {nodeId, index} captured at arm (Face mode)
     this.cleavePoint = null; // first placed edge point {a, b, t}, awaiting second
@@ -110,6 +122,17 @@ export class Store extends EventTarget {
     if (this.cleaveArmed && (kind === 'scene' || kind === 'selection')) {
       this.disarmCleave();
     }
+    // Same for an armed inset preview, except its own preview
+    // emits (flagged) — an outside scene/selection change cancels
+    // the preview instead of committing stale face indices.
+    if (this.insetArmed && !this.applyingInsetPreview
+      && (kind === 'scene' || kind === 'selection')) {
+      this.cancelInset();
+    }
+    if (this.extrudeDrag && !this.applyingExtrudePreview
+      && (kind === 'scene' || kind === 'selection')) {
+      this.cancelExtrudeDrag();
+    }
     this.dispatchEvent(new CustomEvent('change', { detail: { kind } }));
   }
 
@@ -127,6 +150,8 @@ export class Store extends EventTarget {
 
   setMode(mode) {
     if (!MODES.includes(mode) || mode === this.mode) return;
+    this.cancelInset();
+    this.cancelExtrudeDrag();
     this.disarmCleave();
     this.mode = mode;
     this.selection = makeSelection(this.selection.nodes);
@@ -155,7 +180,7 @@ export class Store extends EventTarget {
     const next = ['move', 'rotate', 'scale'].includes(mode) ? mode : null;
     const value = next === this.gizmoMode ? null : next;
     if (value === this.gizmoMode) return;
-    if (value) this.disarmCleave();
+    if (value) { this.disarmCleave(); this.cancelInset(); this.cancelExtrudeDrag(); }
     this.gizmoMode = value;
     this.emit('gizmo');
     this.setStatus(value
@@ -398,6 +423,8 @@ export class Store extends EventTarget {
   }
 
   undo() {
+    if (this.insetArmed) this.cancelInset();
+    if (this.extrudeDrag) this.cancelExtrudeDrag();
     if (!this.undoStack.length) return;
     this.redoStack.push(serializeScene(this.scene));
     this.scene = deserializeScene(this.undoStack.pop());
@@ -409,6 +436,8 @@ export class Store extends EventTarget {
   }
 
   redo() {
+    if (this.insetArmed) this.cancelInset();
+    if (this.extrudeDrag) this.cancelExtrudeDrag();
     if (!this.redoStack.length) return;
     this.undoStack.push(serializeScene(this.scene));
     this.scene = deserializeScene(this.redoStack.pop());
@@ -646,26 +675,350 @@ export class Store extends EventTarget {
   }
 
   extrudeSelectedFace() {
-    const face = this.selection.face;
-    if (!face) {
-      this.setStatus(this.selection.elements.length > 1
-        ? 'Extrude works on a single face — select just one'
-        : 'Select a face first (Face mode), then Extrude');
+    const faces = this.selection.elements.filter((el) => el.kind === 'face');
+    if (!faces.length) {
+      this.setStatus('Select a face first (Face mode), then Extrude');
       return;
     }
+    const targets = this.faceTargets(faces);
     try {
-      const { capFaceIndex } = this.mutate((scene) => {
-        const result = extrudeFace(
-          scene.nodes[face.nodeId].mesh, face.index, this.extrudeDistance,
-        );
-        scene.nodes[face.nodeId].mesh = result.mesh;
-        return result;
+      const caps = this.mutate((scene) => {
+        const selected = [];
+        for (const { nodeId, indices } of targets) {
+          const result = extrudeFaces(
+            scene.nodes[nodeId].mesh, indices, this.extrudeDistance,
+          );
+          scene.nodes[nodeId].mesh = result.mesh;
+          selected.push(...result.capFaceIndices.map(
+            (index) => ({ kind: 'face', nodeId, index }),
+          ));
+        }
+        return selected;
       });
-      this.selectElement('face', { nodeId: face.nodeId, index: capFaceIndex });
-      this.setStatus(`Extruded ${this.extrudeDistance}m along the face normal`);
+      this.selectElements(caps);
+      this.setStatus(
+        `Extruded ${faces.length} face${faces.length === 1 ? '' : 's'} `
+        + `${this.extrudeDistance}m along the face normal`,
+      );
     } catch (error) {
       this.setStatus(error.message);
     }
+  }
+
+  // Selected faces grouped by owning object.
+  faceTargets(faces = this.selection.elements.filter(
+    (el) => el.kind === 'face',
+  )) {
+    const byNode = new Map();
+    for (const el of faces) {
+      if (!byNode.has(el.nodeId)) byNode.set(el.nodeId, []);
+      byNode.get(el.nodeId).push(el.index);
+    }
+    return [...byNode.entries()].map(([nodeId, indices]) => ({
+      nodeId, indices,
+    }));
+  }
+
+  // Extrude arrow placement: average world centroid + average
+  // world normal of the selected faces, or null when the arrow
+  // shouldn't show (not Face mode, no faces, another tool armed,
+  // or normals cancelling out). During a drag the arrow rides
+  // the cap: centroid + normal * distance.
+  extrudeArrowInfo() {
+    if (this.mode !== 'face' || this.cleaveArmed || this.insetArmed
+      || this.gizmoMode) return null;
+    if (this.extrudeDrag) {
+      const { centroid, normal, distance } = this.extrudeDrag;
+      return {
+        centroid: centroid.map((c, axis) => c + normal[axis] * distance),
+        normal,
+        distance,
+      };
+    }
+    const faces = this.selection.elements.filter((el) => el.kind === 'face');
+    if (!faces.length) return null;
+    const centroid = [0, 0, 0];
+    const normal = [0, 0, 0];
+    for (const el of faces) {
+      const node = this.scene.nodes[el.nodeId];
+      if (node?.kind !== 'object' || !node.mesh.faces[el.index]) return null;
+      const matrix = worldMatrix(this.scene, el.nodeId);
+      const centre = transformPoint(matrix, faceCenter(node.mesh, el.index));
+      const dir = transformDirection(matrix, faceNormal(node.mesh, el.index));
+      const length = Math.hypot(...dir) || 1;
+      for (let axis = 0; axis < 3; axis += 1) {
+        centroid[axis] += centre[axis] / faces.length;
+        normal[axis] += dir[axis] / length / faces.length;
+      }
+    }
+    const length = Math.hypot(...normal);
+    if (!(length > 1e-6)) return null;
+    return {
+      centroid,
+      normal: normal.map((c) => c / length),
+      distance: 0,
+    };
+  }
+
+  // Begin an extrude-arrow drag: snapshot for preview rebuilds
+  // and Escape-cancel. Topology is created on first movement.
+  beginExtrudeDrag() {
+    const info = this.extrudeArrowInfo();
+    if (!info || this.extrudeDrag) return null;
+    this.extrudeDrag = {
+      targets: this.faceTargets(),
+      centroid: info.centroid,
+      normal: info.normal,
+      distance: 0,
+      snapshot: JSON.parse(JSON.stringify(this.scene)),
+      selection: JSON.parse(JSON.stringify(this.selection)),
+    };
+    this.emit('extrude');
+    return this.extrudeDrag;
+  }
+
+  // Live preview at a drag distance (negative pushes inward).
+  // Rebuilt from the snapshot each time; distance 0 shows the
+  // original faces (no degenerate zero-depth walls).
+  setExtrudeDragDistance(distance) {
+    const drag = this.extrudeDrag;
+    if (!drag || !Number.isFinite(distance)) return false;
+    const scene = JSON.parse(JSON.stringify(drag.snapshot));
+    const caps = [];
+    if (distance !== 0) {
+      for (const { nodeId, indices } of drag.targets) {
+        const result = extrudeFaces(scene.nodes[nodeId].mesh, indices, distance);
+        if (!result) return false;
+        scene.nodes[nodeId].mesh = result.mesh;
+        caps.push(...result.capFaceIndices.map(
+          (index) => ({ kind: 'face', nodeId, index }),
+        ));
+      }
+    }
+    drag.distance = distance;
+    this.applyingExtrudePreview = true;
+    this.scene = scene;
+    if (caps.length) this.selectElements(caps);
+    else this.selection = JSON.parse(JSON.stringify(drag.selection));
+    this.emit('scene');
+    this.emit('extrude');
+    this.applyingExtrudePreview = false;
+    this.setStatus(
+      `Extrude ${distance >= 0 ? '+' : ''}${distance.toFixed(3)}m `
+      + '— release commits, Escape cancels',
+    );
+    return true;
+  }
+
+  commitExtrudeDrag() {
+    const drag = this.extrudeDrag;
+    if (!drag) return null;
+    const { distance, snapshot } = drag;
+    this.extrudeDrag = null;
+    this.emit('extrude');
+    if (!distance) {
+      this.scene = snapshot;
+      this.selection = drag.selection;
+      this.emit('scene');
+      this.emit('selection');
+      return null;
+    }
+    this.extrudeDistance = distance;
+    this.undoStack.push(serializeScene(snapshot));
+    if (this.undoStack.length > 100) this.undoStack.shift();
+    this.redoStack = [];
+    this.emit('scene');
+    this.emit('selection');
+    this.emit('history');
+    const count = drag.targets.reduce(
+      (sum, target) => sum + target.indices.length, 0,
+    );
+    this.setStatus(
+      `Extruded ${count} face${count === 1 ? '' : 's'} `
+      + `${distance >= 0 ? '+' : ''}${distance.toFixed(3)}m`,
+    );
+    return { distance, faces: count };
+  }
+
+  cancelExtrudeDrag() {
+    const drag = this.extrudeDrag;
+    if (!drag) return false;
+    this.extrudeDrag = null;
+    this.scene = drag.snapshot;
+    this.selection = drag.selection;
+    this.emit('scene');
+    this.emit('selection');
+    this.emit('extrude');
+    return true;
+  }
+
+  setInsetDistance(distance) {
+    if (!Number.isFinite(distance) || distance <= 0) return;
+    this.insetDistance = distance;
+    if (this.insetArmed) this.setInsetAmount(distance);
+    else this.emit('grid'); // tool panel re-renders its inputs
+  }
+
+  // Selected faces grouped by owning object, or null + status
+  // when inset can't run (wrong mode / no face selected).
+  insetTargets() {
+    if (this.mode !== 'face') {
+      this.setStatus('Inset works in Face mode');
+      return null;
+    }
+    const faces = this.selection.elements.filter((el) => el.kind === 'face');
+    if (!faces.length) {
+      this.setStatus('Select a face first (Face mode), then Inset (I)');
+      return null;
+    }
+    return this.faceTargets(faces);
+  }
+
+  // Arm interactive inset: preview at the current distance,
+  // mouse drag adjusts the amount, click/Enter commits, Escape
+  // cancels. Multi-face selections inset each face individually.
+  armInset() {
+    if (this.insetArmed) return true;
+    const targets = this.insetTargets();
+    if (!targets) return false;
+    let maxAmount = Infinity;
+    for (const { nodeId, indices } of targets) {
+      const node = this.scene.nodes[nodeId];
+      if (node?.kind !== 'object') {
+        this.setStatus('Inset needs an object face');
+        return false;
+      }
+      for (const index of indices) {
+        maxAmount = Math.min(maxAmount, maxInsetAmount(node.mesh, index));
+      }
+    }
+    if (!(maxAmount > 0)) {
+      this.setStatus('Inset refused — face is non-planar or degenerate');
+      return false;
+    }
+    this.disarmCleave();
+    this.cancelExtrudeDrag();
+    if (this.gizmoMode) {
+      this.gizmoMode = null;
+      this.emit('gizmo');
+    }
+    this.insetArmed = {
+      targets,
+      amount: 0,
+      maxAmount,
+      snapshot: JSON.parse(JSON.stringify(this.scene)),
+      selection: JSON.parse(JSON.stringify(this.selection)),
+    };
+    const amount = Math.min(this.insetDistance, maxAmount * 0.999);
+    this.setInsetAmount(amount);
+    if (this.insetDistance >= maxAmount) {
+      this.setStatus(
+        `Inset clamped to ${amount.toFixed(3)}m — face would collapse`,
+      );
+    }
+    return true;
+  }
+
+  // Update the preview amount (clamped below collapse). The
+  // preview is rebuilt from the arm-time snapshot each time, so
+  // dragging never accumulates geometry.
+  setInsetAmount(amount) {
+    const armed = this.insetArmed;
+    if (!armed || !Number.isFinite(amount)) return false;
+    const clamped = Math.min(Math.max(amount, 0), armed.maxAmount * 0.999);
+    const scene = JSON.parse(JSON.stringify(armed.snapshot));
+    const inner = [];
+    if (clamped > 0) {
+      for (const { nodeId, indices } of armed.targets) {
+        const result = insetFaces(scene.nodes[nodeId].mesh, indices, clamped);
+        if (!result) return false;
+        scene.nodes[nodeId].mesh = result.mesh;
+        inner.push(...result.innerFaceIndices.map(
+          (index) => ({ kind: 'face', nodeId, index }),
+        ));
+      }
+    }
+    armed.amount = clamped;
+    this.insetDistance = clamped || this.insetDistance;
+    this.applyingInsetPreview = true;
+    this.scene = scene;
+    if (inner.length) this.selectElements(inner);
+    this.emit('scene');
+    this.emit('inset');
+    this.applyingInsetPreview = false;
+    this.setStatus(
+      `Inset ${clamped.toFixed(3)}m — drag to adjust, click/Enter commits`,
+    );
+    return true;
+  }
+
+  commitInset() {
+    const armed = this.insetArmed;
+    if (!armed) return null;
+    const { amount, snapshot } = armed;
+    this.insetArmed = null;
+    // Extrude arrow drag preview: { targets, centroid, normal,
+    // distance, snapshot, selection } or null. The arrow itself
+    // shows whenever faces are selected in Face mode.
+    this.extrudeDrag = null;
+    this.emit('inset');
+    if (!(amount > 0)) {
+      this.scene = snapshot;
+      this.selection = armed.selection;
+      this.emit('scene');
+      this.emit('selection');
+      this.setStatus('Inset cancelled');
+      return null;
+    }
+    // One undo step: the arm-time snapshot, serialized like every
+    // other history entry. Preview scene/selection stay as-is —
+    // inner faces remain selected, ready to extrude.
+    this.undoStack.push(serializeScene(snapshot));
+    if (this.undoStack.length > 100) this.undoStack.shift();
+    this.redoStack = [];
+    this.emit('scene');
+    this.emit('selection');
+    this.emit('history');
+    const count = armed.targets.reduce(
+      (sum, target) => sum + target.indices.length, 0,
+    );
+    this.setStatus(
+      `Inset ${count} face${count === 1 ? '' : 's'} by ${amount.toFixed(3)}m`,
+    );
+    return { amount, faces: count };
+  }
+
+  cancelInset() {
+    const armed = this.insetArmed;
+    if (!armed) return false;
+    this.insetArmed = null;
+    // Extrude arrow drag preview: { targets, centroid, normal,
+    // distance, snapshot, selection } or null. The arrow itself
+    // shows whenever faces are selected in Face mode.
+    this.extrudeDrag = null;
+    this.scene = armed.snapshot;
+    this.selection = armed.selection;
+    this.emit('scene');
+    this.emit('selection');
+    this.emit('inset');
+    return true;
+  }
+
+  // Immediate inset at an exact amount (tests / programmatic):
+  // arm + set + commit as one undo step.
+  insetSelectedFaces(amount = this.insetDistance) {
+    if (!this.armInset()) return null;
+    if (amount >= this.insetArmed.maxAmount) {
+      const clamped = this.insetArmed.maxAmount * 0.999;
+      this.setInsetAmount(clamped);
+      const result = this.commitInset();
+      this.setStatus(
+        `Inset clamped to ${clamped.toFixed(3)}m — face would collapse`,
+      );
+      return result;
+    }
+    this.setInsetAmount(amount);
+    return this.commitInset();
   }
 
   // --- cleave -------------------------------------------------------------------
@@ -693,6 +1046,7 @@ export class Store extends EventTarget {
       this.setStatus('Select an object first, then Cleave (C)');
       return false;
     }
+    this.cancelInset();
     if (this.gizmoMode) {
       this.gizmoMode = null;
       this.emit('gizmo');
@@ -1123,6 +1477,7 @@ export class Store extends EventTarget {
 
   importScene(json) {
     const scene = deserializeScene(json); // throws on bad input, scene untouched
+    if (this.insetArmed) this.cancelInset();
     this.beginHistory();
     this.scene = scene;
     this.pruneMaterialSelection();
