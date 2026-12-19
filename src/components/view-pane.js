@@ -9,14 +9,16 @@
 // exposed here (`viewport`, `canvasHost`).
 //
 // Events (bubbling): 'pane-activate', 'pane-view-change',
-// 'pane-render-mode-change', 'pane-zoom' and 'pane-frame', with
-// detail { paneId, view?/renderMode?/factor? }. Clicking anywhere in
-// the pane activates it.
+// 'pane-render-mode-change', 'pane-grid-change', 'pane-zoom' and
+// 'pane-frame', with detail { paneId, view?/renderMode?/visible?/
+// factor? }. Clicking anywhere in the pane activates it.
 
 import { VIEW_DEFS } from '../view/cameras.js';
 import { RENDER_MODES, RENDER_MODE_DEFS } from '../view/render-modes.js';
 import { VIEWS } from '../app/store.js';
-import { VIEW_ICONS, RENDER_MODE_ICONS, PANE_ACTION_ICONS } from './icons.js';
+import {
+  VIEW_ICONS, RENDER_MODE_ICONS, PANE_ACTION_ICONS, GRID_ICON,
+} from './icons.js';
 
 const RENDER_MODE_HINTS = {
   rendered: 'Rendered — lit/shaded, masks cut',
@@ -54,6 +56,13 @@ export class ViewPane extends HTMLElement {
         <div class="pane-header-group" role="group" aria-label="View">${viewButtons}</div>
         <span class="pane-header-separator" aria-hidden="true"></span>
         <div class="pane-header-group" role="group" aria-label="Rendering style">${renderButtons}</div>
+        <span class="pane-header-separator" aria-hidden="true"></span>
+        <div class="pane-header-group" role="group" aria-label="Grid">
+          <sed-tooltip text="Show grid in this pane">
+            <sed-button variant="icon" toggle data-grid-button
+              aria-label="Show grid in this pane">${GRID_ICON}</sed-button>
+          </sed-tooltip>
+        </div>
         <div class="pane-header-right">
           ${actionButtons}
           <span class="pane-active-dot" aria-hidden="true"></span>
@@ -82,6 +91,11 @@ export class ViewPane extends HTMLElement {
         button.blur();
       });
     });
+    const gridButton = this.querySelector('[data-grid-button]');
+    gridButton.addEventListener('click', () => {
+      this.emit('pane-grid-change', { visible: !this.gridVisible });
+      gridButton.blur();
+    });
     this.querySelectorAll('[data-pane-action]').forEach((button) => {
       button.addEventListener('click', () => {
         const action = button.dataset.paneAction;
@@ -93,6 +107,7 @@ export class ViewPane extends HTMLElement {
     // Reflect any view/mode set before the header was built.
     if (this.viewType) this.setViewType(this.viewType);
     if (this.renderMode) this.setRenderMode(this.renderMode);
+    this.setGridVisible(this.gridVisible !== false);
   }
 
   emit(type, detail = {}) {
@@ -118,6 +133,14 @@ export class ViewPane extends HTMLElement {
     this.querySelectorAll?.('[data-render-button]').forEach((button) => {
       button.pressed = button.dataset.renderButton === mode;
     });
+  }
+
+  // Reflect this pane's grid visibility in its header toggle.
+  // Does not emit.
+  setGridVisible(visible) {
+    this.gridVisible = Boolean(visible);
+    const button = this.querySelector?.('[data-grid-button]');
+    if (button) button.pressed = this.gridVisible;
   }
 
   setActive(active) {

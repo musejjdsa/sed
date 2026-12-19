@@ -107,6 +107,12 @@ export const buildMenus = (state) => [
           }),
         ],
       }),
+      sep(),
+      // Perspective floor grid only around the selection
+      // (feathered disc); off = full floor grid.
+      item('toggle-spotlight-grid', 'Spotlight Grid', {
+        kind: 'checkbox', checked: state.spotlightGrid,
+      }),
     ],
   },
 ];
@@ -150,7 +156,9 @@ export const menuStateFromStore = (store) => {
     canBakeMask: Boolean(single
       && ((single.kind === 'object' && single.maskFor) || maskedTarget)),
     showNormals: store.showNormals,
+    // Active pane's grid (per-pane toggles live in pane headers).
     showGrid: store.grid.show !== false,
     snap: store.grid.snap,
+    spotlightGrid: Boolean(store.spotlightGrid),
   };
 };

@@ -101,8 +101,14 @@ export class ModelerApp extends HTMLElement {
     });
     window.addEventListener('beforeunload', () => this.autosaver.flush());
     this.layout = loadLayout();
-    // Before panes/toolbar are built, so first render honours it.
+    // Before panes/toolbar are built, so first render honours them.
     this.store.showNormals = this.layout.showNormals;
+    this.store.spotlightGrid = this.layout.spotlightGrid;
+    // Top-bar/View-menu Grid mirrors the active pane's toggle.
+    this.store.grid = {
+      ...this.store.grid,
+      show: this.layout.gridVisible[this.layout.activePane],
+    };
     this.layoutEl = this.querySelector('[data-pane-layout]');
     this.columnEl = this.querySelector('[data-pane-column]');
     this.panes = this.buildPanes();
@@ -127,6 +133,10 @@ export class ModelerApp extends HTMLElement {
     this.addEventListener('pane-render-mode-change', ({ detail }) => {
       this.activatePane(detail.paneId);
       this.setPaneRenderMode(detail.paneId, detail.renderMode);
+    });
+    this.addEventListener('pane-grid-change', ({ detail }) => {
+      this.activatePane(detail.paneId);
+      this.setPaneGridVisible(detail.paneId, detail.visible);
     });
     this.addEventListener('pane-zoom', ({ detail }) => {
       const pane = this.panes[detail.paneId];
@@ -212,16 +222,22 @@ export class ModelerApp extends HTMLElement {
       element.setViewType(viewType);
       const renderMode = this.layout.renderModes[id];
       element.setRenderMode(renderMode);
+      const gridVisible = this.layout.gridVisible[id];
+      element.setGridVisible(gridVisible);
 
       const rig = new CameraRig();
       rig.setView(viewType);
-      const view = new ThreeView(element.canvasHost, this.store, rig, renderMode);
+      const view = new ThreeView(
+        element.canvasHost, this.store, rig, renderMode, gridVisible,
+      );
       const controller = new Controller(element.viewport, this.store, rig, view, {
         onActivate: () => this.activatePane(id),
         isActive: () => this.layout.activePane === id,
         setView: (newView) => this.setPaneView(id, newView),
       });
-      return { id, element, rig, view, controller, viewType, renderMode };
+      return {
+        id, element, rig, view, controller, viewType, renderMode, gridVisible,
+      };
     });
   }
 
@@ -235,8 +251,9 @@ export class ModelerApp extends HTMLElement {
     this.layout.activePane = id;
     for (const pane of this.panes) pane.element.setActive(pane.id === id);
     // The toolbar highlight follows the active pane's view type
-    // through the store.
+    // through the store, as does its Grid toggle (per-pane state).
     this.store.setView(this.panes[id].viewType);
+    this.syncActiveGridToggle();
     if (changed || force) {
       this.updateStatus(MODE_HINTS[this.store.mode]);
       this.saveLayout();
@@ -268,6 +285,32 @@ export class ModelerApp extends HTMLElement {
     pane.element.setRenderMode(mode);
     pane.view.setRenderMode(mode);
     this.saveLayout();
+  }
+
+  // Grid visibility belongs to the pane (header toggle): ortho
+  // panes draw the view-plane grid, Perspective panes the floor
+  // grid. Persists with the layout.
+  setPaneGridVisible(id, visible) {
+    const pane = this.panes[id];
+    if (!pane) return;
+    const value = Boolean(visible);
+    pane.gridVisible = value;
+    this.layout.gridVisible[id] = value;
+    pane.element.setGridVisible(value);
+    pane.view.setGridVisible(value);
+    if (id === this.layout.activePane) this.syncActiveGridToggle();
+    this.saveLayout();
+  }
+
+  // store.grid.show mirrors the active pane so the top-bar and
+  // View-menu Grid toggles read/act on that pane. Emits 'grid'
+  // (toolbar/menu re-render; onStoreChange sees the layout already
+  // matches and doesn't re-apply).
+  syncActiveGridToggle() {
+    const show = this.layout.gridVisible[this.layout.activePane];
+    if (this.store.grid.show === show) return;
+    this.store.grid = { ...this.store.grid, show };
+    this.store.emit('grid');
   }
 
   // --- separators ---------------------------------------------------------------
@@ -426,6 +469,20 @@ export class ModelerApp extends HTMLElement {
       if (kind === 'scene') this.autosaver.schedule();
       for (const pane of this.panes) pane.view.rebuild();
     } else if (kind === 'grid') {
+      // Top-bar/View-menu Grid toggles store.grid.show: apply it
+      // to the active pane (pane-header toggles set the layout
+      // first, so they don't trip this). Spotlight preference
+      // persists alongside.
+      if (this.store.grid.show
+        !== this.layout.gridVisible[this.layout.activePane]) {
+        this.setPaneGridVisible(
+          this.layout.activePane, this.store.grid.show,
+        );
+      }
+      if (this.layout.spotlightGrid !== this.store.spotlightGrid) {
+        this.layout.spotlightGrid = this.store.spotlightGrid;
+        this.saveLayout();
+      }
       for (const pane of this.panes) pane.view.rebuildGrid();
     } else if (kind === 'gizmo') {
       for (const pane of this.panes) {
@@ -484,18 +541,21 @@ export class ModelerApp extends HTMLElement {
       'toggle-grid': () => store.setGrid({ show: store.grid.show === false }),
       'toggle-snap': () => store.setGrid({ snap: !store.grid.snap }),
       'layout-reset': () => this.resetLayout(),
+      'toggle-spotlight-grid': () => store.setSpotlightGrid(!store.spotlightGrid),
       // theme-dark is already active; theme-light is disabled.
     };
     actions[id]?.();
   }
 
-  // View > Reset Layout: default pane views/render modes/
-  // separators/active pane. Normals + scene are untouched.
+  // View > Reset Layout: default pane views/render modes/grid
+  // visibility/separators/active pane. Normals, spotlight
+  // preference + scene are untouched.
   resetLayout() {
     this.layout = {
       ...this.layout,
       views: [...DEFAULT_LAYOUT.views],
       renderModes: [...DEFAULT_LAYOUT.renderModes],
+      gridVisible: [...DEFAULT_LAYOUT.gridVisible],
       columnFraction: DEFAULT_LAYOUT.columnFraction,
       rowFractions: [...DEFAULT_LAYOUT.rowFractions],
       activePane: DEFAULT_LAYOUT.activePane,
@@ -503,6 +563,7 @@ export class ModelerApp extends HTMLElement {
     this.panes.forEach((pane, id) => {
       this.setPaneView(id, this.layout.views[id]);
       this.setPaneRenderMode(id, this.layout.renderModes[id]);
+      this.setPaneGridVisible(id, this.layout.gridVisible[id]);
     });
     this.applyLayout();
     this.activatePane(this.layout.activePane, { force: true });

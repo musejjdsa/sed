@@ -75,8 +75,14 @@ export class Store extends EventTarget {
     this.view = 'perspective'; // active pane's view; app syncs on startup
     this.mode = 'object';
     this.selection = emptySelection();
+    // `show` mirrors the ACTIVE pane's grid visibility (per-pane
+    // state lives in the layout; modeler-app syncs this so the
+    // top-bar/View-menu Grid toggle acts on the active pane).
     this.grid = { cell: 1, snap: true, show: true };
     this.showNormals = false; // face-normal arrows (View menu toggle)
+    // Preferences > Spotlight Grid: Perspective floor grid only
+    // around the selection (persisted with the layout).
+    this.spotlightGrid = false;
     this.extrudeDistance = 1;
     this.insetDistance = 0.25; // last inset amount (m), exact field
     // Armed inset preview: { targets, amount, maxAmount, snapshot,
@@ -169,6 +175,13 @@ export class Store extends EventTarget {
     if (value === this.showNormals) return;
     this.showNormals = value;
     this.emit('normals');
+  }
+
+  setSpotlightGrid(enabled) {
+    const value = Boolean(enabled);
+    if (value === this.spotlightGrid) return;
+    this.spotlightGrid = value;
+    this.emit('grid'); // panes rebuild grids; app persists it
   }
 
   // --- transform gizmo --------------------------------------------------------

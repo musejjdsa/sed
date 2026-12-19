@@ -80,6 +80,8 @@ test('normalizeLayout falls back per-part and renormalizes rows', () => {
     rowFractions: [1 / 3, 1 / 3, 1 / 3],
     renderModes: ['solids', 'solids', 'solids', 'rendered'],
     showNormals: false,
+    gridVisible: [true, true, true, true],
+    spotlightGrid: false,
   });
   const restored = normalizeLayout({
     views: ['rear', 'bogus', 'front', 'front'], // duplicates allowed

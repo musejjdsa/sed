@@ -58,6 +58,13 @@ export const PANE_ACTION_ICONS = {
     <rect x="9.5" y="9.5" width="5" height="5" fill="currentColor"/>`),
 };
 
+// Pane grid toggle: floor grid in perspective (trapezoid rows
+// converging, centre axis stronger).
+export const GRID_ICON = svg(`
+  <path d="M3 20h18M5.5 15h13M8 10.5h8M12 5v15M7 20L10.5 5M17 20L13.5 5"
+    fill="none" stroke="currentColor" stroke-width="1.5"
+    stroke-linecap="round" stroke-linejoin="round"/>`);
+
 // Reference-plane icons: image frame (outliner), eye / eye-off
 // (visible toggle), padlock closed / open (locked toggle).
 export const REFERENCE_ICON = svg(`

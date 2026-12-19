@@ -23,7 +23,7 @@ import * as THREE from 'three';
 import { edgesOf, faceNormal } from '../model/mesh-data.js';
 import {
   activeVertexObjectIds, frameBoundsWorld, isMask, masksApplyingTo,
-  sceneBoundsWorld, worldMatrix,
+  sceneBoundsWorld, selectionBoundsWorld, worldMatrix,
 } from '../model/scene-model.js';
 import { isReferencePickable, referenceHeight } from '../model/reference.js';
 import { transformPoint, transformDirection } from '../model/mat4.js';
@@ -32,7 +32,8 @@ import {
   occlusionPicking, occlusionEpsilon, orderPickCandidates, visibleFaceHits,
 } from './picking.js';
 import { subtractMeshes } from '../model/csg.js';
-import { buildGrid, disposeObject } from './grid.js';
+import { buildFloorGrid, buildGrid, disposeObject } from './grid.js';
+import { floorGridSpec } from './floor-grid.js';
 import {
   GRID_EXTENT_SCALE, gridViewState, needsGridRebuild,
 } from './grid-coverage.js';
@@ -110,10 +111,13 @@ const buildEdgeGeometry = (mesh) => {
 };
 
 export class ThreeView {
-  constructor(container, store, rig, renderMode = 'rendered') {
+  constructor(container, store, rig, renderMode = 'rendered', gridVisible = true) {
     this.container = container;
     this.store = store;
     this.rig = rig;
+    // This pane's grid toggle (layout-owned, persisted): ortho
+    // view-plane grid or Perspective floor grid.
+    this.gridVisible = gridVisible !== false;
     // 'rendered' | 'solids' | 'wireframe' — this pane only; see
     // render-modes.js. Materials are chosen per mode in rebuild().
     this.renderMode = isRenderMode(renderMode) ? renderMode : 'rendered';
@@ -270,20 +274,36 @@ export class ThreeView {
     });
   }
 
+  setGridVisible(visible) {
+    const value = Boolean(visible);
+    if (value === this.gridVisible) return;
+    this.gridVisible = value;
+    this.rebuildGrid();
+  }
+
+  clearGrid() {
+    if (!this.gridState) return;
+    for (const child of [...this.gridGroup.children]) disposeObject(child);
+    this.gridGroup.clear();
+    this.gridState = null;
+  }
+
   // Rebuild the grid only when the cached one no longer covers the
   // view (grid-coverage.js). This runs on every pan pointermove, so
   // the common case must be a cheap state comparison — rebuilding
   // fresh geometry/materials per move (and leaking the old GPU
-  // buffers) was the jumpy-panning bug. The grid is built covering
-  // GRID_EXTENT_SCALE x the frustum, so ordinary pans reuse it.
+  // buffers) was the jumpy-panning bug. The ortho grid is built
+  // covering GRID_EXTENT_SCALE x the frustum, so ordinary pans
+  // reuse it; the Perspective floor disc is cached on its spec
+  // (centre snapped to the drawn step, so small pans reuse it).
   rebuildGrid() {
-    if (!this.rig.isOrtho || this.store.grid.show === false) {
-      if (this.gridState) {
-        for (const child of [...this.gridGroup.children]) disposeObject(child);
-        this.gridGroup.clear();
-        this.gridState = null;
-      }
+    if (!this.gridVisible) {
+      this.clearGrid();
       this.requestRender();
+      return;
+    }
+    if (!this.rig.isOrtho) {
+      this.rebuildFloorGrid();
       return;
     }
     const next = gridViewState({
@@ -294,12 +314,12 @@ export class ThreeView {
       aspect: this.rig.aspect,
       cell: this.store.grid.cell,
     });
-    if (!needsGridRebuild(this.gridState, next)) {
+    if (this.gridState?.kind === 'ortho'
+      && !needsGridRebuild(this.gridState.state, next)) {
       this.requestRender();
       return;
     }
-    for (const child of [...this.gridGroup.children]) disposeObject(child);
-    this.gridGroup.clear();
+    this.clearGrid();
     const grid = buildGrid({
       def: this.rig.def,
       center: this.rig.center,
@@ -314,7 +334,40 @@ export class ThreeView {
     // (RENDER_ORDER.modelEdges) so grid-aligned edges draw over it.
     grid.traverse((child) => { child.renderOrder = RENDER_ORDER.grid; });
     this.gridGroup.add(grid);
-    this.gridState = next;
+    this.gridState = { kind: 'ortho', state: next };
+    this.requestRender();
+  }
+
+  // Perspective floor grid (XZ at y = 0, floor-grid.js). With
+  // Spotlight Grid on, only the feathered disc around the
+  // selection draws — nothing selected, no grid. Ortho panes are
+  // unaffected by spotlight; their grid is the view-plane grid.
+  rebuildFloorGrid() {
+    const { cell } = this.store.grid;
+    const spec = floorGridSpec({
+      cell,
+      spotlight: this.store.spotlightGrid,
+      bounds: this.store.spotlightGrid
+        ? selectionBoundsWorld(this.store.scene, this.store.selection)
+        : null,
+      orbitTarget: this.rig.orbitTarget.toArray(),
+      orbitRadius: this.rig.orbitRadius,
+    });
+    if (!spec) {
+      this.clearGrid();
+      this.requestRender();
+      return;
+    }
+    const key = JSON.stringify([spec, cell]);
+    if (this.gridState?.kind === 'floor' && this.gridState.key === key) {
+      this.requestRender();
+      return;
+    }
+    this.clearGrid();
+    const grid = buildFloorGrid(spec, cell);
+    grid.traverse((child) => { child.renderOrder = RENDER_ORDER.grid; });
+    this.gridGroup.add(grid);
+    this.gridState = { kind: 'floor', key };
     this.requestRender();
   }
 

@@ -56,7 +56,7 @@ export class ViewToolbar extends HTMLElement {
       <div class="toolbar-group" role="group" aria-label="Transform">${gizmoButtons}</div>
       <div class="toolbar-group toolbar-grid" role="group" aria-label="Grid">
         <sed-checkbox data-grid-show ${store.grid.show !== false ? 'checked' : ''}
-          title="Show grid">Grid</sed-checkbox>
+          title="Show grid in active pane">Grid</sed-checkbox>
         <sed-checkbox data-grid-snap ${store.grid.snap ? 'checked' : ''}
           title="Snap dragging to grid">Snap</sed-checkbox>
         <label class="toolbar-cell" title="Grid cell size (m)">

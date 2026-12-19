@@ -28,7 +28,14 @@ export const DEFAULT_LAYOUT = Object.freeze({
   columnFraction: 0.5, // left column share of the width
   rowFractions: Object.freeze([1 / 3, 1 / 3, 1 / 3]), // left column heights
   renderModes: DEFAULT_RENDER_MODES, // per pane: solids x3 + rendered
-  showNormals: false, // face-normal arrows (toolbar checkbox)
+  showNormals: false, // face-normal arrows (View menu toggle)
+  // Per-pane grid visibility (pane-header toggle): ortho panes
+  // draw their view-plane grid, Perspective panes the XZ floor
+  // grid. All on by default, Perspective included.
+  gridVisible: Object.freeze([true, true, true, true]),
+  // Preferences > Spotlight Grid: Perspective floor grid only
+  // around the selection. Off by default (full floor grid).
+  spotlightGrid: false,
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -114,6 +121,8 @@ export const normalizeLayout = (raw, validViews) => {
     rowFractions: [...DEFAULT_LAYOUT.rowFractions],
     renderModes: [...DEFAULT_LAYOUT.renderModes],
     showNormals: DEFAULT_LAYOUT.showNormals,
+    gridVisible: [...DEFAULT_LAYOUT.gridVisible],
+    spotlightGrid: DEFAULT_LAYOUT.spotlightGrid,
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -139,6 +148,16 @@ export const normalizeLayout = (raw, validViews) => {
   fallback.renderModes = normalizeRenderModes(raw.renderModes);
   if (typeof raw.showNormals === 'boolean') {
     fallback.showNormals = raw.showNormals;
+  }
+  // Layouts saved before per-pane grids / spotlight existed have
+  // neither field: grids default on, spotlight off.
+  if (Array.isArray(raw.gridVisible)) {
+    fallback.gridVisible = fallback.gridVisible.map((visible, i) => (
+      typeof raw.gridVisible[i] === 'boolean' ? raw.gridVisible[i] : visible
+    ));
+  }
+  if (typeof raw.spotlightGrid === 'boolean') {
+    fallback.spotlightGrid = raw.spotlightGrid;
   }
   return fallback;
 };
