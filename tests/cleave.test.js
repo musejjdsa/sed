@@ -10,7 +10,8 @@ import { Store } from '../src/app/store.js';
 import {
   cleavePlaneFromLine, planeDistance, nearestVertexSnap,
   snapCleaveEndpoint, halfSpaceBoxMesh, nearestPointOnSegment2D,
-  nearestEdgePoint2D, snapEdgeParameter, clipMeshByPlane,
+  nearestEdgePoint2D, snapEdgeParameter, alignmentSnapEdgeParameter,
+  clipMeshByPlane,
 } from '../src/model/cleave.js';
 import { cleaveFace, cleaveFaceBetween } from '../src/model/operations.js';
 import {
@@ -600,4 +601,74 @@ test('store cleave: object cut selects cleaved-off half; miss keeps history', ()
   assert.equal(store.scene.nodes[result.resultIds[0]], undefined,
     'undo removes the piece');
   assert.ok(close(signedVolume(store.scene.nodes[cube].mesh), 8));
+});
+
+
+test('alignment snap: match X/Y of a vertex on another edge', () => {
+  // Ghost rides the top edge of a front face, a=[-1,1,1] ->
+  // b=[1,1,1] (screen 0..200 px). A vertex on another edge at
+  // x=0.25: matching X solves t=(0.25+1)/2=0.625. Y is constant
+  // along this edge, so Y candidates never apply.
+  const base = {
+    a: [-1, 1, 1], b: [1, 1, 1], ax: 0, ay: 0, bx: 200, by: 0,
+    axes: [0, 1], edgeIndices: [6, 7],
+  };
+  const vertices = [
+    { index: 6, world: [-1, 1, 1], x: 0, y: 0, face: true },
+    { index: 7, world: [1, 1, 1], x: 200, y: 0, face: true },
+    { index: 9, world: [0.25, -1, 1], x: 125, y: 200, face: true },
+  ];
+  const snap = alignmentSnapEdgeParameter({ ...base, t: 0.6, vertices });
+  assert.ok(snap);
+  assert.ok(close(snap.t, 0.625));
+  assert.equal(snap.axis, 0);
+  assert.equal(snap.value, 0.25);
+  assert.equal(snap.vertexIndex, 9);
+  // Outside the screen threshold: no snap (ghost at t=0.2 is
+  // 85px from the alignment point).
+  assert.equal(alignmentSnapEdgeParameter({ ...base, t: 0.2, vertices }), null);
+  // Same-edge vertices never source a snap: endpoints excluded,
+  // and a split vertex lying ON the segment is excluded too,
+  // even though its X would match nearby.
+  const onEdge = [
+    ...vertices.slice(0, 2),
+    { index: 12, world: [0.2, 1, 1], x: 120, y: 0, face: true },
+  ];
+  assert.equal(alignmentSnapEdgeParameter({ ...base, t: 0.6, vertices: onEdge }), null);
+});
+
+test('alignment snap: vertical edge matches Y; face vertices win ties', () => {
+  // Right edge a=[1,-1,1] -> b=[1,1,1], screen vertical.
+  // Matching Y=0.5 of another-edge vertex solves t=0.75.
+  const snap = alignmentSnapEdgeParameter({
+    a: [1, -1, 1], b: [1, 1, 1], t: 0.72,
+    ax: 200, ay: 200, bx: 200, by: 0,
+    axes: [0, 1], edgeIndices: [5, 6],
+    vertices: [
+      { index: 4, world: [-1, 0.5, 1], x: 0, y: 50, face: true },
+      { index: 20, world: [1, 0.5, -1], x: 200, y: 50, face: false },
+    ],
+  });
+  assert.ok(snap);
+  assert.ok(close(snap.t, 0.75));
+  assert.equal(snap.axis, 1);
+  assert.equal(snap.vertexIndex, 4, 'face vertex preferred over object vertex');
+});
+
+test('store cleave ghost: shared for all panes, cleared on disarm', () => {
+  const store = new Store();
+  const cube = addBox(store.scene, { name: 'Cube', position: [0, 1, 0] });
+  store.setMode('face');
+  store.selectElement('face', { nodeId: cube, index: 0 });
+  store.armCleave();
+  let events = 0;
+  store.addEventListener('change', ({ detail }) => {
+    if (detail.kind === 'cleave-ghost') events += 1;
+  });
+  store.setCleaveGhost({ a: 4, b: 5, t: 0.5, snap: null });
+  store.setCleaveGhost({ a: 4, b: 5, t: 0.5, snap: null }); // identical
+  assert.equal(events, 1, 'identical republish does not re-emit');
+  assert.deepEqual(store.cleaveGhost, { a: 4, b: 5, t: 0.5, snap: null });
+  store.disarmCleave();
+  assert.equal(store.cleaveGhost, null);
 });

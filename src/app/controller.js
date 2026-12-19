@@ -17,7 +17,7 @@ import {
 import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
 import {
   cleavePlaneFromLine, nearestVertexSnap, snapCleaveEndpoint,
-  snapEdgeParameter,
+  snapEdgeParameter, alignmentSnapEdgeParameter,
 } from '../model/cleave.js';
 import { ClickCycle, mergeHoverCandidate } from '../view/picking.js';
 import { hideCleaveOverlay, showCleaveOverlay } from '../view/cleave-overlay.js';
@@ -72,10 +72,19 @@ export class Controller {
       circle.setAttribute('r', '4');
       return circle;
     });
+    this.cleaveGuideEl = document.createElementNS(svgNs, 'line');
+    this.cleaveGuideEl.setAttribute('class', 'cleave-guide');
+    this.cleaveSnapSourceEl = document.createElementNS(svgNs, 'circle');
+    this.cleaveSnapSourceEl.setAttribute('class', 'cleave-snap-source');
+    this.cleaveSnapSourceEl.setAttribute('r', '3.5');
     this.cleaveGhost = null; // current face-cleave ghost candidate
     this.cleavePointer = null; // last pane pixel while face cleave armed
-    this.cleaveEl.append(this.cleaveLineEl, ...this.cleavePointEls);
-    hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls);
+    this.cleaveEl.append(
+      this.cleaveGuideEl, this.cleaveLineEl,
+      this.cleaveSnapSourceEl, ...this.cleavePointEls,
+    );
+    hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls,
+      [this.cleaveGuideEl, this.cleaveSnapSourceEl]);
     viewportEl.append(this.cleaveEl);
     // Crosshair cursor in every pane while cleave is armed.
     store.addEventListener('change', ({ detail }) => {
@@ -101,10 +110,14 @@ export class Controller {
         if (!store.cleaveArmed) {
           this.clearCleaveOverlay();
         } else if (store.mode === 'face') {
-          // Show the placed marker in every pane; the pane under
-          // the mouse adds the ghost on its next move/click.
-          this.renderFaceCleaveOverlay(null);
+          // Placed + ghost markers show in every pane (ortho
+          // included); the hovered pane publishes the ghost.
+          this.renderFaceCleaveOverlay();
         }
+      }
+      if (detail.kind === 'cleave-ghost' && store.cleaveArmed
+        && store.mode === 'face') {
+        this.renderFaceCleaveOverlay();
       }
     });
 
@@ -116,7 +129,7 @@ export class Controller {
       this.drag = null;
       this.marqueeEl.hidden = true;
       if (store.cleaveArmed && store.mode === 'face') {
-        this.renderFaceCleaveOverlay(null);
+        this.renderFaceCleaveOverlay();
       } else this.clearCleaveOverlay();
     });
     viewportEl.addEventListener('pointerleave', () => {
@@ -124,10 +137,14 @@ export class Controller {
       this.hoverCandidate = null;
       this.view.setHover(null);
       this.view.setGizmoHover(null);
-      if (store.cleaveArmed && store.mode === 'face') {
+      if (store.cleaveArmed && store.mode === 'face' && this.cleavePointer) {
+        // This pane owned the ghost: withdraw it everywhere;
+        // the placed marker stays in all panes.
         this.cleaveGhost = null;
         this.cleavePointer = null;
-        this.renderFaceCleaveOverlay(null); // placed marker stays
+        store.setCleaveGhost(null);
+        this.updateCleaveSnapStatus(null);
+        this.renderFaceCleaveOverlay();
       }
     });
     viewportEl.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
@@ -149,7 +166,8 @@ export class Controller {
   // completion, cancel/Escape, undo/redo and any scene,
   // selection or mode change that disarms the tool.
   clearCleaveOverlay() {
-    hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls);
+    hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls,
+      [this.cleaveGuideEl, this.cleaveSnapSourceEl]);
     this.cleaveGhost = null;
     this.cleavePointer = null;
   }
@@ -350,6 +368,8 @@ export class Controller {
       this.view.project(new THREE.Vector3(...world))
     ));
     showCleaveOverlay(this.cleaveEl);
+    this.cleaveGuideEl.style.display = 'none';
+    this.cleaveSnapSourceEl.style.display = 'none';
     this.cleaveLineEl.style.display = '';
     this.cleaveLineEl.setAttribute('class', 'cleave-line');
     this.cleavePointEls.forEach((el) => {
@@ -370,16 +390,21 @@ export class Controller {
   // --- two-point face cleave ------------------------------------------------------
   // Ghost candidate under the cursor: nearest visible edge point
   // of the armed face (view does occlusion), snapped along the
-  // edge — grid increments, or Shift to an existing corner.
+  // edge — grid increments normally; Shift snaps to an existing
+  // corner when near one, else alignment-snaps so one coordinate
+  // matches a vertex on another edge (view-plane axes in ortho,
+  // any axis in Perspective), with guide + status from the snap.
   faceCleaveGhost(px, py, shiftKey) {
     const { store } = this;
     const target = store.cleaveFaceTarget;
     if (!target) return null;
     const hit = this.view.faceCleavePoint(px, py, target.nodeId, target.index);
     if (!hit) return null;
-    const t = snapEdgeParameter({
-      a: hit.worldA.toArray(),
-      b: hit.worldB.toArray(),
+    const a = hit.worldA.toArray();
+    const b = hit.worldB.toArray();
+    let t = snapEdgeParameter({
+      a,
+      b,
       t: hit.t,
       px,
       py,
@@ -392,51 +417,110 @@ export class Controller {
       gridSnap: store.grid.snap,
       shiftKey,
     });
+    let snap = null;
+    if (shiftKey) {
+      const corner = Math.hypot(px - hit.ax, py - hit.ay) <= 24
+        || Math.hypot(px - hit.bx, py - hit.by) <= 24;
+      if (!corner) {
+        snap = alignmentSnapEdgeParameter({
+          a,
+          b,
+          t: hit.t,
+          ax: hit.ax,
+          ay: hit.ay,
+          bx: hit.bx,
+          by: hit.by,
+          // Occlusion-consistent like the ghost itself: in
+          // Solids/Rendered only directly visible vertices source
+          // an alignment; Wireframe snaps through.
+          vertices: (hit.vertices ?? [])
+            .filter((vertex) => !vertex.behind
+              && this.view.isPointVisible(vertex.world, target.nodeId))
+            .map((vertex) => ({ ...vertex, world: vertex.world.toArray() })),
+          axes: this.rig.isOrtho
+            ? [this.rig.def.uAxis, this.rig.def.vAxis] : [0, 1, 2],
+          edgeIndices: [hit.a, hit.b],
+        });
+        if (snap) t = snap.t;
+      }
+    }
     const world = hit.worldA.clone().lerp(hit.worldB, t);
     const screen = this.view.project(world);
     return {
-      a: hit.a, b: hit.b, t, x: screen.x, y: screen.y, world,
+      a: hit.a, b: hit.b, t, x: screen.x, y: screen.y, world, snap,
     };
   }
 
-  // Screen position of the placed first point in this pane, or
-  // null when none is placed / it projects behind the camera.
-  placedCleaveScreen() {
-    const { store } = this;
-    if (!store.cleavePoint || !store.cleaveFaceTarget) return null;
-    const verts = this.view.worldVertices(store.cleaveFaceTarget.nodeId);
-    const { a, b, t } = store.cleavePoint;
-    if (!verts[a] || !verts[b]) return null;
-    const world = verts[a].clone().lerp(verts[b], t);
-    // The placed marker obeys the same occlusion rule as the
-    // ghost: hidden in panes where its edge is behind the object.
-    if (!this.view.isPointVisible(world, store.cleaveFaceTarget.nodeId)) {
-      return null;
-    }
-    const screen = this.view.project(world);
-    return screen.behind ? null : screen;
+  // Publish this pane's ghost to the store (all panes draw it)
+  // and reflect any Shift alignment snap in the status bar.
+  publishFaceCleaveGhost(ghost) {
+    this.cleaveGhost = ghost;
+    this.store.setCleaveGhost(ghost);
+    this.updateCleaveSnapStatus(ghost);
+    this.renderFaceCleaveOverlay();
   }
 
-  // Draw ghost (hollow) and/or placed (solid) markers, with the
-  // dotted chord between them once the first point is placed.
-  renderFaceCleaveOverlay(ghost) {
-    const placed = this.placedCleaveScreen();
+  updateCleaveSnapStatus(ghost) {
+    const { store } = this;
+    if (ghost?.snap) {
+      const axis = 'XYZ'[ghost.snap.axis];
+      const value = Number(ghost.snap.value.toFixed(6));
+      const text = `Snap ${axis} = ${value} (vertex ${ghost.snap.vertexIndex})`;
+      if (store.status !== text) store.setStatus(text);
+    } else if (store.status.startsWith('Snap ')) {
+      store.setStatus(store.cleavePoint
+        ? 'Cleave: click a point on another edge'
+        : 'Cleave: click a point on a face edge');
+    }
+  }
+
+  // Screen position of an edge point {a, b, t} on the armed face
+  // in THIS pane, or null behind the camera. Markers draw in
+  // every pane regardless of occlusion (dimmed when occluded) —
+  // the vertex must be visible in ortho panes too, where its
+  // edge is often edge-on or behind the solid from that side.
+  cleavePointScreen(point) {
+    const { store } = this;
+    if (!point || !store.cleaveFaceTarget) return null;
+    const verts = this.view.worldVertices(store.cleaveFaceTarget.nodeId);
+    if (!verts[point.a] || !verts[point.b]) return null;
+    const world = verts[point.a].clone().lerp(verts[point.b], point.t);
+    const screen = this.view.project(world);
+    if (screen.behind) return null;
+    return {
+      ...screen,
+      occluded: !this.view.isPointVisible(
+        world, store.cleaveFaceTarget.nodeId,
+      ),
+    };
+  }
+
+  // Draw ghost (hollow) and/or placed (solid) markers, the
+  // dotted chord between them, and the Shift alignment guide to
+  // the source vertex — in every pane, from the shared store
+  // ghost, so ortho panes track the hovered pane live.
+  renderFaceCleaveOverlay() {
+    const { store } = this;
+    const placed = this.cleavePointScreen(store.cleavePoint);
+    const ghost = this.cleavePointScreen(store.cleaveGhost);
     const [placedEl, ghostEl] = this.cleavePointEls;
     if (!placed && !ghost) {
-      hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls);
+      hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls,
+        [this.cleaveGuideEl, this.cleaveSnapSourceEl]);
       return;
     }
     showCleaveOverlay(this.cleaveEl);
     const show = (el, point, className, r) => {
       el.style.display = point ? '' : 'none';
       if (!point) return;
-      el.setAttribute('class', className);
+      el.setAttribute('class',
+        point.occluded ? `${className} cleave-occluded` : className);
       el.setAttribute('r', String(r));
       el.setAttribute('cx', point.x);
       el.setAttribute('cy', point.y);
     };
-    show(placedEl, placed, 'cleave-point cleave-placed', 4);
-    show(ghostEl, ghost, 'cleave-point cleave-ghost', 5);
+    show(placedEl, placed, 'cleave-point cleave-placed', 5.5);
+    show(ghostEl, ghost, 'cleave-point cleave-ghost', 7);
     if (placed && ghost) {
       this.cleaveLineEl.style.display = '';
       this.cleaveLineEl.setAttribute('class', 'cleave-line cleave-dotted');
@@ -447,20 +531,43 @@ export class Controller {
     } else {
       this.cleaveLineEl.style.display = 'none';
     }
+    // Alignment guide: ghost -> source vertex, distinct colour.
+    const snap = store.cleaveGhost?.snap;
+    let source = null;
+    if (ghost && snap && store.cleaveFaceTarget) {
+      const verts = this.view.worldVertices(store.cleaveFaceTarget.nodeId);
+      if (verts[snap.vertexIndex]) {
+        const projected = this.view.project(verts[snap.vertexIndex]);
+        if (!projected.behind) source = projected;
+      }
+    }
+    if (source) {
+      this.cleaveGuideEl.style.display = '';
+      this.cleaveGuideEl.setAttribute('x1', ghost.x);
+      this.cleaveGuideEl.setAttribute('y1', ghost.y);
+      this.cleaveGuideEl.setAttribute('x2', source.x);
+      this.cleaveGuideEl.setAttribute('y2', source.y);
+      this.cleaveSnapSourceEl.style.display = '';
+      this.cleaveSnapSourceEl.setAttribute('cx', source.x);
+      this.cleaveSnapSourceEl.setAttribute('cy', source.y);
+    } else {
+      this.cleaveGuideEl.style.display = 'none';
+      this.cleaveSnapSourceEl.style.display = 'none';
+    }
   }
 
   // Recompute the ghost after the camera moves (pan/orbit/zoom)
-  // so it stays glued to its edge under the stationary cursor.
+  // so it stays glued to its edge under the stationary cursor;
+  // panes without the cursor just re-project the shared markers.
   refreshFaceCleaveOverlay() {
     const { store } = this;
     if (!store.cleaveArmed || store.mode !== 'face') return;
     if (!this.cleavePointer) {
-      this.renderFaceCleaveOverlay(null);
+      this.renderFaceCleaveOverlay();
       return;
     }
     const { px, py, shiftKey } = this.cleavePointer;
-    this.cleaveGhost = this.faceCleaveGhost(px, py, shiftKey);
-    this.renderFaceCleaveOverlay(this.cleaveGhost);
+    this.publishFaceCleaveGhost(this.faceCleaveGhost(px, py, shiftKey));
   }
 
   // --- transform gizmo ----------------------------------------------------------
@@ -739,18 +846,20 @@ export class Controller {
       const { px, py } = this.view.ndcFromEvent(event);
       if (this.store.mode === 'face') {
         this.cleavePointer = { px, py, shiftKey: event.shiftKey };
-        this.cleaveGhost = this.faceCleaveGhost(px, py, event.shiftKey);
-        if (!this.cleaveGhost) {
+        const ghost = this.faceCleaveGhost(px, py, event.shiftKey);
+        if (!ghost) {
+          this.publishFaceCleaveGhost(null);
           this.store.setStatus('Cleave: no visible edge of the face here');
-          this.renderFaceCleaveOverlay(null);
           return;
         }
-        this.store.placeFaceCleavePoint(this.cleaveGhost);
+        this.cleaveGhost = ghost;
+        this.store.setCleaveGhost(ghost);
+        this.store.placeFaceCleavePoint(ghost);
         // After placing, ghost + dotted line show from the placed
         // point; after a split the tool disarms and hides; after
         // a refusal the first point stays and the ghost remains.
         if (this.store.cleaveArmed) {
-          this.renderFaceCleaveOverlay(this.cleaveGhost);
+          this.renderFaceCleaveOverlay();
         } else {
           // Split completed: no marker may outlive the tool.
           this.clearCleaveOverlay();
@@ -997,8 +1106,9 @@ export class Controller {
         if (store.mode === 'face') {
           const { px, py } = this.view.ndcFromEvent(event);
           this.cleavePointer = { px, py, shiftKey: event.shiftKey };
-          this.cleaveGhost = this.faceCleaveGhost(px, py, event.shiftKey);
-          this.renderFaceCleaveOverlay(this.cleaveGhost);
+          this.publishFaceCleaveGhost(
+            this.faceCleaveGhost(px, py, event.shiftKey),
+          );
         }
         return;
       }
@@ -1188,6 +1298,13 @@ export class Controller {
 
   // --- keyboard -------------------------------------------------------------------
   onKeyDown(event) {
+    // Shift toggles cleave snapping in the HOVERED pane, which
+    // may not be the active pane (hover doesn't activate it).
+    if (event.key === 'Shift' && this.cleavePointer) {
+      this.cleavePointer.shiftKey = true;
+      this.refreshFaceCleaveOverlay();
+      return;
+    }
     // Four controllers listen on window; only the active pane's acts.
     if (this.hooks.isActive && !this.hooks.isActive()) return;
     // Typing in a field / using a drop-down must not trigger app
@@ -1201,11 +1318,6 @@ export class Controller {
     if (inField) return;
     const { store } = this;
     const key = event.key.toLowerCase();
-    if (key === 'shift' && this.cleavePointer) {
-      this.cleavePointer.shiftKey = true;
-      this.refreshFaceCleaveOverlay();
-      return;
-    }
 
     if (event.code === 'Space') {
       this.spaceDown = true;

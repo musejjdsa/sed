@@ -132,6 +132,67 @@ export const snapEdgeParameter = ({
   return Math.min(1, Math.max(0, snapValue(t * length, cell) / length));
 };
 
+// Shift alignment snap for the ghost point: solve the edge
+// parameter where one world coordinate of the new vertex matches
+// the same coordinate of a vertex that is NOT on this edge (the
+// endpoints, and any vertex lying on the segment itself, are
+// excluded — Sampson: match X/Y/Z of a vertex on another edge).
+// `vertices` are the target object's vertices as
+// { index, world, x, y, face } (x/y pane pixels, face = belongs
+// to the cleaved face). `axes` are the coordinates eligible for
+// matching: the view-plane axes in an ortho pane (Front: X or Y),
+// all three in Perspective. A candidate wins when its snapped
+// ghost position is within `thresholdPx` screen pixels of the
+// current ghost position; face vertices get a small priority
+// bonus over other object vertices. Returns
+// { t, axis, value, vertexIndex, dist } or null.
+export const alignmentSnapEdgeParameter = ({
+  a, b, t, ax, ay, bx, by,
+  vertices = [], axes = [0, 1, 2], edgeIndices = [],
+  thresholdPx = 18,
+}) => {
+  const edge = sub(b, a);
+  const lengthSq = dot(edge, edge);
+  if (lengthSq <= 0) return null;
+  const ghostX = ax + (bx - ax) * t;
+  const ghostY = ay + (by - ay) * t;
+  const excluded = new Set(edgeIndices);
+  let best = null;
+  for (const vertex of vertices) {
+    if (excluded.has(vertex.index)) continue;
+    // A vertex lying ON this segment is on the same edge, even
+    // if it isn't an endpoint (split vertices along the edge).
+    const along = dot(sub(vertex.world, a), edge) / lengthSq;
+    if (along > 1e-9 && along < 1 - 1e-9) {
+      const closest = a.map((c, axis) => c + edge[axis] * along);
+      if (Math.hypot(...sub(vertex.world, closest)) <= 1e-7) continue;
+    }
+    for (const axis of axes) {
+      if (Math.abs(edge[axis]) <= 1e-12) continue; // coordinate constant along edge
+      const candidateT = (vertex.world[axis] - a[axis]) / edge[axis];
+      if (candidateT < 0 || candidateT > 1) continue;
+      const x = ax + (bx - ax) * candidateT;
+      const y = ay + (by - ay) * candidateT;
+      const dist = Math.hypot(x - ghostX, y - ghostY);
+      if (dist > thresholdPx) continue;
+      const score = dist + (vertex.face ? 0 : 4);
+      if (!best || score < best.score) {
+        best = {
+          t: candidateT,
+          axis,
+          value: vertex.world[axis],
+          vertexIndex: vertex.index,
+          dist,
+          score,
+        };
+      }
+    }
+  }
+  if (!best) return null;
+  const { score, ...result } = best;
+  return result;
+};
+
 // --- polygon-clipping object cleave -----------------------------------------
 // Object cleave used to subtract a half-space box through the mask
 // CSG, which triangulated EVERY face of both halves. A plane cut

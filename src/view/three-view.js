@@ -1148,6 +1148,17 @@ export class ThreeView {
         world,
         worldA: verts[hit.a],
         worldB: verts[hit.b],
+        // Every vertex of the object (world + pane pixels), for
+        // Shift alignment snapping against vertices on other
+        // edges; `face` marks the cleaved face's own vertices.
+        vertices: verts.map((point, index) => ({
+          index,
+          world: point,
+          x: screen[index].x,
+          y: screen[index].y,
+          behind: screen[index].behind,
+          face: ring.includes(index),
+        })),
       };
     }
     return null;
