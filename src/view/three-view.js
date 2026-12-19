@@ -30,6 +30,8 @@ import {
 } from './grid-coverage.js';
 import { isRenderMode } from './render-modes.js';
 import { normalLinePositions } from './normals.js';
+import { candidatesInRect } from './marquee.js';
+import { elementKey } from '../app/store.js';
 
 const ACCENT = '#ffb454';
 const HOVER = '#ffe1b0';
@@ -518,12 +520,14 @@ export class ThreeView {
       const colors = [];
       const base = new THREE.Color('#dbe4f5');
       const hot = new THREE.Color(ACCENT);
-      // Dots only for the active objects; a stale selection.vertex
-      // or hover on another object simply never enters this loop.
+      // Dots only for the active objects (element owners after a
+      // marquee); hover on another object never enters this loop.
+      const hotVertices = new Set(selection.elements
+        .filter((el) => el.kind === 'vertex').map(elementKey));
       for (const nodeId of this.activeVertexObjectIds()) {
         worldVerts(nodeId).forEach((p, index) => {
           positions.push(p.x, p.y, p.z);
-          const isHot = (selection.vertex?.nodeId === nodeId && selection.vertex.index === index)
+          const isHot = hotVertices.has(elementKey({ kind: 'vertex', nodeId, index }))
             || (this.hover?.kind === 'vertex' && this.hover.nodeId === nodeId
               && this.hover.index === index);
           const c = isHot ? hot : base;
@@ -561,7 +565,9 @@ export class ThreeView {
     // Tube radius scales with zoom so highlights stay a constant screen size.
     const pxWorld = this.rig.isOrtho ? this.rig.frustumHeight / Math.max(this.height, 1) : 0.02;
     if (this.hover?.kind === 'edge') drawEdge(this.hover, HOVER, pxWorld * 2.5);
-    if (selection.edge) drawEdge(selection.edge, ACCENT, pxWorld * 3);
+    for (const el of selection.elements) {
+      if (el.kind === 'edge') drawEdge(el, ACCENT, pxWorld * 3);
+    }
 
     const drawFace = (face, color, opacity) => {
       if (!face || !objectIds.includes(face.nodeId)) return;
@@ -600,7 +606,9 @@ export class ThreeView {
         drawFace(this.hover, HOVER, 0.25);
       }
     }
-    if (selection.face) drawFace(selection.face, ACCENT, 0.4);
+    for (const el of selection.elements) {
+      if (el.kind === 'face') drawFace(el, ACCENT, 0.4);
+    }
   }
 
   // --- picking ------------------------------------------------------------------
@@ -757,6 +765,71 @@ export class ThreeView {
       }
     }
     return best;
+  }
+
+  // Marquee selection in this pane: project candidate points to
+  // pane pixels and keep those inside `rect` (marquee.js). Vertex
+  // mode deliberately considers ALL pickable objects, not just the
+  // active ones — a marquee is an explicit sweep (e.g. all 8 corners
+  // of a cube with nothing selected yet); the owners become the
+  // active objects once selected. Edge = midpoint inside, Face =
+  // centroid inside, Object = mesh centroid inside (reference
+  // planes by their origin, when pickable in this pane).
+  // Returns { elements } or { nodeIds } for the store.
+  marqueeSelect(rect, mode) {
+    const { scene } = this.store;
+    if (mode === 'object') {
+      const candidates = [];
+      for (const nodeId of this.pickableObjectIds()) {
+        const verts = this.worldVertices(nodeId);
+        const centroid = verts.reduce(
+          (acc, p) => acc.add(p), new THREE.Vector3(),
+        ).multiplyScalar(1 / Math.max(verts.length, 1));
+        candidates.push({ nodeId, ...this.project(centroid) });
+      }
+      for (const node of Object.values(scene.nodes)) {
+        if (node.kind !== 'reference') continue;
+        if (!isReferencePickable(node, {
+          mode, perspective: !this.rig.isOrtho,
+        })) continue;
+        const matrix = new THREE.Matrix4()
+          .fromArray(worldMatrix(scene, node.id));
+        const origin = new THREE.Vector3().applyMatrix4(matrix);
+        candidates.push({ nodeId: node.id, ...this.project(origin) });
+      }
+      return { nodeIds: candidatesInRect(candidates, rect).map((c) => c.nodeId) };
+    }
+    const candidates = [];
+    for (const nodeId of this.pickableObjectIds()) {
+      const node = scene.nodes[nodeId];
+      const verts = this.worldVertices(nodeId);
+      const screen = verts.map((p) => this.project(p));
+      if (mode === 'vertex') {
+        screen.forEach((point, index) => candidates.push({
+          element: { kind: 'vertex', nodeId, index }, ...point,
+        }));
+      } else if (mode === 'edge') {
+        for (const [a, b] of edgesOf(node.mesh)) {
+          candidates.push({
+            element: { kind: 'edge', nodeId, a, b },
+            x: (screen[a].x + screen[b].x) / 2,
+            y: (screen[a].y + screen[b].y) / 2,
+            behind: screen[a].behind && screen[b].behind,
+          });
+        }
+      } else if (mode === 'face') {
+        node.mesh.faces.forEach((ring, index) => {
+          const centroid = ring.reduce(
+            (acc, vi) => acc.add(verts[vi]), new THREE.Vector3(),
+          ).multiplyScalar(1 / ring.length);
+          candidates.push({
+            element: { kind: 'face', nodeId, index },
+            ...this.project(centroid),
+          });
+        });
+      }
+    }
+    return { elements: candidatesInRect(candidates, rect).map((c) => c.element) };
   }
 
   // World-space bounds of everything (for Frame), reference plane
