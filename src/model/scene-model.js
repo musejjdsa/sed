@@ -15,7 +15,10 @@
 // the root). All functions are pure-ish: they mutate the scene passed in
 // (the app snapshots via serialize() for undo) and return useful values.
 
-import { compose, multiply, invert, decompose, identity } from './mat4.js';
+import {
+  compose, multiply, invert, decompose, identity,
+  transformPoint, transformDirection,
+} from './mat4.js';
 import {
   createBoxMesh, createSphereMesh, createCylinderMesh, cloneMesh,
   signedVolume,
@@ -210,6 +213,135 @@ export const translateNodeWorld = (scene, id, delta) => {
   m[14] += delta[2];
   setFromWorldMatrix(scene, id, m);
 };
+
+// --- Element / vertex-set transforms -------------------------------------------
+// Inspector position/scale apply to whatever is selected: a vertex,
+// edge or face element, a whole object, or a group. Elements are
+// { kind:'vertex', nodeId, index } | { kind:'edge', nodeId, a, b } |
+// { kind:'face', nodeId, index }. Positions are world coordinates;
+// edits move/scale the shared mesh vertices (adjacent faces follow),
+// converting through the node's world matrix so rotated/grouped
+// objects behave. Scale is a relative factor about the centroid,
+// baked into vertices (nodes carry no scale of their own).
+
+export const elementVertexIndices = (scene, element) => {
+  const node = scene.nodes[element?.nodeId];
+  if (!node || node.kind !== 'object') return [];
+  if (element.kind === 'vertex') {
+    return element.index < node.mesh.vertices.length ? [element.index] : [];
+  }
+  if (element.kind === 'edge') {
+    return [element.a, element.b]
+      .filter((index) => index < node.mesh.vertices.length);
+  }
+  if (element.kind === 'face') return [...(node.mesh.faces[element.index] ?? [])];
+  return [];
+};
+
+// Vertex targets for a node: itself for an object, every descendant
+// object for a group, nothing for a reference plane.
+export const nodeVertexTargets = (scene, id) => {
+  const node = scene.nodes[id];
+  if (!node) return [];
+  if (node.kind === 'object') {
+    return [{
+      nodeId: id,
+      indices: node.mesh.vertices.map((_, index) => index),
+    }];
+  }
+  if (node.kind === 'group') {
+    return descendantsOf(scene, id)
+      .filter((childId) => scene.nodes[childId]?.kind === 'object')
+      .map((childId) => ({
+        nodeId: childId,
+        indices: scene.nodes[childId].mesh.vertices.map((_, index) => index),
+      }));
+  }
+  return [];
+};
+
+export const targetsCentroidWorld = (scene, targets) => {
+  const sum = [0, 0, 0];
+  let count = 0;
+  for (const { nodeId, indices } of targets) {
+    const matrix = worldMatrix(scene, nodeId);
+    const { vertices } = scene.nodes[nodeId].mesh;
+    for (const index of indices) {
+      const world = transformPoint(matrix, vertices[index]);
+      sum[0] += world[0];
+      sum[1] += world[1];
+      sum[2] += world[2];
+      count += 1;
+    }
+  }
+  return count ? sum.map((c) => c / count) : null;
+};
+
+// World centroid of a selected element (vertex: its own position).
+export const elementCentroidWorld = (scene, element) => targetsCentroidWorld(
+  scene,
+  [{ nodeId: element?.nodeId, indices: elementVertexIndices(scene, element) }]
+    .filter((target) => target.indices.length),
+);
+
+// World centroid of a node's mesh vertices (group: all descendants;
+// reference plane: its origin, it has no mesh to average).
+export const nodeCentroidWorld = (scene, id) => (
+  targetsCentroidWorld(scene, nodeVertexTargets(scene, id))
+  ?? (scene.nodes[id] ? worldPosition(scene, id) : null)
+);
+
+// Move an element's vertices by a world-space delta.
+export const moveElementWorld = (scene, element, delta) => {
+  const indices = elementVertexIndices(scene, element);
+  if (!indices.length) return false;
+  const local = transformDirection(
+    invert(worldMatrix(scene, element.nodeId)), delta,
+  );
+  const { vertices } = scene.nodes[element.nodeId].mesh;
+  for (const index of indices) {
+    vertices[index] = vertices[index].map((c, axis) => c + local[axis]);
+  }
+  return true;
+};
+
+// Scale vertex targets about a world centroid along one world axis
+// by `factor` (> 0). Each vertex goes world -> scaled -> local, so
+// rotation/grouping are honoured and a face shrinks in its plane
+// when scaled along in-plane axes. Returns false on a bad factor or
+// empty target set, leaving the scene untouched.
+export const scaleTargetsWorld = (scene, targets, centroid, axis, factor) => {
+  if (!Number.isFinite(factor) || factor <= 0 || !centroid) return false;
+  const usable = targets.filter((target) => target.indices.length);
+  if (!usable.length) return false;
+  for (const { nodeId, indices } of usable) {
+    const matrix = worldMatrix(scene, nodeId);
+    const inverse = invert(matrix);
+    const { vertices } = scene.nodes[nodeId].mesh;
+    for (const index of indices) {
+      const world = transformPoint(matrix, vertices[index]);
+      world[axis] = centroid[axis] + (world[axis] - centroid[axis]) * factor;
+      vertices[index] = transformPoint(inverse, world);
+    }
+  }
+  return true;
+};
+
+export const scaleElementWorld = (scene, element, axis, factor) => scaleTargetsWorld(
+  scene,
+  [{ nodeId: element?.nodeId, indices: elementVertexIndices(scene, element) }],
+  elementCentroidWorld(scene, element),
+  axis,
+  factor,
+);
+
+export const scaleNodeWorld = (scene, id, axis, factor) => scaleTargetsWorld(
+  scene,
+  nodeVertexTargets(scene, id),
+  nodeCentroidWorld(scene, id),
+  axis,
+  factor,
+);
 
 // Group two or more root-level nodes under a new group placed at their
 // centroid. Children keep their exact world transforms. Returns group id.

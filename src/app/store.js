@@ -13,7 +13,8 @@ import {
   createStarterScene, addBox, addSphere, addCylinder, addReference,
   groupNodes, ungroupNode, duplicateNode, deleteNode,
   translateNodeWorld, serializeScene, deserializeScene, descendantsOf, parentOf,
-  activeVertexObjectIds,
+  activeVertexObjectIds, elementCentroidWorld, moveElementWorld,
+  nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, elementVertexIndices,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
@@ -331,7 +332,65 @@ export class Store extends EventTarget {
     });
   }
 
+  // The selected vertex/edge/face element, or null. Inspector
+  // position/scale and Move Up/Down target it when present.
+  selectedElement() {
+    const { vertex, edge, face } = this.selection;
+    if (vertex) return { kind: 'vertex', ...vertex };
+    if (edge) return { kind: 'edge', ...edge };
+    if (face) return { kind: 'face', ...face };
+    return null;
+  }
+
+  // Inspector position edit for an element: fields show the world
+  // centroid, so setting one axis moves the element's vertices by
+  // the difference along that axis. One undo step.
+  setElementPositionAxis(axis, value) {
+    const element = this.selectedElement();
+    if (!element || !Number.isFinite(value)) return false;
+    const centroid = elementCentroidWorld(this.scene, element);
+    if (!centroid) return false;
+    const delta = [0, 0, 0];
+    delta[axis] = value - centroid[axis];
+    if (!delta[axis]) return false;
+    this.mutate((scene) => moveElementWorld(scene, element, delta));
+    return true;
+  }
+
+  // Inspector scale edit: relative factor about the centroid along
+  // one world axis, applied to the selected element, or to the
+  // selected object/group meshes when no element is selected
+  // (reference planes have no scale fields). Baked into vertices.
+  scaleSelectedAxis(axis, factor) {
+    if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return false;
+    const element = this.selectedElement();
+    if (element) {
+      const centroid = elementCentroidWorld(this.scene, element);
+      const targets = [{
+        nodeId: element.nodeId,
+        indices: elementVertexIndices(this.scene, element),
+      }];
+      if (!centroid || !targets[0].indices.length) return false;
+      this.mutate((scene) => scaleTargetsWorld(scene, targets, centroid, axis, factor));
+      return true;
+    }
+    const targets = this.selection.nodes
+      .flatMap((id) => nodeVertexTargets(this.scene, id));
+    if (!targets.length) return false;
+    const centroid = targetsCentroidWorld(this.scene, targets);
+    if (!centroid) return false;
+    this.mutate((scene) => scaleTargetsWorld(scene, targets, centroid, axis, factor));
+    return true;
+  }
+
   moveSelectedWorld(delta) {
+    // A selected element moves alone (its shared vertices pull the
+    // adjacent faces with it); otherwise whole nodes move.
+    const element = this.selectedElement();
+    if (element) {
+      this.mutate((scene) => moveElementWorld(scene, element, delta));
+      return;
+    }
     // Locked reference planes don't move, even when selected via the
     // outliner (a group containing one still moves as a unit).
     const ids = this.selection.nodes.filter((id) => {
