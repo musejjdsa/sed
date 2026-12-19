@@ -11,9 +11,13 @@
 // boxes draw over it and the transparent grid (-1) draws over both;
 // 'behind' below full opacity stays transparent (renderOrder -2)
 // but depth-tests, so the opaque model's depth occludes it. Its
-// border depth-tests too, so it never overlays the model. 'front'
-// (renderOrder 7, no depth test) overlays the model for tracing;
-// 'normal' depth-tests like any transparent object.
+// border depth-tests too, so it never overlays the model. Ordinary
+// object edges are transparent materials at renderOrder 2, so they
+// draw after the grid even when coplanar with it (a grid-aligned
+// cube's edges stay discernible in ortho panes); depth testing
+// still hides edges behind opaque faces and 'normal' reference
+// planes (renderOrder 1, depth-writing). 'front' (renderOrder 7,
+// no depth test) overlays the model for tracing.
 
 import * as THREE from 'three';
 import { edgesOf, faceNormal } from '../model/mesh-data.js';
@@ -37,7 +41,7 @@ import { candidatesInRect } from './marquee.js';
 import { nearestEdgePoint2D } from '../model/cleave.js';
 import { elementKey } from '../app/store.js';
 import {
-  ACCENT, MASK_TINT, edgeOnHoverStyle, elementStyle,
+  ACCENT, MASK_TINT, RENDER_ORDER, edgeOnHoverStyle, elementStyle,
   elementVisualState, objectEdgeColor,
 } from './highlight.js';
 
@@ -129,22 +133,23 @@ export class ThreeView {
 
   // Face + edge materials for one object in this pane's render mode.
   // Selection must read in every mode: accent edges for a selected
-  // object in Object mode, default dark unselected edges elsewhere
-  // (highlight.js), plus
+  // object in Object mode, default dark unselected edges over fills
+  // and subdued slate in Wireframe (highlight.js), plus
   // emissive (rendered) / lightened fill (solids). Wireframe
   // faces use an invisible material — the mesh stays in pickMeshes,
   // so face/vertex/edge picking and dragging are unaffected.
   materialsFor(node, selected, { ghost = false } = {}) {
     if (this.renderMode === 'wireframe') {
       // Accent is reserved for the selected element (Object mode:
-      // the selected object); unselected edges stay the default
-      // dark colour so the selected edge stands out (highlight.js).
+      // the selected object); unselected edges are subdued slate
+      // here — dark-on-dark was indiscernible against the grid and
+      // viewport — so the selected edge still stands out.
       const edgeColor = new THREE.Color(objectEdgeColor({
         selected, ghost, mode: this.store.mode, renderMode: this.renderMode,
       }));
       return {
         face: new THREE.MeshBasicMaterial({ visible: false }),
-        edge: new THREE.LineBasicMaterial({ color: edgeColor }),
+        edge: new THREE.LineBasicMaterial({ color: edgeColor, transparent: true }),
       };
     }
     if (this.renderMode === 'solids') {
@@ -168,7 +173,9 @@ export class ThreeView {
           color: objectEdgeColor({
             selected, ghost, mode: this.store.mode, renderMode: this.renderMode,
           }),
-          transparent: ghost,
+          // Transparent even when not a ghost, purely so the
+          // renderOrder layering above the grid applies.
+          transparent: true,
           opacity: ghost ? 0.9 : 1,
           depthTest: !ghost,
         }),
@@ -189,6 +196,7 @@ export class ThreeView {
         color: objectEdgeColor({
           selected, mode: this.store.mode, renderMode: this.renderMode,
         }),
+        transparent: true, // renderOrder layering above the grid
       }),
     };
   }
@@ -257,8 +265,9 @@ export class ThreeView {
     });
     // renderOrder does not propagate from a Group to its children,
     // so stamp it on the LineSegments themselves: transparent pass,
-    // after 'behind' reference planes (-2), over the opaque model.
-    grid.traverse((child) => { child.renderOrder = -1; });
+    // after 'behind' reference planes, below ordinary object edges
+    // (RENDER_ORDER.modelEdges) so grid-aligned edges draw over it.
+    grid.traverse((child) => { child.renderOrder = RENDER_ORDER.grid; });
     this.gridGroup.add(grid);
     this.gridState = next;
     this.requestRender();
@@ -318,11 +327,17 @@ export class ThreeView {
       edgeGeometry.setAttribute(
         'position', new THREE.Float32BufferAttribute(edgePositions, 3),
       );
-      group.add(new THREE.LineSegments(edgeGeometry, new THREE.LineBasicMaterial({
-        color: objectEdgeColor({
-          selected, mode: this.store.mode, renderMode: this.renderMode,
+      const cutEdges = new THREE.LineSegments(
+        edgeGeometry,
+        new THREE.LineBasicMaterial({
+          color: objectEdgeColor({
+            selected, mode: this.store.mode, renderMode: this.renderMode,
+          }),
+          transparent: true, // renderOrder layering above the grid
         }),
-      })));
+      );
+      cutEdges.renderOrder = RENDER_ORDER.modelEdges;
+      group.add(cutEdges);
     }
     return group;
   }
@@ -394,10 +409,16 @@ export class ThreeView {
       opacity: node.opacity,
       side: node.side === 'both' ? THREE.DoubleSide : THREE.FrontSide,
       depthTest: depth === 'normal' || (depth === 'behind' && !behindOpaque),
-      depthWrite: false,
+      // 'normal' planes write depth so object edges (drawn later,
+      // above the grid) still hide behind a plane in front of them.
+      depthWrite: depth === 'normal',
       toneMapped: false, // blueprint colours stay true
     }));
-    mesh.renderOrder = depth === 'behind' ? -2 : depth === 'front' ? 7 : 1;
+    mesh.renderOrder = depth === 'behind'
+      ? RENDER_ORDER.behindReference
+      : depth === 'front'
+        ? RENDER_ORDER.frontReference
+        : RENDER_ORDER.normalReference;
     mesh.userData.nodeId = node.id;
     if (isReferencePickable(node, {
       mode: this.store.mode, perspective: !this.rig.isOrtho,
@@ -469,13 +490,17 @@ export class ThreeView {
         const materials = this.materialsFor(node, selected, { ghost });
         const mesh = new THREE.Mesh(buildFaceGeometry(node.mesh), materials.face);
         mesh.userData.nodeId = id;
-        if (ghost && this.renderMode === 'solids') mesh.renderOrder = 5;
+        if (ghost && this.renderMode === 'solids') {
+          mesh.renderOrder = RENDER_ORDER.ghostFace;
+        }
         this.pickMeshes.push(mesh);
         const edges = new THREE.LineSegments(
           buildEdgeGeometry(node.mesh),
           materials.edge,
         );
-        if (ghost && this.renderMode === 'solids') edges.renderOrder = 6;
+        edges.renderOrder = ghost && this.renderMode === 'solids'
+          ? RENDER_ORDER.ghostEdges
+          : RENDER_ORDER.modelEdges;
         object.add(mesh, edges);
       }
       return object;
@@ -611,7 +636,7 @@ export class ThreeView {
     // depth to test against, so it draws on top there. Selected
     // edges also get accent endpoint dots (same depth rule) so
     // they read differently from a merely hovered edge and from
-    // the owner's pale edges.
+    // the owner's unselected edges.
     const drawEdge = (edge, color) => {
       if (!edge || !objectIds.includes(edge.nodeId)) return;
       const verts = worldVerts(edge.nodeId);

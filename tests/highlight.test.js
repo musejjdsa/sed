@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  ACCENT, DARK_EDGE, HOVER, SELECTED_HOVER, edgeOnHoverStyle,
-  elementStyle, elementVisualState, objectEdgeColor,
+  ACCENT, DARK_EDGE, HOVER, RENDER_ORDER, SELECTED_HOVER,
+  WIREFRAME_EDGE, edgeOnHoverStyle, elementStyle,
+  elementVisualState, objectEdgeColor,
 } from '../src/view/highlight.js';
 
 test('elementVisualState: selection wins over hover', () => {
@@ -66,25 +67,50 @@ test('objectEdgeColor: accent reserved for selected element/object', () => {
     selected: true, mode: 'object', renderMode: 'rendered',
   }), ACCENT);
   // Element modes: the owner's unselected edges stay the default
-  // dark colour in every render mode, so the one accent selected
-  // edge is not lost among lit-up neighbours.
+  // dark colour over Rendered/Solids fills, so the one accent
+  // selected edge is not lost among lit-up neighbours. Wireframe
+  // has no fill and a dark viewport, so there they are subdued
+  // slate — dark-on-dark made grid-aligned cubes indiscernible.
   for (const mode of ['vertex', 'edge', 'face']) {
-    for (const renderMode of ['rendered', 'solids', 'wireframe']) {
+    for (const renderMode of ['rendered', 'solids']) {
       assert.equal(objectEdgeColor({
         selected: true, mode, renderMode,
       }), DARK_EDGE);
     }
+    assert.equal(objectEdgeColor({
+      selected: true, mode, renderMode: 'wireframe',
+    }), WIREFRAME_EDGE);
   }
-  // Ghost masks keep magenta in element modes; unselected edges
-  // are dark in every mode and render mode, Wireframe included.
+  // Ghost masks keep magenta in element modes, Wireframe included;
+  // unselected edges follow the same dark/slate split by render
+  // mode in every mode.
   assert.equal(objectEdgeColor({
     selected: true, ghost: true, mode: 'edge', renderMode: 'solids',
   }), '#ff5fd2');
+  assert.equal(objectEdgeColor({
+    selected: false, ghost: true, mode: 'object', renderMode: 'wireframe',
+  }), '#ff5fd2');
   for (const mode of ['object', 'vertex', 'edge', 'face']) {
-    for (const renderMode of ['rendered', 'solids', 'wireframe']) {
+    for (const renderMode of ['rendered', 'solids']) {
       assert.equal(objectEdgeColor({
         selected: false, mode, renderMode,
       }), DARK_EDGE);
     }
+    assert.equal(objectEdgeColor({
+      selected: false, mode, renderMode: 'wireframe',
+    }), WIREFRAME_EDGE);
   }
+  // A selected object in Object mode is accent even in Wireframe.
+  assert.equal(objectEdgeColor({
+    selected: true, mode: 'object', renderMode: 'wireframe',
+  }), ACCENT);
+});
+
+test('RENDER_ORDER: object edges draw above grid, below front planes', () => {
+  assert.ok(RENDER_ORDER.behindReference < RENDER_ORDER.grid);
+  assert.ok(RENDER_ORDER.grid < RENDER_ORDER.modelEdges);
+  assert.ok(RENDER_ORDER.normalReference < RENDER_ORDER.modelEdges);
+  assert.ok(RENDER_ORDER.modelEdges < RENDER_ORDER.ghostFace);
+  assert.ok(RENDER_ORDER.ghostFace < RENDER_ORDER.ghostEdges);
+  assert.ok(RENDER_ORDER.modelEdges < RENDER_ORDER.frontReference);
 });
