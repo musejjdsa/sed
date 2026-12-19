@@ -13,8 +13,9 @@ import {
   createStarterScene, addBox, addSphere, addCylinder, addReference,
   groupNodes, ungroupNode, duplicateNode, deleteNode,
   translateNodeWorld, serializeScene, deserializeScene, descendantsOf, parentOf,
-  activeVertexObjectIds, elementCentroidWorld, moveElementWorld,
-  nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, elementVertexIndices,
+  elementsCentroidWorld, moveElementsWorld,
+  rotateElementsWorld, elementTargets,
+  nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
@@ -24,7 +25,29 @@ import { splitFace, extrudeFace } from '../model/operations.js';
 export const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
 export const MODES = ['object', 'vertex', 'edge', 'face'];
 
-const emptySelection = () => ({ nodes: [], vertex: null, edge: null, face: null });
+// Selection: `nodes` (object/group/reference ids) plus `elements`,
+// a set of { kind:'vertex'|'edge'|'face', nodeId, index|a,b } from
+// marquee/shift-click. `vertex`/`edge`/`face` are derived singletons
+// (set only when the set holds exactly one element of that kind) so
+// split/extrude and older readers keep working unchanged.
+export const elementKey = (element) => (element.kind === 'edge'
+  ? `edge:${element.nodeId}:${Math.min(element.a, element.b)}:${Math.max(element.a, element.b)}`
+  : `${element.kind}:${element.nodeId}:${element.index}`);
+
+const makeSelection = (nodes, elements = []) => {
+  const unique = [...new Map(elements.map((el) => [elementKey(el), el])).values()];
+  const sole = unique.length === 1 ? unique[0] : null;
+  const { kind, ...rest } = sole ?? {};
+  return {
+    nodes: [...new Set(nodes)],
+    elements: unique,
+    vertex: kind === 'vertex' ? rest : null,
+    edge: kind === 'edge' ? rest : null,
+    face: kind === 'face' ? rest : null,
+  };
+};
+
+const emptySelection = () => makeSelection([]);
 
 export class Store extends EventTarget {
   constructor() {
@@ -65,7 +88,7 @@ export class Store extends EventTarget {
   setMode(mode) {
     if (!MODES.includes(mode) || mode === this.mode) return;
     this.mode = mode;
-    this.selection = { ...this.selection, vertex: null, edge: null, face: null };
+    this.selection = makeSelection(this.selection.nodes);
     this.emit('mode');
     this.emit('selection');
   }
@@ -92,7 +115,7 @@ export class Store extends EventTarget {
     const nodes = additive
       ? [...new Set([...this.selection.nodes, ...ids])]
       : [...ids];
-    this.selection = { nodes, vertex: null, edge: null, face: null };
+    this.selection = makeSelection(nodes);
     this.emit('selection');
   }
 
@@ -113,13 +136,7 @@ export class Store extends EventTarget {
       : [...this.selection.nodes.filter(
         (selected) => !descendantsOf(this.scene, id).includes(selected),
       ), id];
-    const { kind, ...rest } = element ?? {};
-    this.selection = {
-      nodes,
-      vertex: kind === 'vertex' ? rest : null,
-      edge: kind === 'edge' ? rest : null,
-      face: kind === 'face' ? rest : null,
-    };
+    this.selection = makeSelection(nodes, element ? [element] : []);
     this.emit('selection');
   }
 
@@ -127,7 +144,7 @@ export class Store extends EventTarget {
     const nodes = this.selection.nodes.includes(id)
       ? this.selection.nodes.filter((n) => n !== id)
       : [...this.selection.nodes, id];
-    this.selection = { nodes, vertex: null, edge: null, face: null };
+    this.selection = makeSelection(nodes);
     this.emit('selection');
   }
 
@@ -136,35 +153,67 @@ export class Store extends EventTarget {
     this.emit('selection');
   }
 
-  // Element selection (vertex/edge/face) also selects the owning object.
-  selectElement(kind, element) {
-    this.selection = {
-      nodes: element ? [element.nodeId] : this.selection.nodes,
-      vertex: kind === 'vertex' ? element : null,
-      edge: kind === 'edge' ? element : null,
-      face: kind === 'face' ? element : null,
-    };
+  // Element selection (vertex/edge/face) also selects the owning
+  // object(s): `nodes` mirrors the element owners so the outliner,
+  // active-vertex rule and object actions stay in sync.
+  selectElements(elements, { additive = false } = {}) {
+    const merged = additive
+      ? [...this.selection.elements, ...elements]
+      : [...elements];
+    const selection = makeSelection([], merged);
+    selection.nodes = [...new Set(selection.elements.map((el) => el.nodeId))];
+    this.selection = selection;
     this.emit('selection');
+  }
+
+  selectElement(kind, element) {
+    if (!element) {
+      this.selection = makeSelection(this.selection.nodes);
+      this.emit('selection');
+      return;
+    }
+    this.selectElements([{ kind, ...element }]);
+  }
+
+  isElementSelected(element) {
+    const key = elementKey(element);
+    return this.selection.elements.some((el) => elementKey(el) === key);
+  }
+
+  // Shift-click: add the element, or remove it if already in the set.
+  toggleElement(element) {
+    const key = elementKey(element);
+    const elements = this.isElementSelected(element)
+      ? this.selection.elements.filter((el) => elementKey(el) !== key)
+      : [...this.selection.elements, element];
+    this.selectElements(elements);
+  }
+
+  // Marquee result: element sets in element modes, node ids in
+  // Object mode. Additive (Shift) unions with the current selection.
+  applyMarquee({ elements = null, nodeIds = null } = {}, { additive = false } = {}) {
+    if (elements) {
+      this.selectElements(elements, { additive });
+      return this.selection.elements.length;
+    }
+    this.selectNodes(nodeIds ?? [], { additive });
+    return this.selection.nodes.length;
   }
 
   pruneSelection() {
     const exists = (id) => Boolean(this.scene.nodes[id]);
-    const sel = this.selection;
-    sel.nodes = sel.nodes.filter(exists);
-    for (const kind of ['vertex', 'edge', 'face']) {
-      const el = sel[kind];
-      if (!el) continue;
+    const nodes = this.selection.nodes.filter(exists);
+    const elements = this.selection.elements.filter((el) => {
       const node = this.scene.nodes[el.nodeId];
-      const valid = node?.kind === 'object' && (
-        // A selected vertex must belong to an active object (Vertex
-        // mode only edits the selection); anything else is stale.
-        kind === 'vertex' ? el.index < node.mesh.vertices.length
-          && activeVertexObjectIds(this.scene, sel).includes(el.nodeId)
-          : kind === 'face' ? el.index < node.mesh.faces.length
-            : el.a < node.mesh.vertices.length && el.b < node.mesh.vertices.length
-      );
-      if (!valid) sel[kind] = null;
-    }
+      if (node?.kind !== 'object') return false;
+      if (el.kind === 'vertex') return el.index < node.mesh.vertices.length;
+      if (el.kind === 'face') return el.index < node.mesh.faces.length;
+      return el.a < node.mesh.vertices.length && el.b < node.mesh.vertices.length;
+    });
+    // Element owners stay in `nodes` (active-vertex rule reads it);
+    // a vertex whose owner was deleted is already filtered above.
+    const owners = elements.map((el) => el.nodeId);
+    this.selection = makeSelection([...nodes, ...owners], elements);
   }
 
   // --- history ------------------------------------------------------------------
@@ -286,7 +335,9 @@ export class Store extends EventTarget {
   splitSelectedFace() {
     const face = this.selection.face;
     if (!face) {
-      this.setStatus('Select a face first (Face mode), then Split');
+      this.setStatus(this.selection.elements.length > 1
+        ? 'Split works on a single face — select just one'
+        : 'Select a face first (Face mode), then Split');
       return;
     }
     const node = this.scene.nodes[face.nodeId];
@@ -306,7 +357,9 @@ export class Store extends EventTarget {
   extrudeSelectedFace() {
     const face = this.selection.face;
     if (!face) {
-      this.setStatus('Select a face first (Face mode), then Extrude');
+      this.setStatus(this.selection.elements.length > 1
+        ? 'Extrude works on a single face — select just one'
+        : 'Select a face first (Face mode), then Extrude');
       return;
     }
     try {
@@ -332,45 +385,77 @@ export class Store extends EventTarget {
     });
   }
 
-  // The selected vertex/edge/face element, or null. Inspector
-  // position/scale and Move Up/Down target it when present.
+  // The sole selected element, or null when none/several are
+  // selected (split/extrude act on exactly one face).
   selectedElement() {
-    const { vertex, edge, face } = this.selection;
-    if (vertex) return { kind: 'vertex', ...vertex };
-    if (edge) return { kind: 'edge', ...edge };
-    if (face) return { kind: 'face', ...face };
-    return null;
+    return this.selection.elements.length === 1
+      ? this.selection.elements[0] : null;
   }
 
-  // Inspector position edit for an element: fields show the world
-  // centroid, so setting one axis moves the element's vertices by
-  // the difference along that axis. One undo step.
-  setElementPositionAxis(axis, value) {
-    const element = this.selectedElement();
-    if (!element || !Number.isFinite(value)) return false;
-    const centroid = elementCentroidWorld(this.scene, element);
+  selectedElements() {
+    return this.selection.elements;
+  }
+
+  // Deduped vertex targets covered by the element set.
+  elementTargets() {
+    return elementTargets(this.scene, this.selection.elements);
+  }
+
+  // World centroid of whatever the inspector targets: the element
+  // set when present, else the selected nodes' mesh vertices
+  // (reference planes contribute their origin).
+  selectionCentroidWorld() {
+    if (this.selection.elements.length) {
+      return elementsCentroidWorld(this.scene, this.selection.elements);
+    }
+    const targets = this.selection.nodes
+      .flatMap((id) => nodeVertexTargets(this.scene, id));
+    const centroid = targetsCentroidWorld(this.scene, targets);
+    if (centroid) return centroid;
+    const origins = this.selection.nodes
+      .filter((id) => this.scene.nodes[id])
+      .map((id) => worldPosition(this.scene, id));
+    if (!origins.length) return null;
+    return [0, 1, 2].map((axis) => (
+      origins.reduce((sum, pos) => sum + pos[axis], 0) / origins.length
+    ));
+  }
+
+  // Inspector position edit: fields show the world centroid of the
+  // element set (or selected nodes), so setting one axis moves the
+  // whole set by the difference along that axis. One undo step.
+  setSelectionPositionAxis(axis, value) {
+    if (!Number.isFinite(value)) return false;
+    const centroid = this.selectionCentroidWorld();
     if (!centroid) return false;
     const delta = [0, 0, 0];
     delta[axis] = value - centroid[axis];
     if (!delta[axis]) return false;
-    this.mutate((scene) => moveElementWorld(scene, element, delta));
+    if (this.selection.elements.length) {
+      const elements = this.selection.elements;
+      this.mutate((scene) => moveElementsWorld(scene, elements, delta));
+    } else {
+      this.moveSelectedWorld(delta);
+    }
     return true;
   }
 
+  // Back-compat name (v1.3.0 inspector/tests).
+  setElementPositionAxis(axis, value) {
+    return this.setSelectionPositionAxis(axis, value);
+  }
+
   // Inspector scale edit: relative factor about the centroid along
-  // one world axis, applied to the selected element, or to the
-  // selected object/group meshes when no element is selected
-  // (reference planes have no scale fields). Baked into vertices.
+  // one world axis, applied to the element set, or to the selected
+  // object/group meshes when no elements are selected (reference
+  // planes have no scale fields). Baked into vertices, deduped so
+  // shared vertices scale once.
   scaleSelectedAxis(axis, factor) {
     if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return false;
-    const element = this.selectedElement();
-    if (element) {
-      const centroid = elementCentroidWorld(this.scene, element);
-      const targets = [{
-        nodeId: element.nodeId,
-        indices: elementVertexIndices(this.scene, element),
-      }];
-      if (!centroid || !targets[0].indices.length) return false;
+    if (this.selection.elements.length) {
+      const targets = this.elementTargets();
+      const centroid = elementsCentroidWorld(this.scene, this.selection.elements);
+      if (!centroid || !targets.length) return false;
       this.mutate((scene) => scaleTargetsWorld(scene, targets, centroid, axis, factor));
       return true;
     }
@@ -383,12 +468,26 @@ export class Store extends EventTarget {
     return true;
   }
 
+  // Inspector rotation edit: delta degrees about the element set's
+  // centroid around one world axis (single element included).
+  // Object rotation stays the absolute Rotation fields.
+  rotateSelectedAxis(axis, degrees) {
+    if (!Number.isFinite(degrees) || !degrees) return false;
+    if (!this.selection.elements.length) return false;
+    const elements = this.selection.elements;
+    let rotated = false;
+    this.mutate((scene) => {
+      rotated = rotateElementsWorld(scene, elements, axis, degrees);
+    });
+    return rotated;
+  }
+
   moveSelectedWorld(delta) {
-    // A selected element moves alone (its shared vertices pull the
-    // adjacent faces with it); otherwise whole nodes move.
-    const element = this.selectedElement();
-    if (element) {
-      this.mutate((scene) => moveElementWorld(scene, element, delta));
+    // A selected element set moves as a unit (shared vertices pull
+    // adjacent faces, deduped); otherwise whole nodes move.
+    if (this.selection.elements.length) {
+      const elements = this.selection.elements;
+      this.mutate((scene) => moveElementsWorld(scene, elements, delta));
       return;
     }
     // Locked reference planes don't move, even when selected via the

@@ -1,14 +1,17 @@
 // <inspector-panel> — numeric fields for whatever is selected.
-// A selected vertex/edge/face element gets world-space Position
-// (its centroid) and Scale factor fields; an object/group/reference
-// plane gets local Position/Rotation (local to the parent group,
-// world at the root), Scale factor fields (object/group only), mask
-// assignment (objects) and reference-plane settings. Scale factors
-// are relative and reset to 1 after applying.
+// A selected element set (vertex/edge/face, marquee or shift-click)
+// gets world-space Position (combined centroid), Scale factor and
+// Rotation delta fields, all applied to the set as a unit; several
+// selected nodes get centroid Position + Scale; a single
+// object/group/reference plane gets local Position/Rotation (local
+// to the parent group, world at the root), Scale factor fields
+// (object/group only), mask assignment (objects) and
+// reference-plane settings. Scale factors are relative and reset
+// to 1 after applying; rotation deltas reset to 0.
 
 import { loadReferenceImageFile } from '../app/reference-image.js';
 import { referenceHeight } from '../model/reference.js';
-import { elementCentroidWorld } from '../model/scene-model.js';
+import { elementsCentroidWorld } from '../model/scene-model.js';
 
 const ALIGN_VIEWS = [
   ['front', 'Front'], ['right', 'Right'], ['rear', 'Rear'],
@@ -94,46 +97,99 @@ export class InspectorPanel extends HTMLElement {
       });
     };
 
-    // Element selection: fields target the vertex/edge/face itself.
-    const element = store.selectedElement();
-    const elementNode = element ? scene.nodes[element.nodeId] : null;
-    const centroid = element && elementNode?.kind === 'object'
-      ? elementCentroidWorld(scene, element) : null;
-    if (element && centroid) {
-      const label = element.kind === 'vertex'
-        ? `Vertex #${element.index}`
-        : element.kind === 'edge'
-          ? `Edge ${element.a}–${element.b}`
-          : `Face #${element.index}`;
-      this.innerHTML = `
-        <h2>Inspector</h2>
-        <p class="inspector-name">${label} of ${escapeHtml(elementNode.name)}
-          <span class="kind">${element.kind}</span></p>
-        ${vectorFields('Position (m, world)', centroid, 0.25, 'data-element-position-axis')}
-        ${scaleFields()}
-        ${moveButtons}`;
+    const rotationFields = () => vectorFields(
+      'Rotation Δ (degrees)', [0, 0, 0], 5, 'data-rotation-delta-axis',
+    );
+    // Rotation deltas are relative: apply once about the set
+    // centroid, then reset the field to 0.
+    const bindRotation = () => {
+      this.querySelectorAll('[data-rotation-delta-axis]').forEach((input) => {
+        input.addEventListener('change', () => {
+          const degrees = Number.parseFloat(input.value);
+          const axis = Number(input.dataset.rotationDeltaAxis);
+          if (Number.isFinite(degrees) && degrees) {
+            store.rotateSelectedAxis(axis, degrees);
+          }
+          input.value = '0';
+        });
+      });
+    };
+    const bindCentroidPosition = () => {
       this.querySelectorAll('[data-element-position-axis]').forEach((input) => {
         input.addEventListener('change', () => {
           const value = Number.parseFloat(input.value);
           const axis = Number(input.dataset.elementPositionAxis);
           if (!Number.isFinite(value)
-            || !store.setElementPositionAxis(axis, value)) {
+            || !store.setSelectionPositionAxis(axis, value)) {
             this.render();
           }
         });
       });
+    };
+
+    // Element selection: fields target the element set itself.
+    const elements = store.selectedElements();
+    const centroid = elements.length
+      ? elementsCentroidWorld(scene, elements) : null;
+    if (elements.length && centroid) {
+      let title;
+      let kindLabel;
+      if (elements.length === 1) {
+        const [element] = elements;
+        const nodeName = escapeHtml(scene.nodes[element.nodeId]?.name ?? '');
+        const label = element.kind === 'vertex'
+          ? `Vertex #${element.index}`
+          : element.kind === 'edge'
+            ? `Edge ${element.a}–${element.b}`
+            : `Face #${element.index}`;
+        title = `${label} of ${nodeName}`;
+        kindLabel = element.kind;
+      } else {
+        const kinds = [...new Set(elements.map((el) => el.kind))];
+        title = kinds.length === 1
+          ? `${elements.length} ${kinds[0]}s`
+          : `${elements.length} elements`;
+        kindLabel = kinds.length === 1 ? kinds[0] : 'mixed';
+      }
+      this.innerHTML = `
+        <h2>Inspector</h2>
+        <p class="inspector-name">${title}
+          <span class="kind">${kindLabel}</span></p>
+        ${vectorFields('Position (m, world)', centroid, 0.25, 'data-element-position-axis')}
+        ${scaleFields()}
+        ${rotationFields()}
+        ${moveButtons}`;
+      bindCentroidPosition();
       bindScale();
+      bindRotation();
       bindMoveButtons();
       restoreFocus();
       return;
     }
 
     if (selection.nodes.length !== 1) {
+      // Several nodes (marquee/shift-click in Object mode): centroid
+      // Position + Scale manipulate them together; a lone reference
+      // plane in the mix keeps its own fields when selected alone.
+      const multiCentroid = selection.nodes.length > 1
+        ? store.selectionCentroidWorld() : null;
+      const hasMesh = selection.nodes.some(
+        (id) => scene.nodes[id]?.kind !== 'reference',
+      );
       this.innerHTML = `
         <h2>Inspector</h2>
-        <p class="hint">${selection.nodes.length === 0
-          ? 'Nothing selected.'
-          : `${selection.nodes.length} items selected.`}</p>`;
+        ${multiCentroid ? `
+        <p class="inspector-name">${selection.nodes.length} items
+          <span class="kind">selection</span></p>
+        ${vectorFields('Position (m, world)', multiCentroid, 0.25, 'data-element-position-axis')}
+        ${hasMesh ? scaleFields() : ''}
+        ${moveButtons}` : `
+        <p class="hint">Nothing selected.</p>`}`;
+      if (multiCentroid) {
+        bindCentroidPosition();
+        bindScale();
+        bindMoveButtons();
+      }
       restoreFocus();
       return;
     }
