@@ -16,12 +16,13 @@
 // 'normal' depth-tests like any transparent object.
 
 import * as THREE from 'three';
-import { edgesOf } from '../model/mesh-data.js';
+import { edgesOf, faceNormal } from '../model/mesh-data.js';
 import {
   activeVertexObjectIds, isMask, masksApplyingTo, worldMatrix,
 } from '../model/scene-model.js';
 import { isReferencePickable, referenceHeight } from '../model/reference.js';
-import { transformPoint } from '../model/mat4.js';
+import { transformPoint, transformDirection } from '../model/mat4.js';
+import { isEdgeOn, pickEdgeOnFace } from './face-picking.js';
 import { subtractMeshes } from '../model/csg.js';
 import { buildGrid, disposeObject } from './grid.js';
 import {
@@ -582,7 +583,23 @@ export class ThreeView {
       highlight.renderOrder = 8;
       this.overlayGroup.add(highlight);
     };
-    if (this.hover?.kind === 'face') drawFace(this.hover, HOVER, 0.25);
+    if (this.hover?.kind === 'face') {
+      // Edge-on hover (picked by screen proximity in an ortho pane)
+      // reads bolder: stronger fill plus an accent tube outline —
+      // WebGL line width is fixed at 1px, so tubes carry the weight,
+      // same as the edge highlight above.
+      if (this.hover.edgeOn) {
+        drawFace(this.hover, ACCENT, 0.45);
+        const ring = scene.nodes[this.hover.nodeId]?.mesh.faces[this.hover.index];
+        ring?.forEach((a, i) => drawEdge(
+          { nodeId: this.hover.nodeId, a, b: ring[(i + 1) % ring.length] },
+          ACCENT,
+          pxWorld * 2,
+        ));
+      } else {
+        drawFace(this.hover, HOVER, 0.25);
+      }
+    }
     if (selection.face) drawFace(selection.face, ACCENT, 0.4);
   }
 
@@ -613,6 +630,47 @@ export class ThreeView {
       faceIndex: hit.object.geometry.userData.triangleFaceIds[hit.faceIndex],
       point: hit.point,
     };
+  }
+
+  // Edge-on face near the cursor (Face mode, ortho panes): a face
+  // perpendicular to the image plane projects to a sliver a raycast
+  // can't hit, so project every pickable face to screen space and
+  // take the nearest edge-on one within a few pixels. Returns
+  // {nodeId, faceIndex, point, edgeOn:true} or null.
+  pickEdgeOnFace(px, py) {
+    if (!this.rig.isOrtho) return null;
+    const viewDir = new THREE.Vector3();
+    this.rig.camera.getWorldDirection(viewDir);
+    const candidates = [];
+    for (const nodeId of this.pickableObjectIds()) {
+      const node = this.store.scene.nodes[nodeId];
+      const matrix = worldMatrix(this.store.scene, nodeId);
+      const verts = this.worldVertices(nodeId);
+      const screen = verts.map((p) => this.project(p));
+      node.mesh.faces.forEach((ring, index) => {
+        const normal = transformDirection(matrix, faceNormal(node.mesh, index));
+        const length = Math.hypot(...normal) || 1;
+        const unit = normal.map((c) => c / length);
+        if (!isEdgeOn(unit, viewDir.toArray())) return;
+        const centroid = ring.reduce(
+          (acc, vi) => acc.add(verts[vi]), new THREE.Vector3(),
+        ).multiplyScalar(1 / ring.length);
+        candidates.push({
+          nodeId,
+          index,
+          polygon: ring.map((vi) => [screen[vi].x, screen[vi].y]),
+          edgeOn: true,
+          camDist: centroid.distanceTo(this.rig.camera.position),
+          point: centroid,
+        });
+      });
+    }
+    const hit = pickEdgeOnFace(candidates, px, py);
+    return hit
+      ? {
+        nodeId: hit.nodeId, faceIndex: hit.index, point: hit.point, edgeOn: true,
+      }
+      : null;
   }
 
   // Raycast reference planes (Object mode only — the pick list is

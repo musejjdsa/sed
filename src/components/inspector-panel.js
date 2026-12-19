@@ -1,11 +1,14 @@
-// <inspector-panel> — numeric position / rotation for the selected
-// object, group or reference plane, vertical move buttons, mask
-// assignment (objects), reference-plane settings, and a readout of
-// the selected vertex/edge/face. Position/rotation are local to the
-// parent group (world when at the root), matching the scene model.
+// <inspector-panel> — numeric fields for whatever is selected.
+// A selected vertex/edge/face element gets world-space Position
+// (its centroid) and Scale factor fields; an object/group/reference
+// plane gets local Position/Rotation (local to the parent group,
+// world at the root), Scale factor fields (object/group only), mask
+// assignment (objects) and reference-plane settings. Scale factors
+// are relative and reset to 1 after applying.
 
 import { loadReferenceImageFile } from '../app/reference-image.js';
 import { referenceHeight } from '../model/reference.js';
+import { elementCentroidWorld } from '../model/scene-model.js';
 
 const ALIGN_VIEWS = [
   ['front', 'Front'], ['right', 'Right'], ['rear', 'Rear'],
@@ -45,6 +48,86 @@ export class InspectorPanel extends HTMLElement {
       if (focusKey) this.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
     };
     const { selection, scene } = store;
+    const vectorFields = (label, values, step, dataAttr, min = '') => `
+      <fieldset>
+        <legend>${label}</legend>
+        <div class="vector-fields">
+          ${values.map((value, axis) => `
+            <label><span>${AXES[axis]}</span>
+              <sed-input type="number" step="${step}" ${min} ${dataAttr}="${axis}"
+                aria-label="${label} ${AXES[axis]}"
+                value="${round(value)}"></sed-input>
+            </label>`).join('')}
+        </div>
+      </fieldset>`;
+    const scaleFields = () => vectorFields(
+      'Scale (factor)', [1, 1, 1], 0.1, 'data-scale-axis', 'min="0.01"',
+    );
+    const moveButtons = `
+      <div class="button-grid">
+        <sed-button data-move-y="1" title="Move up one grid cell (PageUp)">
+          Move Up<kbd>PgUp</kbd></sed-button>
+        <sed-button data-move-y="-1" title="Move down one grid cell (PageDown)">
+          Move Down<kbd>PgDn</kbd></sed-button>
+      </div>`;
+    const bindMoveButtons = () => {
+      this.querySelectorAll('[data-move-y]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const step = store.grid.snap ? store.grid.cell : 0.25;
+          store.moveSelectedWorld([0, step * Number(button.dataset.moveY), 0]);
+        });
+      });
+    };
+    // Scale factors are relative: apply once, then reset the field
+    // to 1 (the store emit doesn't re-render while the field keeps
+    // focus, so reset it here). Invalid factors just reset.
+    const bindScale = () => {
+      this.querySelectorAll('[data-scale-axis]').forEach((input) => {
+        input.addEventListener('change', () => {
+          const factor = Number.parseFloat(input.value);
+          const axis = Number(input.dataset.scaleAxis);
+          if (Number.isFinite(factor) && factor > 0 && factor !== 1) {
+            store.scaleSelectedAxis(axis, factor);
+          }
+          input.value = '1';
+        });
+      });
+    };
+
+    // Element selection: fields target the vertex/edge/face itself.
+    const element = store.selectedElement();
+    const elementNode = element ? scene.nodes[element.nodeId] : null;
+    const centroid = element && elementNode?.kind === 'object'
+      ? elementCentroidWorld(scene, element) : null;
+    if (element && centroid) {
+      const label = element.kind === 'vertex'
+        ? `Vertex #${element.index}`
+        : element.kind === 'edge'
+          ? `Edge ${element.a}–${element.b}`
+          : `Face #${element.index}`;
+      this.innerHTML = `
+        <h2>Inspector</h2>
+        <p class="inspector-name">${label} of ${escapeHtml(elementNode.name)}
+          <span class="kind">${element.kind}</span></p>
+        ${vectorFields('Position (m, world)', centroid, 0.25, 'data-element-position-axis')}
+        ${scaleFields()}
+        ${moveButtons}`;
+      this.querySelectorAll('[data-element-position-axis]').forEach((input) => {
+        input.addEventListener('change', () => {
+          const value = Number.parseFloat(input.value);
+          const axis = Number(input.dataset.elementPositionAxis);
+          if (!Number.isFinite(value)
+            || !store.setElementPositionAxis(axis, value)) {
+            this.render();
+          }
+        });
+      });
+      bindScale();
+      bindMoveButtons();
+      restoreFocus();
+      return;
+    }
+
     if (selection.nodes.length !== 1) {
       this.innerHTML = `
         <h2>Inspector</h2>
@@ -55,30 +138,6 @@ export class InspectorPanel extends HTMLElement {
       return;
     }
     const node = scene.nodes[selection.nodes[0]];
-    const vectorFields = (label, values, step, dataAttr) => `
-      <fieldset>
-        <legend>${label}</legend>
-        <div class="vector-fields">
-          ${values.map((value, axis) => `
-            <label><span>${AXES[axis]}</span>
-              <sed-input type="number" step="${step}" ${dataAttr}="${axis}"
-                aria-label="${label} ${AXES[axis]}"
-                value="${round(value)}"></sed-input>
-            </label>`).join('')}
-        </div>
-      </fieldset>`;
-    const elementInfo = selection.vertex
-      ? `Vertex #${selection.vertex.index} of ${scene.nodes[selection.vertex.nodeId].name} `
-        + `at (${scene.nodes[selection.vertex.nodeId].mesh.vertices[selection.vertex.index]
-          .map(round).join(', ')}) local`
-      : selection.edge
-        ? `Edge ${selection.edge.a}–${selection.edge.b} of `
-          + `${scene.nodes[selection.edge.nodeId].name}`
-        : selection.face
-          ? `Face #${selection.face.index} (${scene.nodes[selection.face.nodeId]
-            .mesh.faces[selection.face.index].length} sides) of `
-            + `${scene.nodes[selection.face.nodeId].name}`
-          : null;
     // Mask assignment (objects only): this object cuts its target in
     // Rendered panes. Targets may be objects or groups.
     const maskField = node.kind === 'object' ? `
@@ -156,13 +215,8 @@ export class InspectorPanel extends HTMLElement {
         ? `<p class="hint">Masked by: ${maskedBy.map(escapeHtml).join(', ')}</p>` : ''}
       ${vectorFields('Position (m)', node.position, 0.25, 'data-position-axis')}
       ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
-      <div class="button-grid">
-        <sed-button data-move-y="1" title="Move up one grid cell (PageUp)">
-          Move Up<kbd>PgUp</kbd></sed-button>
-        <sed-button data-move-y="-1" title="Move down one grid cell (PageDown)">
-          Move Down<kbd>PgDn</kbd></sed-button>
-      </div>
-      ${elementInfo ? `<p class="hint">${elementInfo}</p>` : ''}`;
+      ${node.kind === 'reference' ? '' : scaleFields()}
+      ${moveButtons}`;
     const bindVector = (selector, apply) => {
       this.querySelectorAll(selector).forEach((input) => {
         input.addEventListener('change', () => {
@@ -190,12 +244,8 @@ export class InspectorPanel extends HTMLElement {
       store.setMaskFor(node.id, event.target.value || null);
       event.target.blur();
     });
-    this.querySelectorAll('[data-move-y]').forEach((button) => {
-      button.addEventListener('click', () => {
-        const step = store.grid.snap ? store.grid.cell : 0.25;
-        store.moveSelectedWorld([0, step * Number(button.dataset.moveY), 0]);
-      });
-    });
+    bindScale();
+    bindMoveButtons();
     if (node.kind === 'reference') this.wireReference(node);
     restoreFocus();
   }
