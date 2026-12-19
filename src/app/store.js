@@ -25,6 +25,10 @@ import {
 import {
   splitFace, extrudeFace, dissolveEdges, deleteFaces,
 } from '../model/operations.js';
+import {
+  applyMaterialToSelection, createMaterial, deleteMaterial,
+  duplicateMaterial, ensureSceneMaterials, updateMaterial,
+} from '../model/materials.js';
 
 export const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
 export const MODES = ['object', 'vertex', 'edge', 'face'];
@@ -66,6 +70,10 @@ export class Store extends EventTarget {
     this.cleaveArmed = false; // C / Cleave button arms the cleave tool
     this.cleaveFaceTarget = null; // {nodeId, index} captured at arm (Face mode)
     this.cleavePoint = null; // first placed edge point {a, b, t}, awaiting second
+    // Material library selection (UI state, not serialized): the
+    // material the Materials panel edits / Apply assigns.
+    ensureSceneMaterials(this.scene);
+    this.selectedMaterialId = Object.keys(this.scene.materials)[0] ?? null;
     // Set by modeler-app: () => ({ view, viewHeight, center }) for
     // the active pane, so a new reference plane can face that view,
     // fitted to 90% of its visible height and centered on its view
@@ -216,6 +224,13 @@ export class Store extends EventTarget {
     return this.selection.nodes.length;
   }
 
+  pruneMaterialSelection() {
+    ensureSceneMaterials(this.scene);
+    if (!this.scene.materials[this.selectedMaterialId]) {
+      this.selectedMaterialId = Object.keys(this.scene.materials)[0] ?? null;
+    }
+  }
+
   pruneSelection() {
     const exists = (id) => Boolean(this.scene.nodes[id]);
     const nodes = this.selection.nodes.filter(exists);
@@ -245,6 +260,7 @@ export class Store extends EventTarget {
     if (!this.undoStack.length) return;
     this.redoStack.push(serializeScene(this.scene));
     this.scene = deserializeScene(this.undoStack.pop());
+    this.pruneMaterialSelection();
     this.pruneSelection();
     this.emit('scene');
     this.emit('selection');
@@ -255,6 +271,7 @@ export class Store extends EventTarget {
     if (!this.redoStack.length) return;
     this.undoStack.push(serializeScene(this.scene));
     this.scene = deserializeScene(this.redoStack.pop());
+    this.pruneMaterialSelection();
     this.pruneSelection();
     this.emit('scene');
     this.emit('selection');
@@ -794,6 +811,90 @@ export class Store extends EventTarget {
     );
   }
 
+  // --- materials ----------------------------------------------------------------
+  // Scene library (model/materials.js). Create/duplicate/delete/
+  // apply are one undo step each; property edits stream transiently
+  // during slider/colour drags with history begun once by the panel
+  // (same pattern as reference opacity), or commit as one step.
+
+  selectMaterial(materialId) {
+    if (!this.scene.materials[materialId]
+      || materialId === this.selectedMaterialId) return;
+    this.selectedMaterialId = materialId;
+    this.emit('materials');
+  }
+
+  createMaterial() {
+    const id = this.mutate((scene) => createMaterial(scene));
+    this.selectedMaterialId = id;
+    this.emit('materials');
+    this.setStatus(`Created ${this.scene.materials[id].name}`);
+    return id;
+  }
+
+  duplicateMaterial(materialId = this.selectedMaterialId) {
+    if (!this.scene.materials[materialId]) return null;
+    const id = this.mutate((scene) => duplicateMaterial(scene, materialId));
+    this.selectedMaterialId = id;
+    this.emit('materials');
+    this.setStatus(`Duplicated to ${this.scene.materials[id].name}`);
+    return id;
+  }
+
+  deleteMaterial(materialId = this.selectedMaterialId) {
+    const material = this.scene.materials[materialId];
+    if (!material) return null;
+    const cleared = this.mutate((scene) => deleteMaterial(scene, materialId));
+    this.pruneMaterialSelection();
+    this.emit('materials');
+    this.setStatus(`Deleted ${material.name}`
+      + (cleared ? ` (${cleared} assignment${cleared === 1 ? '' : 's'} cleared)` : ''));
+    return cleared;
+  }
+
+  updateMaterial(materialId, patch, { transient = false } = {}) {
+    if (!this.scene.materials[materialId]) return null;
+    if (transient) {
+      let updated = null;
+      this.mutateTransient((scene) => {
+        updated = updateMaterial(scene, materialId, patch);
+      });
+      this.emit('materials');
+      return updated;
+    }
+    const updated = this.mutate(
+      (scene) => updateMaterial(scene, materialId, patch),
+    );
+    this.emit('materials');
+    return updated;
+  }
+
+  // Apply the panel's material to the selection: faces/edges/
+  // vertices assign face overrides (adjacent faces for edge/vertex),
+  // objects/groups set the default and clear overrides.
+  applyMaterial(materialId = this.selectedMaterialId) {
+    const material = this.scene.materials[materialId];
+    if (!material) {
+      this.setStatus('Create a material first');
+      return null;
+    }
+    const before = serializeScene(this.scene);
+    const result = applyMaterialToSelection(
+      this.scene, this.selection, materialId,
+    );
+    if (!result.faces && !result.objects) {
+      this.setStatus('Select faces or objects first, then Apply');
+      return result;
+    }
+    this.commitSnapshot(before);
+    this.setStatus(result.objects
+      ? `Applied ${material.name} to ${result.objects} `
+        + `object${result.objects === 1 ? '' : 's'}`
+      : `Applied ${material.name} to ${result.faces} `
+        + `face${result.faces === 1 ? '' : 's'}`);
+    return result;
+  }
+
   // --- reference image planes ---------------------------------------------------
   // Add a plane from a loaded image ({ image: dataUrl, aspect }),
   // facing the active pane's view (front when that pane is the
@@ -854,6 +955,7 @@ export class Store extends EventTarget {
     const scene = deserializeScene(json); // throws on bad input, scene untouched
     this.beginHistory();
     this.scene = scene;
+    this.pruneMaterialSelection();
     this.clearSelection();
     this.emit('scene');
     this.setStatus('Scene imported');
