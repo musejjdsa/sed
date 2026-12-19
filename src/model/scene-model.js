@@ -29,7 +29,7 @@ import {
 } from './reference.js';
 import { subtractMeshes, meshFromTriangles } from './csg.js';
 import { cleaveFace, cleaveFaceBetween } from './operations.js';
-import { halfSpaceBoxMesh, planeDistance } from './cleave.js';
+import { clipMeshByPlane, halfSpaceBoxMesh } from './cleave.js';
 
 const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8', '#9a7ff2', '#f26464'];
 
@@ -688,22 +688,27 @@ export const cleaveFaceBetweenPoints = (scene, element, first, second) => {
 // is converted into the node's local space (rigid transform, so
 // the normal just rotates). Returns the operations result, or
 // null (scene untouched) when the plane doesn't cut the face.
-export const cleaveFaceElement = (scene, element, plane) => {
-  const node = scene.nodes[element?.nodeId];
-  if (!node || node.kind !== 'object' || !plane?.normal) return null;
-  const m = worldMatrix(scene, element.nodeId);
-  // Local plane: n·(M p) = w  =>  (Mᵀ n)·p = w − n·t.
-  const localNormal = [0, 1, 2].map((col) => (
-    m[col * 4] * plane.normal[0]
-    + m[col * 4 + 1] * plane.normal[1]
-    + m[col * 4 + 2] * plane.normal[2]
-  ));
-  const localPlane = {
-    normal: localNormal,
+// World cutting plane in a node's local space (rigid transform,
+// so the normal just rotates): n·(M p) = w  =>  (Mᵀ n)·p = w − n·t.
+const localPlaneForNode = (scene, id, plane) => {
+  const m = worldMatrix(scene, id);
+  return {
+    normal: [0, 1, 2].map((col) => (
+      m[col * 4] * plane.normal[0]
+      + m[col * 4 + 1] * plane.normal[1]
+      + m[col * 4 + 2] * plane.normal[2]
+    )),
     w: plane.w - (plane.normal[0] * m[12]
       + plane.normal[1] * m[13] + plane.normal[2] * m[14]),
   };
-  const result = cleaveFace(node.mesh, element.index, localPlane);
+};
+
+export const cleaveFaceElement = (scene, element, plane) => {
+  const node = scene.nodes[element?.nodeId];
+  if (!node || node.kind !== 'object' || !plane?.normal) return null;
+  const result = cleaveFace(
+    node.mesh, element.index, localPlaneForNode(scene, element.nodeId, plane),
+  );
   if (!result) return null;
   node.mesh = result.mesh;
   return result;
@@ -729,8 +734,13 @@ export const cleavableObjectIds = (scene, ids) => {
 
 // Sector cleave: cut each object in `ids` (groups expanded) into
 // two objects along the world plane, keeping both halves. Each
-// half is target-minus-half-space-box CSG, welded watertight
-// (triangulated, like a bake). The original node keeps the
+// half is polygon-clipped against the plane in local space
+// (cleave.js clipMeshByPlane): untouched faces keep their exact
+// vertices/indices, quads stay quads, only crossing faces gain
+// vertices and the cut gains a cap face. The old half-space CSG
+// route remains only as a fallback when clipping can't produce
+// a clean result (it triangulates everything, like a bake).
+// The original node keeps the
 // negative-side half (id/name/color/transform/parent); the
 // positive-side half is a new node "<name> cleave" beside it in
 // the same parent, same color/transform. Objects the plane misses
@@ -752,10 +762,35 @@ export const cleaveObjects = (scene, ids, plane) => {
   const plans = [];
   const untouchedIds = [];
   for (const id of objectIds) {
+    const node = scene.nodes[id];
+    const originalVolume = Math.abs(signedVolume(node.mesh));
+    const tolerance = Math.max(1e-9, originalVolume * 1e-7);
+    // Polygon clip in local space first: untouched faces and
+    // vertices survive verbatim. Both half volumes must be real
+    // for the plane to count as cutting the object.
+    const clipped = clipMeshByPlane(
+      node.mesh, localPlaneForNode(scene, id, plane),
+    );
+    if (clipped
+      && Math.abs(signedVolume(clipped.negative)) > tolerance
+      && Math.abs(signedVolume(clipped.positive)) > tolerance) {
+      plans.push({
+        id, negative: clipped.negative, positive: clipped.positive,
+      });
+      continue;
+    }
+    // Plane miss/tangent (no strict vertices on both sides) is a
+    // no-op; only a genuine clip failure falls back to CSG.
     const world = meshInWorld(scene, id);
-    const originalVolume = Math.abs(signedVolume(world));
-    // The half-space box must swallow the whole half, including
-    // parts far along the plane: size it from the farthest vertex.
+    const distances = world.vertices.map((v) => (
+      plane.normal[0] * v[0] + plane.normal[1] * v[1]
+      + plane.normal[2] * v[2] - plane.w
+    ));
+    if (!distances.some((d) => d > 1e-9)
+      || !distances.some((d) => d < -1e-9)) {
+      untouchedIds.push(id);
+      continue;
+    }
     const onPlane = plane.normal.map((c) => c * plane.w);
     const radius = Math.max(...world.vertices.map((v) => Math.hypot(
       v[0] - onPlane[0], v[1] - onPlane[1], v[2] - onPlane[2],
@@ -766,12 +801,27 @@ export const cleaveObjects = (scene, ids, plane) => {
     ));
     // halves[0] kept the negative side (positive box subtracted),
     // halves[1] kept the positive side.
-    const tolerance = Math.max(1e-9, originalVolume * 1e-7);
     if (halves.some((half) => !half.triangles.length
       || half.volume <= tolerance)) {
       untouchedIds.push(id);
     } else {
-      plans.push({ id, halves });
+      const inverse = invert(worldMatrix(scene, id));
+      const toLocalMesh = (half) => {
+        const welded = meshFromTriangles(half.triangles);
+        const mesh = {
+          vertices: welded.vertices.map((v) => transformPoint(inverse, v)),
+          faces: welded.faces,
+        };
+        if (signedVolume(mesh) < -1e-9) {
+          mesh.faces = mesh.faces.map((face) => [...face].reverse());
+        }
+        return mesh;
+      };
+      plans.push({
+        id,
+        negative: toLocalMesh(halves[0]),
+        positive: toLocalMesh(halves[1]),
+      });
     }
   }
   if (!plans.length) return null;
@@ -792,31 +842,19 @@ export const cleaveObjects = (scene, ids, plane) => {
   const cleaved = [];
   for (const plan of plans) {
     const node = scene.nodes[plan.id];
-    const inverse = invert(worldMatrix(scene, plan.id));
-    const toLocalMesh = (half) => {
-      const welded = meshFromTriangles(half.triangles);
-      const mesh = {
-        vertices: welded.vertices.map((v) => transformPoint(inverse, v)),
-        faces: welded.faces,
-      };
-      if (signedVolume(mesh) < -1e-9) {
-        mesh.faces = mesh.faces.map((face) => [...face].reverse());
-      }
-      return mesh;
-    };
     const newId = allocId(scene);
     const sibling = {
       ...node,
       id: newId,
       name: `${node.name} cleave`,
-      mesh: toLocalMesh(plan.halves[1]),
+      mesh: plan.positive,
       position: [...node.position],
       rotationDeg: [...node.rotationDeg],
       // Both halves of a mask keep masking the target (cleared
       // above when the target itself was cleaved).
       maskFor: node.maskFor,
     };
-    node.mesh = toLocalMesh(plan.halves[0]);
+    node.mesh = plan.negative;
     scene.nodes[newId] = sibling;
     const parentId = parentOf(scene, plan.id);
     const siblings = parentId ? scene.nodes[parentId].children : scene.roots;

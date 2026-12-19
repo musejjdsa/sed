@@ -9,6 +9,7 @@
 // between them (operations.cleaveFaceBetween).
 
 import { snapInPlane, snapValue } from './operations.js';
+import { isWatertight, signedVolume } from './mesh-data.js';
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -129,6 +130,370 @@ export const snapEdgeParameter = ({
   const length = Math.hypot(...sub(b, a));
   if (length <= 0) return t;
   return Math.min(1, Math.max(0, snapValue(t * length, cell) / length));
+};
+
+// --- polygon-clipping object cleave -----------------------------------------
+// Object cleave used to subtract a half-space box through the mask
+// CSG, which triangulated EVERY face of both halves. A plane cut
+// doesn't need that: clip each face polygon against the plane
+// (Sutherland-Hodgman), keep untouched faces exactly as they were
+// (quads stay quads), insert vertices only where edges cross the
+// plane, then cap the opening. The cap boundary is read off the
+// clipped half itself: directed edges with no opposite partner
+// whose endpoints both lie in the plane form the cap loop(s) —
+// several loops when a non-convex solid is cut in disjoint places.
+// Returns { negative, positive, capLoops: { negative, positive } }
+// (negative = planeDistance < 0 side, positive = left-of-drag
+// side), or null when the plane doesn't cut the mesh or the clip
+// can't produce a clean result (caller may fall back to CSG).
+
+const CLIP_EPS = 1e-9;
+
+const newellNormal = (points) => {
+  const n = [0, 0, 0];
+  points.forEach((p, i) => {
+    const q = points[(i + 1) % points.length];
+    n[0] += (p[1] - q[1]) * (p[2] + q[2]);
+    n[1] += (p[2] - q[2]) * (p[0] + q[0]);
+    n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+  });
+  return n;
+};
+
+// Ear-clip a simple planar polygon (items with .point) into
+// triangles of items. Only used for non-convex cap loops; convex
+// caps stay a single polygon face. Null when no ear can be found
+// (degenerate/self-touching loop).
+const triangulateCapLoop = (items, planeNormal) => {
+  const seed = Math.abs(planeNormal[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const u = normalize(cross(seed, planeNormal));
+  const v = cross(planeNormal, u);
+  const pts = items.map((item) => [dot(item.point, u), dot(item.point, v)]);
+  const signedArea2 = pts.reduce((sum, p, i) => {
+    const q = pts[(i + 1) % pts.length];
+    return sum + p[0] * q[1] - q[0] * p[1];
+  }, 0);
+  const orientation = signedArea2 >= 0 ? 1 : -1;
+  const cross2 = (a, b, c) => (
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+  ) * orientation;
+  const inTriangle = (p, a, b, c) => (
+    cross2(a, b, p) > CLIP_EPS
+    && cross2(b, c, p) > CLIP_EPS
+    && cross2(c, a, p) > CLIP_EPS
+  );
+  const remaining = items.map((_, i) => i);
+  const triangles = [];
+  while (remaining.length > 3) {
+    let clippedEar = false;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const prev = remaining[(i + remaining.length - 1) % remaining.length];
+      const curr = remaining[i];
+      const next = remaining[(i + 1) % remaining.length];
+      if (cross2(pts[prev], pts[curr], pts[next]) <= CLIP_EPS) continue;
+      const blocked = remaining.some((other) => (
+        other !== prev && other !== curr && other !== next
+        && inTriangle(pts[other], pts[prev], pts[curr], pts[next])
+      ));
+      if (blocked) continue;
+      triangles.push([items[prev], items[curr], items[next]]);
+      remaining.splice(i, 1);
+      clippedEar = true;
+      break;
+    }
+    if (!clippedEar) return null;
+  }
+  triangles.push(remaining.map((i) => items[i]));
+  return triangles;
+};
+
+export const clipMeshByPlane = (mesh, plane) => {
+  const normal = plane?.normal ? normalize(plane.normal) : null;
+  if (!normal || !mesh?.vertices?.length || !mesh?.faces?.length) return null;
+  // Re-express w for the unit normal.
+  const unitPlane = { normal, w: plane.w / Math.hypot(...plane.normal) };
+  const distances = mesh.vertices.map((v) => planeDistance(unitPlane, v));
+  const hasPositive = distances.some((d) => d > CLIP_EPS);
+  const hasNegative = distances.some((d) => d < -CLIP_EPS);
+  if (!hasPositive || !hasNegative) return null; // miss or tangent
+
+  const vertexItem = (index) => ({
+    key: `v:${index}`,
+    index,
+    point: mesh.vertices[index],
+    d: distances[index],
+  });
+  // One shared item per crossed original edge, so neighbouring
+  // faces weld at the same vertex. A crossing at an endpoint
+  // reuses that vertex instead of creating a duplicate.
+  const intersectionCache = new Map();
+  const intersectionItem = (a, b) => {
+    if (Math.abs(distances[a]) <= CLIP_EPS) return vertexItem(a);
+    if (Math.abs(distances[b]) <= CLIP_EPS) return vertexItem(b);
+    const key = a < b ? `e:${a}:${b}` : `e:${b}:${a}`;
+    if (!intersectionCache.has(key)) {
+      const t = distances[a] / (distances[a] - distances[b]);
+      intersectionCache.set(key, {
+        key,
+        index: null,
+        point: mesh.vertices[a].map(
+          (c, axis) => c + (mesh.vertices[b][axis] - c) * t,
+        ),
+        d: 0,
+      });
+    }
+    return intersectionCache.get(key);
+  };
+
+  const cleanRing = (ring) => {
+    const out = [];
+    for (const item of ring) {
+      if (!out.length || out[out.length - 1].key !== item.key) out.push(item);
+    }
+    while (out.length > 1 && out[0].key === out[out.length - 1].key) out.pop();
+    return out;
+  };
+  const ringArea = (ring) => Math.hypot(...newellNormal(
+    ring.map((item) => item.point),
+  )) / 2;
+
+  // Sutherland-Hodgman clip of one face ring to a half-space
+  // (sign -1 keeps d <= 0, +1 keeps d >= 0).
+  const clipRing = (ring, sign) => {
+    const inside = (item) => sign * item.d >= -CLIP_EPS;
+    const out = [];
+    ring.forEach((curr, i) => {
+      const prev = ring[(i + ring.length - 1) % ring.length];
+      if (inside(curr)) {
+        if (!inside(prev)) out.push(intersectionItem(prev.index, curr.index));
+        out.push(curr);
+      } else if (inside(prev)) {
+        out.push(intersectionItem(prev.index, curr.index));
+      }
+    });
+    return cleanRing(out);
+  };
+
+
+  // A non-convex face can clip into several pieces joined by a
+  // degenerate bridge along the plane (a U-shaped face cut through
+  // both arms): the Sutherland ring walks out along the plane and
+  // back over itself. Split ring edges at ring vertices lying on
+  // them (the bridge endpoints), then decompose at repeated
+  // vertices into simple cycles; degenerate bridge cycles drop.
+  const splitClippedRing = (ring) => {
+    let work = [...ring];
+    for (let pass = 0; pass < work.length + 2; pass += 1) {
+      let inserted = false;
+      for (let i = 0; i < work.length && !inserted; i += 1) {
+        const a = work[i];
+        const b = work[(i + 1) % work.length];
+        if (Math.abs(a.d) > CLIP_EPS || Math.abs(b.d) > CLIP_EPS) continue;
+        const edge = sub(b.point, a.point);
+        const lengthSq = dot(edge, edge);
+        if (lengthSq <= CLIP_EPS) continue;
+        for (const item of work) {
+          if (item.key === a.key || item.key === b.key) continue;
+          if (Math.abs(item.d) > CLIP_EPS) continue;
+          const t = dot(sub(item.point, a.point), edge) / lengthSq;
+          if (t <= CLIP_EPS || t >= 1 - CLIP_EPS) continue;
+          const closest = a.point.map((c, axis) => c + edge[axis] * t);
+          if (Math.hypot(...sub(item.point, closest)) > 1e-7) continue;
+          work = [...work.slice(0, i + 1), item, ...work.slice(i + 1)];
+          inserted = true;
+          break;
+        }
+      }
+      if (!inserted) break;
+    }
+    const pieces = [];
+    const decompose = (cycle) => {
+      const seen = new Map();
+      for (let j = 0; j < cycle.length; j += 1) {
+        if (seen.has(cycle[j].key)) {
+          const i = seen.get(cycle[j].key);
+          decompose(cycle.slice(i, j));
+          decompose([...cycle.slice(0, i + 1), ...cycle.slice(j + 1)]);
+          return;
+        }
+        seen.set(cycle[j].key, j);
+      }
+      if (cycle.length >= 3 && ringArea(cycle) > CLIP_EPS) pieces.push(cycle);
+    };
+    decompose(work);
+    return pieces.length ? pieces : null;
+  };
+
+  const buildHalf = (sign) => {
+    const faces = []; // rings of items
+    for (const face of mesh.faces) {
+      const ring = face.map(vertexItem);
+      const ds = ring.map((item) => item.d);
+      const coplanar = ds.every((d) => Math.abs(d) <= CLIP_EPS);
+      if (coplanar) {
+        // A face lying in the plane belongs to the half its solid
+        // is on: outward normal aligned with the plane normal
+        // means the solid (and the face) is on the negative side.
+        const facing = dot(newellNormal(ring.map((item) => item.point)), normal);
+        const owner = facing > 0 ? -1 : 1;
+        if (owner === sign) faces.push(ring);
+        continue;
+      }
+      const crosses = ds.some((d) => d > CLIP_EPS)
+        && ds.some((d) => d < -CLIP_EPS);
+      if (!crosses) {
+        // Entirely on one side (possibly touching): preserved
+        // exactly, original vertex indices and all.
+        if (ds.every((d) => sign * d >= -CLIP_EPS)) faces.push(ring);
+        continue;
+      }
+      const clipped = clipRing(ring, sign);
+      if (clipped.length < 3) continue;
+      // Non-convex faces may clip into several pieces joined by a
+      // bridge along the plane; decompose into simple faces.
+      const pieces = splitClippedRing(clipped);
+      if (!pieces) return null;
+      faces.push(...pieces);
+    }
+    if (!faces.length) return null;
+
+    // Cap boundary: directed edges of the clipped half with no
+    // opposite partner, both endpoints in the plane.
+    const directed = new Map();
+    for (const ring of faces) {
+      ring.forEach((item, i) => {
+        const next = ring[(i + 1) % ring.length];
+        const key = `${item.key}>${next.key}`;
+        directed.set(key, (directed.get(key) ?? 0) + 1);
+      });
+    }
+    const boundary = []; // { from, to } items
+    const itemByKey = new Map();
+    for (const ring of faces) {
+      ring.forEach((item, i) => {
+        const next = ring[(i + 1) % ring.length];
+        itemByKey.set(item.key, item);
+        if (Math.abs(item.d) > CLIP_EPS || Math.abs(next.d) > CLIP_EPS) return;
+        if (directed.get(`${next.key}>${item.key}`)) return;
+        boundary.push({ from: item, to: next });
+      });
+    }
+    if (!boundary.length) return null;
+
+    // Group boundary edges into loops by following directed
+    // edges. Branching (a vertex with several outgoing boundary
+    // edges, e.g. tangent contacts) consumes edges greedily;
+    // anything left open fails the clip.
+    const outgoing = new Map();
+    boundary.forEach((edge, i) => {
+      if (!outgoing.has(edge.from.key)) outgoing.set(edge.from.key, []);
+      outgoing.get(edge.from.key).push(i);
+    });
+    const used = new Set();
+    const loops = [];
+    for (let start = 0; start < boundary.length; start += 1) {
+      if (used.has(start)) continue;
+      const loop = [];
+      let edgeIndex = start;
+      while (!used.has(edgeIndex)) {
+        used.add(edgeIndex);
+        const edge = boundary[edgeIndex];
+        loop.push(edge.from);
+        const nextCandidates = (outgoing.get(edge.to.key) ?? [])
+          .filter((i) => !used.has(i));
+        if (!nextCandidates.length) {
+          if (edge.to.key !== loop[0].key) return null; // open chain
+          break;
+        }
+        edgeIndex = nextCandidates[0];
+      }
+      if (loop.length < 3) return null;
+      if (new Set(loop.map((item) => item.key)).size !== loop.length) {
+        return null; // self-touching cap loop
+      }
+      loops.push(loop);
+    }
+    if (used.size !== boundary.length) return null;
+
+    // Cap faces: boundary loop reversed (so cap edges oppose the
+    // clipped faces' boundary edges), oriented so the cap normal
+    // points out of this half — toward the removed side.
+    const desired = scale(normal, -sign);
+    for (const loop of loops) {
+      let cap = [...loop].reverse();
+      if (dot(newellNormal(cap.map((item) => item.point)), desired) < 0) {
+        cap = [...cap].reverse();
+      }
+      if (ringArea(cap) <= CLIP_EPS) return null;
+      // Convex (collinear points allowed) stays one polygon;
+      // non-convex triangulates the cap only.
+      const seed = Math.abs(normal[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      const u = normalize(cross(seed, normal));
+      const v = cross(normal, u);
+      const pts2 = cap.map((item) => [dot(item.point, u), dot(item.point, v)]);
+      let turnSign = 0;
+      let convex = true;
+      pts2.forEach((p, i) => {
+        const prev = pts2[(i + pts2.length - 1) % pts2.length];
+        const next = pts2[(i + 1) % pts2.length];
+        const turn = (p[0] - prev[0]) * (next[1] - p[1])
+          - (p[1] - prev[1]) * (next[0] - p[0]);
+        if (Math.abs(turn) <= CLIP_EPS) return;
+        if (turnSign && Math.sign(turn) !== turnSign) convex = false;
+        turnSign = Math.sign(turn);
+      });
+      if (convex) {
+        faces.push(cap);
+      } else {
+        const triangles = triangulateCapLoop(cap, normal);
+        if (!triangles) return null;
+        faces.push(...triangles);
+      }
+    }
+
+    // Materialize: retained original vertices first (in original
+    // order, so untouched faces keep their indices whenever no
+    // earlier vertex was pruned), then intersection vertices in
+    // first-use order. Orphans are pruned.
+    const indexByKey = new Map();
+    const vertices = [];
+    const addVertex = (item) => {
+      if (!indexByKey.has(item.key)) {
+        indexByKey.set(item.key, vertices.length);
+        vertices.push([...item.point]);
+      }
+      return indexByKey.get(item.key);
+    };
+    const retained = new Set();
+    for (const ring of faces) {
+      for (const item of ring) if (item.index !== null) retained.add(item.index);
+    }
+    [...retained].sort((a, b) => a - b).forEach((index) => addVertex(vertexItem(index)));
+    const outFaces = faces.map((ring) => ring.map(addVertex));
+    return { mesh: { vertices, faces: outFaces }, capLoops: loops.length };
+  };
+
+  const negative = buildHalf(-1);
+  const positive = buildHalf(1);
+  if (!negative || !positive) return null;
+
+  // A closed input must yield closed halves whose volumes sum to
+  // the original; anything else is a clip failure (CSG fallback).
+  if (isWatertight(mesh)) {
+    if (!isWatertight(negative.mesh) || !isWatertight(positive.mesh)) {
+      return null;
+    }
+    const original = signedVolume(mesh);
+    const sum = signedVolume(negative.mesh) + signedVolume(positive.mesh);
+    if (Math.abs(sum - original) > Math.max(1e-9, Math.abs(original) * 1e-6)) {
+      return null;
+    }
+  }
+  return {
+    negative: negative.mesh,
+    positive: positive.mesh,
+    capLoops: { negative: negative.capLoops, positive: positive.capLoops },
+  };
 };
 
 // A huge box covering one half-space of `plane` (sign +1: the
