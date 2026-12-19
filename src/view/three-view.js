@@ -119,6 +119,7 @@ export class ThreeView {
     this.hover = null; // {kind:'vertex'|'edge'|'face'|'object', ...} or null
     this.gizmoHover = null; // gizmo handle id under the cursor (this pane)
     this.gizmoActive = null; // gizmo handle id being dragged (this pane)
+    this.extrudeHover = false; // extrude arrow under cursor (this pane)
     this.raycaster = new THREE.Raycaster();
     this.pickMeshes = []; // face meshes with userData.nodeId
     this.referencePickMeshes = []; // pickable reference planes only
@@ -601,6 +602,91 @@ export class ThreeView {
     this.requestRender();
   }
 
+  setExtrudeHover(hover) {
+    if (hover === this.extrudeHover) return;
+    this.extrudeHover = hover;
+    this.rebuildOverlay();
+    this.requestRender();
+  }
+
+  // Extrude arrow layout: centroid + average normal from the
+  // store, screen-constant length (~72px) in ortho/perspective.
+  extrudeArrowLayout() {
+    const info = this.store.extrudeArrowInfo();
+    if (!info) return null;
+    const centre = toVector3(info.centroid);
+    const normal = toVector3(info.normal).normalize();
+    const tipPx = 72;
+    const size = this.rig.isOrtho
+      ? this.rig.metresPerPixel(this.height) * tipPx
+      : (2 * centre.distanceTo(this.rig.camera.position)
+        * Math.tan(this.rig.perspCamera.fov * Math.PI / 360)
+        * tipPx) / this.height;
+    const base = centre.clone().addScaledVector(normal, size * 0.12);
+    const tip = centre.clone().addScaledVector(normal, size);
+    const screenBase = this.project(base);
+    const screenTip = this.project(tip);
+    if (screenBase.behind || screenTip.behind) return null;
+    return { ...info, centre, normal, size, base, tip, screenBase, screenTip };
+  }
+
+  // Arrow under a pane pixel: within 10px of the shaft or 14px
+  // of the tip. A normal pointing at the camera projects to a
+  // dot — the tip circle still picks it, and the controller's
+  // axis math refuses the drag with a status note.
+  pickExtrudeArrow(px, py) {
+    const layout = this.extrudeArrowLayout();
+    if (!layout) return null;
+    const { screenBase: a, screenTip: b } = layout;
+    const ab = [b.x - a.x, b.y - a.y];
+    const lengthSq = ab[0] * ab[0] + ab[1] * ab[1];
+    const t = lengthSq > 0
+      ? Math.min(1, Math.max(0,
+        ((px - a.x) * ab[0] + (py - a.y) * ab[1]) / lengthSq))
+      : 0;
+    const shaftDistance = Math.hypot(
+      px - (a.x + ab[0] * t), py - (a.y + ab[1] * t),
+    );
+    const tipDistance = Math.hypot(px - b.x, py - b.y);
+    return shaftDistance <= 10 || tipDistance <= 14 ? layout : null;
+  }
+
+  // Accent arrow along the face normal (average for multi-face),
+  // depth-test off like the gizmo; yellow on hover/drag.
+  drawExtrudeArrow() {
+    const layout = this.extrudeArrowLayout();
+    if (!layout) return;
+    const hot = this.extrudeHover || Boolean(this.store.extrudeDrag);
+    const color = hot ? '#ffd94d' : '#ffb454';
+    const shaft = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([layout.base, layout.tip]),
+      new THREE.LineBasicMaterial({
+        color, transparent: true, opacity: 1,
+        depthTest: false, depthWrite: false,
+      }),
+    );
+    shaft.renderOrder = RENDER_ORDER.gizmo;
+    const cone = new THREE.Mesh(
+      new THREE.ConeGeometry(layout.size * 0.11, layout.size * 0.3, 20),
+      new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity: 1,
+        depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+      }),
+    );
+    cone.position.copy(layout.tip);
+    cone.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0), layout.normal,
+    );
+    cone.renderOrder = RENDER_ORDER.gizmo;
+    const hub = new THREE.Mesh(
+      new THREE.SphereGeometry(layout.size * 0.07, 16, 12),
+      cone.material,
+    );
+    hub.position.copy(layout.centre);
+    hub.renderOrder = RENDER_ORDER.gizmo;
+    this.overlayGroup.add(shaft, cone, hub);
+  }
+
   // Gizmo layout in this pane: centroid, screen-constant world
   // size (axis tip ≈88px from the centroid in ortho and
   // perspective alike), and each handle's world + screen points.
@@ -931,6 +1017,7 @@ export class ThreeView {
     }
 
     this.drawGizmo();
+    this.drawExtrudeArrow();
   }
 
   // --- picking ------------------------------------------------------------------
