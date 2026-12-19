@@ -26,6 +26,7 @@ import {
   scaleFactorFromDistances, snapValue,
 } from '../view/gizmo.js';
 import { elementKey, MODE_HINTS } from './store.js';
+import { navigationCursor, navigationDragType } from '../view/navigation.js';
 
 export { MODE_HINTS };
 
@@ -130,6 +131,10 @@ export class Controller {
     viewportEl.addEventListener('pointermove', (e) => this.onPointerMove(e));
     viewportEl.addEventListener('pointerup', (e) => this.onPointerUp(e));
     viewportEl.addEventListener('pointercancel', () => {
+      if (this.drag?.type === 'pan' || this.drag?.type === 'orbit') {
+        this.el.style.cursor = store.cleaveArmed ? 'crosshair'
+          : store.insetArmed ? 'ew-resize' : 'default';
+      }
       if (this.drag?.type === 'gizmo') this.cancelGizmoDrag();
       if (this.drag?.type === 'extrude') store.cancelExtrudeDrag();
       this.drag = null;
@@ -191,10 +196,22 @@ export class Controller {
     this.refreshFaceCleaveOverlay();
   }
 
-  frame() {
-    this.rig.frame(this.view.sceneBounds());
+  // Frame the selection (objects/groups/elements/reference) when
+  // something is selected; the whole scene only when nothing is.
+  // Startup/import/new-scene framing passes announce:false (and
+  // useSelection:false) so it fits the whole scene without
+  // overwriting the status those actions just set.
+  frame({ announce = true, useSelection = true } = {}) {
+    const { box, framedSelection } = this.view.frameBounds(
+      useSelection ? this.store.selection : { nodes: [], elements: [] },
+    );
+    this.rig.frame(box);
     this.view.rebuildGrid();
     this.view.requestRender();
+    this.refreshFaceCleaveOverlay();
+    if (announce) {
+      this.store.setStatus(framedSelection ? 'Framed selection' : 'Framed scene');
+    }
   }
 
   // --- picking --------------------------------------------------------------------
@@ -814,25 +831,34 @@ export class Controller {
   onPointerDown(event) {
     this.hooks.onActivate?.();
     this.el.setPointerCapture(event.pointerId);
-    if (this.store.insetArmed && event.button === 2) {
+    if (this.store.insetArmed && event.button === 2 && !event.shiftKey) {
       this.store.cancelInset();
       this.store.setStatus('Inset cancelled');
       return;
     }
-    if (event.button === 2 && this.store.cleaveArmed) {
+    if (event.button === 2 && !event.shiftKey && this.store.cleaveArmed) {
       this.store.disarmCleave();
       this.store.setStatus('Cleave cancelled');
       return;
     }
-    const navigate = event.button === 1 || event.button === 2
-      || (event.button === 0 && (this.spaceDown || event.altKey));
+    // Navigation: middle/right-drag or Space/Alt+left-drag. Ortho
+    // panes pan; Perspective orbits, and Shift turns the same drag
+    // into a pan (Shift+right/middle, Shift+Space/Alt+left).
+    const navigate = navigationDragType({
+      isOrtho: this.rig.isOrtho,
+      button: event.button,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      spaceDown: this.spaceDown,
+    });
     if (navigate) {
       this.pickCycle.reset(); // camera is about to move
       this.drag = {
-        type: this.rig.isOrtho ? 'pan' : 'orbit',
+        type: navigate,
         lastX: event.clientX,
         lastY: event.clientY,
       };
+      this.el.style.cursor = navigationCursor(navigate);
       return;
     }
     if (event.button !== 0) return;
@@ -1309,6 +1335,12 @@ export class Controller {
 
   onPointerUp(event) {
     const { drag, store } = this;
+    if (drag?.type === 'pan' || drag?.type === 'orbit') {
+      this.drag = null;
+      this.el.style.cursor = store.cleaveArmed ? 'crosshair'
+        : store.insetArmed ? 'ew-resize' : 'default';
+      return;
+    }
     if (drag?.type === 'gizmo') {
       this.view.setGizmoActive(null);
       if (drag.moved) {

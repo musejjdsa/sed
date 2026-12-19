@@ -153,7 +153,7 @@ export class ModelerApp extends HTMLElement {
     this.addEventListener('import-scene', ({ detail }) => {
       try {
         this.store.importScene(detail.text);
-        this.activePane().controller.frame();
+        this.activePane().controller.frame({ announce: false, useSelection: false });
       } catch (error) {
         this.store.setStatus(`Import failed: ${error.message}`);
       }
@@ -179,7 +179,7 @@ export class ModelerApp extends HTMLElement {
     requestAnimationFrame(() => {
       for (const pane of this.panes) {
         pane.view.resize();
-        pane.controller.frame();
+        pane.controller.frame({ announce: false, useSelection: false });
       }
     });
 
@@ -454,7 +454,10 @@ export class ModelerApp extends HTMLElement {
   onMenuAction(id) {
     const store = this.store;
     const actions = {
-      'new-scene': () => { store.newScene(); this.activePane().controller.frame(); },
+      'new-scene': () => {
+        store.newScene();
+        this.activePane().controller.frame({ announce: false, useSelection: false });
+      },
       'export-scene': () => this.exportScene(),
       undo: () => store.undo(),
       redo: () => store.redo(),
