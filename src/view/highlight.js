@@ -11,15 +11,15 @@
 //                  never drops back to looking merely hovered.
 //
 // The accent is reserved for the selected *element* (or, in Object
-// mode, the selected object). In an element mode the owning
-// object's remaining edges go pale instead of accent — accenting
-// every edge of the owner made a selected edge indistinguishable
-// from its unselected neighbours.
+// mode, the selected object). Every unselected edge keeps the
+// default dark colour in all modes and render modes — accenting
+// or lightening the owner's other edges made a selected edge
+// indistinguishable from its unselected neighbours. Ghost masks
+// are the one exception: they keep their magenta tint.
 
 export const ACCENT = '#ffb454'; // --sed-accent
 export const HOVER = '#ffe1b0'; // pale tint of the accent
 export const SELECTED_HOVER = '#ffd27a'; // accent, brightened
-export const OWNER_EDGE = '#e8eefc'; // element-mode owner edges
 export const BASE_VERTEX = '#dbe4f5';
 export const DARK_EDGE = '#14181f';
 export const MASK_TINT = '#ff5fd2'; // masks read magenta in Solids/Wireframe
@@ -89,14 +89,13 @@ export const edgeOnHoverStyle = () => ({
   outline: true,
 });
 
-// Colour for an object's ordinary edge lines. Returns null when
-// the caller should derive it from the node colour (unselected
-// Wireframe edges are the node colour lightened).
-export const objectEdgeColor = ({
-  selected, ghost = false, mode = 'object', renderMode = 'rendered',
-}) => {
+// Colour for an object's ordinary edge lines. Only a selected
+// object in Object mode gets accent edges (that IS the selection
+// indication there); a selected element's owner and every other
+// unselected edge stay the default dark colour, Wireframe
+// included. Ghost masks keep magenta.
+export const objectEdgeColor = ({ selected, ghost = false, mode = 'object' }) => {
   if (selected && mode === 'object') return ACCENT;
   if (ghost) return MASK_TINT;
-  if (selected) return OWNER_EDGE; // element mode: accent is the element's
-  return renderMode === 'wireframe' ? null : DARK_EDGE;
+  return DARK_EDGE;
 };

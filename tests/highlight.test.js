@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  ACCENT, HOVER, OWNER_EDGE, SELECTED_HOVER, edgeOnHoverStyle,
+  ACCENT, DARK_EDGE, HOVER, SELECTED_HOVER, edgeOnHoverStyle,
   elementStyle, elementVisualState, objectEdgeColor,
 } from '../src/view/highlight.js';
 
@@ -65,25 +65,26 @@ test('objectEdgeColor: accent reserved for selected element/object', () => {
   assert.equal(objectEdgeColor({
     selected: true, mode: 'object', renderMode: 'rendered',
   }), ACCENT);
-  // Element modes: owner edges pale, so the one accent selected
-  // edge is not lost among accent neighbours.
+  // Element modes: the owner's unselected edges stay the default
+  // dark colour in every render mode, so the one accent selected
+  // edge is not lost among lit-up neighbours.
   for (const mode of ['vertex', 'edge', 'face']) {
-    assert.equal(objectEdgeColor({
-      selected: true, mode, renderMode: 'rendered',
-    }), OWNER_EDGE);
-    assert.equal(objectEdgeColor({
-      selected: true, mode, renderMode: 'wireframe',
-    }), OWNER_EDGE);
+    for (const renderMode of ['rendered', 'solids', 'wireframe']) {
+      assert.equal(objectEdgeColor({
+        selected: true, mode, renderMode,
+      }), DARK_EDGE);
+    }
   }
-  // Ghost masks keep magenta in element modes; unselected dark,
-  // unselected Wireframe derives from the node colour (null).
+  // Ghost masks keep magenta in element modes; unselected edges
+  // are dark in every mode and render mode, Wireframe included.
   assert.equal(objectEdgeColor({
     selected: true, ghost: true, mode: 'edge', renderMode: 'solids',
   }), '#ff5fd2');
-  assert.equal(objectEdgeColor({
-    selected: false, mode: 'edge', renderMode: 'solids',
-  }), '#14181f');
-  assert.equal(objectEdgeColor({
-    selected: false, mode: 'edge', renderMode: 'wireframe',
-  }), null);
+  for (const mode of ['object', 'vertex', 'edge', 'face']) {
+    for (const renderMode of ['rendered', 'solids', 'wireframe']) {
+      assert.equal(objectEdgeColor({
+        selected: false, mode, renderMode,
+      }), DARK_EDGE);
+    }
+  }
 });

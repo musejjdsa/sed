@@ -132,9 +132,9 @@ hover is a pale highlight, a selected element is strong accent
 with a marker (ringed vertex dot, edge endpoint dots, face
 outline), and selected+hovered is the selected treatment
 brightened. Edge highlight is the edge itself redrawn in the
-highlight colour at normal edge width, in every pane; in an
-element mode the owning object's other edges go pale so the
-selected edge stands out. The hovered element is the element a
+highlight colour at normal edge width, in every pane; unselected
+edges always keep the default dark colour, so the selected edge
+stands out. The hovered element is the element a
 click at that spot selects.
 
 Rendering mode belongs to the pane, not the view: changing a pane's
