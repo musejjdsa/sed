@@ -73,6 +73,104 @@ export const splitFace = (mesh, faceIndex) => {
   return { mesh: next, newFaceIndices: [faceIndex, faceIndex + 1] };
 };
 
+// --- Cleave face --------------------------------------------------------------
+
+// Insert a point on edge (a, b) at parameter t and splice it into
+// every face using that edge (the generalized insertEdgeMidpoint),
+// so neighbours stay watertight. Mutates `mesh` (a clone); returns
+// the new vertex index.
+const insertEdgePoint = (mesh, a, b, point) => {
+  const index = mesh.vertices.length;
+  mesh.vertices.push([...point]);
+  for (const face of mesh.faces) {
+    for (let i = 0; i < face.length; i += 1) {
+      const from = face[i];
+      const to = face[(i + 1) % face.length];
+      if ((from === a && to === b) || (from === b && to === a)) {
+        face.splice(i + 1, 0, index);
+        break;
+      }
+    }
+  }
+  return index;
+};
+
+// Surface cleave: split a face along the chord where `plane`
+// ({ normal, w }, in mesh-local coordinates) cuts its polygon —
+// JED's surface mode, at any line position/angle rather than the
+// midpoint split above. Crossed edges gain a vertex, propagated
+// into adjacent faces so the mesh stays watertight; a plane
+// through existing vertices (Shift snap) reuses them, so diagonal
+// corner-to-corner cleaves work. Returns
+// { mesh, newFaceIndices, positiveFaceIndex } — positiveFaceIndex
+// is the half on the plane's positive side — or null when the
+// plane misses the face, only touches an edge/vertex, lies in the
+// face, or would cut it in more than one chord (non-convex face).
+export const cleaveFace = (mesh, faceIndex, plane) => {
+  const face = mesh.faces[faceIndex];
+  if (!face || face.length < 3 || !plane?.normal) return null;
+  const EPS = 1e-7;
+  const dist = (vi) => {
+    const p = mesh.vertices[vi];
+    return plane.normal[0] * p[0] + plane.normal[1] * p[1]
+      + plane.normal[2] * p[2] - plane.w;
+  };
+  const distances = face.map(dist);
+  // Coplanar (plane lies in the face) or entirely one side: no cut.
+  if (distances.every((d) => Math.abs(d) <= EPS)) return null;
+  if (!distances.some((d) => d > EPS) || !distances.some((d) => d < -EPS)) {
+    return null;
+  }
+
+  // Chord endpoints: existing vertices on the plane, plus strict
+  // edge crossings. A clean cleave has exactly two.
+  const next = cloneMesh(mesh);
+  const marks = new Set(); // vertex indices in `next` on the chord
+  face.forEach((vi, i) => {
+    if (Math.abs(distances[i]) <= EPS) marks.add(vi);
+  });
+  for (let i = 0; i < face.length; i += 1) {
+    const j = (i + 1) % face.length;
+    const da = distances[i];
+    const db = distances[j];
+    if ((da > EPS && db < -EPS) || (da < -EPS && db > EPS)) {
+      const a = mesh.vertices[face[i]];
+      const b = mesh.vertices[face[j]];
+      const t = da / (da - db);
+      const point = a.map((c, axis) => c + (b[axis] - c) * t);
+      marks.add(insertEdgePoint(next, face[i], face[j], point));
+    }
+  }
+  if (marks.size !== 2) return null;
+
+  // The target ring now contains both marks; cut it there. Marks
+  // adjacent in the ring mean the chord is an existing edge
+  // segment (plane only grazes the face) — no cut.
+  const ring = next.faces[faceIndex];
+  const positions = [...marks].map((vi) => ring.indexOf(vi)).sort((x, y) => x - y);
+  const [start, end] = positions;
+  if (end - start < 2 || ring.length - (end - start) < 2) return null;
+  const half1 = ring.slice(start, end + 1);
+  const half2 = [...ring.slice(end), ...ring.slice(0, start + 1)];
+  if (new Set(half1).size < 3 || new Set(half2).size < 3) return null;
+  next.faces.splice(faceIndex, 1, half1, half2);
+
+  // Which half sits on the positive side (centroid signed distance;
+  // the chord endpoints themselves are on the plane).
+  const centroidDist = (half) => half.reduce((sum, vi) => {
+    const p = next.vertices[vi];
+    return sum + plane.normal[0] * p[0] + plane.normal[1] * p[1]
+      + plane.normal[2] * p[2] - plane.w;
+  }, 0) / half.length;
+  const positiveFaceIndex = centroidDist(half1) >= centroidDist(half2)
+    ? faceIndex : faceIndex + 1;
+  return {
+    mesh: next,
+    newFaceIndices: [faceIndex, faceIndex + 1],
+    positiveFaceIndex,
+  };
+};
+
 // --- Extrude face -------------------------------------------------------------
 
 // Extrude a face along its outward normal by `distance` (negative pushes

@@ -15,7 +15,7 @@ export class ToolPanel extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (['mode', 'selection', 'scene'].includes(detail.kind)) this.render();
+      if (['mode', 'selection', 'scene', 'cleave'].includes(detail.kind)) this.render();
     });
     this.render();
   }
@@ -43,7 +43,7 @@ export class ToolPanel extends HTMLElement {
         <div class="button-grid">
           <sed-button data-action="add" title="Add Box (B)">Add Box<kbd>B</kbd></sed-button>
           <sed-button data-action="add-sphere" title="Add Sphere (P)">Sphere<kbd>P</kbd></sed-button>
-          <sed-button data-action="add-cylinder" title="Add Cylinder (C)">Cylinder<kbd>C</kbd></sed-button>
+          <sed-button data-action="add-cylinder" title="Add Cylinder (Y)">Cylinder<kbd>Y</kbd></sed-button>
           <sed-button data-action="duplicate" ${hasSelection ? '' : 'disabled'}>
             Duplicate<kbd>Ctrl+D</kbd></sed-button>
           <sed-button data-action="delete" ${hasSelection ? '' : 'disabled'}>
@@ -73,6 +73,12 @@ export class ToolPanel extends HTMLElement {
           <sed-button data-action="extrude" ${selection.face ? '' : 'disabled'}
             title="Extrude selected face along its normal (X)">
             Extrude<kbd>X</kbd></sed-button>
+          <sed-button data-action="cleave" toggle
+            ${store.cleaveArmed ? 'pressed' : ''}
+            ${(store.mode === 'face' && selection.face)
+              || (store.mode === 'object' && hasSelection) ? '' : 'disabled'}
+            title="Cleave: drag a line in an ortho view to cut (C; Shift snaps to vertices)">
+            Cleave<kbd>C</kbd></sed-button>
         </div>
         <p class="hint">Negative distance extrudes inward.</p>
       </section>
@@ -101,6 +107,7 @@ export class ToolPanel extends HTMLElement {
       ungroup: () => store.ungroupSelected(),
       split: () => store.splitSelectedFace(),
       extrude: () => store.extrudeSelectedFace(),
+      cleave: () => store.toggleCleave(),
     };
     this.querySelectorAll('[data-action]').forEach((button) => {
       button.addEventListener('click', actions[button.dataset.action]);
