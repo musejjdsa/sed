@@ -1,22 +1,24 @@
-// Cleave (v1.6.0), JED-style: press C, drag a straight line in an
-// ortho pane, release cuts along the line's plane. Face mode =
-// surface cleave (chord split), Object mode = sector cleave (two
-// objects, both halves kept).
+// Cleave: Face mode is two-point (v1.9.0) — ghost vertex on the
+// nearest visible edge, click, dotted line, click a second edge,
+// face splits between the points. Object mode keeps JED's sector
+// cleave (v1.6.0): drag a line in an ortho pane, release cuts the
+// selected object(s) into two objects each along its plane.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { Store } from '../src/app/store.js';
 import {
   cleavePlaneFromLine, planeDistance, nearestVertexSnap,
-  snapCleaveEndpoint, halfSpaceBoxMesh,
+  snapCleaveEndpoint, halfSpaceBoxMesh, nearestPointOnSegment2D,
+  nearestEdgePoint2D, snapEdgeParameter,
 } from '../src/model/cleave.js';
-import { cleaveFace } from '../src/model/operations.js';
+import { cleaveFace, cleaveFaceBetween } from '../src/model/operations.js';
 import {
   createBoxMesh, isWatertight, signedVolume,
 } from '../src/model/mesh-data.js';
 import {
   createScene, addBox, addReference, groupNodes, cleaveObjects,
-  cleaveFaceElement, masksApplyingTo, parentOf,
+  cleaveFaceElement, cleaveFaceBetweenPoints, masksApplyingTo, parentOf,
 } from '../src/model/scene-model.js';
 
 const close = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
@@ -151,6 +153,21 @@ test('face cleave through scene element honours node transform', () => {
   assert.ok(close(signedVolume(scene.nodes[cube].mesh), 8));
 });
 
+test('two-point cleave through scene element honours node transform', () => {
+  const scene = createScene();
+  const cube = addBox(scene, { name: 'Cube', position: [2, 1, 0] });
+  scene.nodes[cube].rotationDeg = [0, 90, 0];
+  // Edge descriptors are mesh-local, so rotation/position of the
+  // node don't enter into the split.
+  const result = cleaveFaceBetweenPoints(scene,
+    { kind: 'face', nodeId: cube, index: 0 },
+    { a: 4, b: 5, t: 0.5 }, { a: 6, b: 7, t: 0.5 });
+  assert.ok(result);
+  assert.equal(scene.nodes[cube].mesh.faces.length, 7);
+  assert.ok(isWatertight(scene.nodes[cube].mesh));
+  assert.ok(close(signedVolume(scene.nodes[cube].mesh), 8));
+});
+
 test('object cleave: corner cut, volumes sum, both halves kept', () => {
   const scene = createScene();
   const cube = addBox(scene, { name: 'Cube', position: [0, 1, 0] });
@@ -238,7 +255,121 @@ test('object cleave: mask halves keep masking; masks on cleaved clear', () => {
   assert.deepEqual(masksApplyingTo(scene, cutTarget.cleaved[0].newId), []);
 });
 
-test('store cleave: arm rules, face cut, selection, one undo', () => {
+test('ghost vertex: nearest point on segment / nearest visible edge', () => {
+  const hit = nearestPointOnSegment2D(30, 40, 0, 0, 100, 0);
+  assert.ok(close(hit.t, 0.3) && close(hit.x, 30) && close(hit.dist, 40));
+  // Clamps to the endpoint past the segment end, however far.
+  const clamped = nearestPointOnSegment2D(500, -300, 0, 0, 100, 0);
+  assert.equal(clamped.t, 1);
+  assert.equal(clamped.x, 100);
+  // Occluded edges never win, even when nearer.
+  const edges = [
+    { a: 0, b: 1, ax: 0, ay: 0, bx: 100, by: 0, visible: false },
+    { a: 2, b: 3, ax: 0, ay: 50, bx: 100, by: 50, visible: true },
+  ];
+  const ghost = nearestEdgePoint2D(40, 5, edges);
+  assert.equal(ghost.a, 2, 'ghost rides the nearest VISIBLE edge');
+  assert.ok(close(ghost.t, 0.4));
+  assert.equal(nearestEdgePoint2D(0, 0, edges.map(
+    (e) => ({ ...e, visible: false }),
+  )), null, 'no visible edge: no ghost');
+});
+
+test('ghost snap: grid along edge, Shift to corner, arc-length in perspective', () => {
+  const base = {
+    a: [-1, -1, 1], b: [1, -1, 1], // front-bottom edge of a 2m cube
+    px: 0, py: 0, ax: 0, ay: 0, bx: 100, by: 0, cell: 1,
+  };
+  // Ortho grid snap: x = -0.4 (t 0.3) snaps to x = 0 (t 0.5).
+  assert.ok(close(snapEdgeParameter({ ...base, t: 0.3, axes: [0, 1] }), 0.5));
+  // Snap toggle off: free.
+  assert.equal(snapEdgeParameter({
+    ...base, t: 0.3, axes: [0, 1], gridSnap: false,
+  }), 0.3);
+  // Shift near an endpoint on screen: exact corner.
+  assert.equal(snapEdgeParameter({
+    ...base, t: 0.08, px: 6, py: 3, shiftKey: true,
+  }), 0);
+  assert.equal(snapEdgeParameter({
+    ...base, t: 0.9, px: 95, py: 0, shiftKey: true,
+  }), 1);
+  // Shift far from corners: unchanged.
+  assert.equal(snapEdgeParameter({
+    ...base, t: 0.5, px: 50, py: 0, shiftKey: true,
+  }), 0.5);
+  // No axes (Perspective): distance along edge snaps to cells —
+  // 0.3 * 2m = 0.6m snaps to 1m, t = 0.5.
+  assert.ok(close(snapEdgeParameter({ ...base, t: 0.3 }), 0.5));
+});
+
+test('two-point face cleave: off-midpoint split, watertight, left half selected', () => {
+  const mesh = createBoxMesh(2, 2, 2);
+  // Front face ring [4,5,6,7]: bottom edge 4->5 at t 0.25
+  // (x=-0.5), top edge 6->7 at t 0.75 (x=-0.5): vertical chord.
+  const result = cleaveFaceBetween(mesh, 0,
+    { a: 4, b: 5, t: 0.25 }, { a: 6, b: 7, t: 0.75 });
+  assert.ok(result);
+  assert.equal(result.mesh.faces.length, 7);
+  assert.equal(result.insertedVertexIndices.length, 2, 'both vertices created');
+  assert.ok(isWatertight(result.mesh), 'inserted vertices propagated');
+  assert.ok(close(signedVolume(result.mesh), 8));
+  assert.ok(result.newFaceIndices.every(
+    (i) => result.mesh.faces[i].length === 4,
+  ), 'two quads');
+  // Directed bottom->top, left is -X: the narrow half (x -1..-0.5).
+  const selected = result.mesh.faces[result.selectedFaceIndex];
+  const xs = selected.map((vi) => result.mesh.vertices[vi][0]);
+  assert.ok(close(Math.min(...xs), -1) && close(Math.max(...xs), -0.5));
+  assert.equal(mesh.faces.length, 6, 'original untouched');
+});
+
+test('two-point face cleave: corner endpoints reuse vertices', () => {
+  const mesh = createBoxMesh(2, 2, 2);
+  // Diagonal corner 4 to corner 6 via endpoint parameters.
+  const result = cleaveFaceBetween(mesh, 0,
+    { a: 4, b: 5, t: 0 }, { a: 6, b: 7, t: 0 });
+  assert.ok(result);
+  assert.equal(result.mesh.vertices.length, 8, 'no vertices inserted');
+  assert.deepEqual(result.insertedVertexIndices, []);
+  assert.ok(result.newFaceIndices.every(
+    (i) => result.mesh.faces[i].length === 3,
+  ), 'two triangles');
+  assert.ok(isWatertight(result.mesh));
+});
+
+test('two-point face cleave: same edge and degenerate chords refuse', () => {
+  const mesh = createBoxMesh(2, 2, 2);
+  assert.equal(cleaveFaceBetween(mesh, 0,
+    { a: 4, b: 5, t: 0.25 }, { a: 5, b: 4, t: 0.5 }), null,
+  'both points on the same edge');
+  assert.equal(cleaveFaceBetween(mesh, 0,
+    { a: 4, b: 5, t: 0 }, { a: 7, b: 4, t: 1 }), null,
+  'both points resolve to corner 4');
+  assert.equal(cleaveFaceBetween(mesh, 0,
+    { a: 4, b: 5, t: 0.5 }, { a: 7, b: 4, t: 1 }), null,
+  'chord along the bottom edge segment');
+  assert.equal(cleaveFaceBetween(mesh, 0,
+    { a: 0, b: 1, t: 0.5 }, { a: 6, b: 7, t: 0.5 }), null,
+  'edge not on the face');
+});
+
+test('two-point face cleave: chord leaving a non-convex face refuses', () => {
+  // L-shaped flat face; chord from the bottom-right arm to the
+  // top arm crosses the notch.
+  const mesh = {
+    vertices: [[0, 0, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0], [1, 2, 0], [0, 2, 0]],
+    faces: [[0, 1, 2, 3, 4, 5]],
+  };
+  assert.equal(cleaveFaceBetween(mesh, 0,
+    { a: 0, b: 1, t: 0.75 }, { a: 4, b: 5, t: 0.25 }), null);
+  // A chord inside one arm works: bottom edge to the notch edge.
+  const ok = cleaveFaceBetween(mesh, 0,
+    { a: 0, b: 1, t: 0.75 }, { a: 2, b: 3, t: 0.5 });
+  assert.ok(ok);
+  assert.equal(ok.mesh.faces.length, 2);
+});
+
+test('store cleave: arm rules, two clicks split, undo restores exact mesh', () => {
   const store = new Store();
   const cube = addBox(store.scene, { name: 'Cube', position: [0, 1, 0] });
   // Vertex mode refuses.
@@ -249,22 +380,52 @@ test('store cleave: arm rules, face cut, selection, one undo', () => {
   store.setMode('face');
   assert.equal(store.armCleave(), false);
   assert.match(store.status, /Select a face first/);
-  // Select front face, arm, cut with plane x = 0.5 (world).
+  // Select front face and arm.
   store.selectElement('face', { nodeId: cube, index: 0 });
   assert.equal(store.armCleave(), true);
-  assert.equal(store.cleaveArmed, true);
+  assert.match(store.status, /click a point on a face edge/);
+  const sceneBefore = JSON.stringify(store.scene);
   const undoDepth = store.undoStack.length;
-  const result = store.cleaveWithPlane(frontPlane([0.5, -2, 0], [0.5, 2, 0]));
+  // First click places the marker; no scene change, no history.
+  assert.deepEqual(store.placeFaceCleavePoint({ a: 4, b: 5, t: 0.25 }),
+    { placed: true });
+  assert.match(store.status, /another edge/);
+  assert.equal(JSON.stringify(store.scene), sceneBefore);
+  assert.equal(store.undoStack.length, undoDepth);
+  // Same-edge second click refuses and keeps the first point.
+  assert.equal(store.placeFaceCleavePoint({ a: 5, b: 4, t: 0.5 }), null);
+  assert.match(store.status, /different edges/);
+  assert.deepEqual(store.cleavePoint, { a: 4, b: 5, t: 0.25 });
+  assert.equal(store.cleaveArmed, true);
+  // Second click on the top edge splits, one undo step.
+  const result = store.placeFaceCleavePoint({ a: 6, b: 7, t: 0.75 });
   assert.ok(result);
-  assert.equal(store.cleaveArmed, false, 'disarms after the drag');
+  assert.equal(store.cleaveArmed, false, 'disarms after the split');
+  assert.equal(store.cleavePoint, null);
   assert.equal(store.undoStack.length, undoDepth + 1, 'one undo step');
   assert.equal(store.scene.nodes[cube].mesh.faces.length, 7);
+  assert.equal(store.scene.nodes[cube].mesh.vertices.length, 10);
   assert.equal(store.selection.elements.length, 1, 'one resulting face selected');
+  assert.equal(store.selection.face.index, result.selectedFaceIndex);
   assert.match(store.status, /Cleaved a face of Cube/);
+  // Undo removes the edge AND both inserted vertices entirely.
   store.undo();
-  assert.equal(store.scene.nodes[cube].mesh.faces.length, 6, 'undo restores');
+  assert.equal(JSON.stringify(store.scene), sceneBefore,
+    'exact pre-cleave scene restored');
   store.redo();
   assert.equal(store.scene.nodes[cube].mesh.faces.length, 7, 'redo re-cleaves');
+});
+
+test('store cleave: scene/selection change cancels an armed face cleave', () => {
+  const store = new Store();
+  const cube = addBox(store.scene, { name: 'Cube', position: [0, 1, 0] });
+  store.setMode('face');
+  store.selectElement('face', { nodeId: cube, index: 0 });
+  store.armCleave();
+  store.placeFaceCleavePoint({ a: 4, b: 5, t: 0.5 });
+  store.selectNodes([cube]); // outliner-style reselection
+  assert.equal(store.cleaveArmed, false);
+  assert.equal(store.cleavePoint, null);
 });
 
 test('store cleave: object cut selects cleaved-off half; miss keeps history', () => {

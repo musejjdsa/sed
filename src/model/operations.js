@@ -171,6 +171,143 @@ export const cleaveFace = (mesh, faceIndex, plane) => {
   };
 };
 
+// Two-point face cleave: split a face between two points on its
+// boundary edges. Each point is { a, b, t } — edge vertex indices
+// (adjacent in the ring, either order) and the parameter along
+// a->b. Interior points insert a vertex on the edge, propagated
+// into adjacent faces (watertight); endpoints (t 0/1) reuse the
+// existing corner vertex. Returns { mesh, newFaceIndices,
+// selectedFaceIndex, vertexIndices, insertedVertexIndices } —
+// selectedFaceIndex is the half LEFT of the directed chord
+// first->second as seen from the face's outward side, mirroring
+// the old drag cleave's left-of-drag selection — or null (mesh
+// untouched) for: both points on the same edge, both resolving
+// to the same corner, a chord that runs along an existing edge,
+// or a chord leaving the polygon (non-convex face).
+export const cleaveFaceBetween = (mesh, faceIndex, first, second) => {
+  const face = mesh.faces[faceIndex];
+  if (!face || face.length < 3 || !first || !second) return null;
+  const EPS = 1e-9;
+  const edgeKey = ({ a, b }) => (a < b ? `${a}:${b}` : `${b}:${a}`);
+  if (edgeKey(first) === edgeKey(second)) return null; // same edge
+  const onRing = ({ a, b, t }) => Number.isFinite(t) && t >= -EPS && t <= 1 + EPS
+    && face.some((vi, i) => (vi === a && face[(i + 1) % face.length] === b)
+      || (vi === b && face[(i + 1) % face.length] === a));
+  if (!onRing(first) || !onRing(second)) return null;
+  const pointOf = ({ a, b, t }) => {
+    const clamped = Math.min(1, Math.max(0, t));
+    return mesh.vertices[a].map(
+      (c, axis) => c + (mesh.vertices[b][axis] - c) * clamped,
+    );
+  };
+  const p = pointOf(first);
+  const q = pointOf(second);
+  if (Math.hypot(...p.map((c, axis) => c - q[axis])) <= 1e-9) return null;
+
+  // Chord must stay inside the polygon: project onto the plane
+  // perpendicular to the face normal's dominant axis, then the
+  // chord may touch the ring only at its endpoints and its
+  // midpoint must lie inside. (Planar faces are exact; a warped
+  // n-gon is judged by this projection, like its rendering fan.)
+  const normal = faceNormal(mesh, faceIndex);
+  const drop = normal.indexOf(
+    normal.reduce((best, c) => (Math.abs(c) > Math.abs(best) ? c : best), 0),
+  );
+  const project = (point) => point.filter((_, axis) => axis !== drop);
+  const ring2D = face.map((vi) => project(mesh.vertices[vi]));
+  const [p2, q2] = [project(p), project(q)];
+  const orient = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1])
+    - (b[1] - a[1]) * (c[0] - a[0]);
+  const crosses = (a, b, c, d) => {
+    const o1 = orient(a, b, c);
+    const o2 = orient(a, b, d);
+    const o3 = orient(c, d, a);
+    const o4 = orient(c, d, b);
+    return ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS))
+      && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS));
+  };
+  for (let i = 0; i < ring2D.length; i += 1) {
+    const a = ring2D[i];
+    const b = ring2D[(i + 1) % ring2D.length];
+    if (crosses(p2, q2, a, b)) return null; // chord exits the face
+  }
+  const mid = [(p2[0] + q2[0]) / 2, (p2[1] + q2[1]) / 2];
+  let inside = false;
+  for (let i = 0, j = ring2D.length - 1; i < ring2D.length; j = i, i += 1) {
+    const [xi, yi] = ring2D[i];
+    const [xj, yj] = ring2D[j];
+    if ((yi > mid[1]) !== (yj > mid[1])
+      && mid[0] < ((xj - xi) * (mid[1] - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  // Midpoint on the boundary (chord hugging an edge) is degenerate
+  // too; the ring-adjacency check below catches the exact cases,
+  // this catches a chord through a reflex notch.
+  const onBoundary = ring2D.some((a, i) => {
+    const b = ring2D[(i + 1) % ring2D.length];
+    return Math.abs(orient(a, b, mid)) <= EPS
+      && mid[0] >= Math.min(a[0], b[0]) - EPS
+      && mid[0] <= Math.max(a[0], b[0]) + EPS
+      && mid[1] >= Math.min(a[1], b[1]) - EPS
+      && mid[1] <= Math.max(a[1], b[1]) + EPS;
+  });
+  if (!inside && !onBoundary) return null;
+
+  const next = cloneMesh(mesh);
+  const insertedVertexIndices = [];
+  const resolve = (point) => {
+    const t = Math.min(1, Math.max(0, point.t));
+    if (t <= EPS) return point.a;
+    if (t >= 1 - EPS) return point.b;
+    const index = insertEdgePoint(next, point.a, point.b, pointOf(point));
+    insertedVertexIndices.push(index);
+    return index;
+  };
+  const vertexA = resolve(first);
+  const vertexB = resolve(second);
+  if (vertexA === vertexB) return null;
+
+  const ring = next.faces[faceIndex];
+  const positions = [ring.indexOf(vertexA), ring.indexOf(vertexB)]
+    .sort((x, y) => x - y);
+  const [start, end] = positions;
+  // Marks adjacent in the ring: the chord is an existing edge
+  // segment (corner to a point on its own edge) — no split.
+  if (start < 0 || end - start < 2 || ring.length - (end - start) < 2) {
+    return null;
+  }
+  const half1 = ring.slice(start, end + 1);
+  const half2 = [...ring.slice(end), ...ring.slice(0, start + 1)];
+  if (new Set(half1).size < 3 || new Set(half2).size < 3) return null;
+  next.faces.splice(faceIndex, 1, half1, half2);
+
+  // Left of the directed chord, seen from outside: sign of
+  // ((q - p) x (centroid - p)) · normal for each half.
+  const chord = q.map((c, axis) => c - p[axis]);
+  const leftness = (half) => {
+    const centroid = [0, 1, 2].map((axis) => half.reduce(
+      (sum, vi) => sum + next.vertices[vi][axis], 0,
+    ) / half.length);
+    const toCentroid = centroid.map((c, axis) => c - p[axis]);
+    const crossProduct = [
+      chord[1] * toCentroid[2] - chord[2] * toCentroid[1],
+      chord[2] * toCentroid[0] - chord[0] * toCentroid[2],
+      chord[0] * toCentroid[1] - chord[1] * toCentroid[0],
+    ];
+    return crossProduct.reduce((sum, c, axis) => sum + c * normal[axis], 0);
+  };
+  const selectedFaceIndex = leftness(half1) >= leftness(half2)
+    ? faceIndex : faceIndex + 1;
+  return {
+    mesh: next,
+    newFaceIndices: [faceIndex, faceIndex + 1],
+    selectedFaceIndex,
+    vertexIndices: [vertexA, vertexB],
+    insertedVertexIndices,
+  };
+};
+
 // --- Delete elements (edge dissolve / face delete) ------------------------------
 
 // Drop vertices no face references, remapping face indices.

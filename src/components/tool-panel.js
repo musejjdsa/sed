@@ -83,7 +83,7 @@ export class ToolPanel extends HTMLElement {
             ${store.cleaveArmed ? 'pressed' : ''}
             ${(store.mode === 'face' && selection.face)
               || (store.mode === 'object' && hasSelection) ? '' : 'disabled'}
-            title="Cleave: drag a line in an ortho view to cut (C; Shift snaps to vertices)">
+            title="Cleave (C): Face mode click two edge points; Object mode drag a line in an ortho view (Shift snaps to vertices)">
             Cleave<kbd>C</kbd></sed-button>
         </div>
         <p class="hint">Negative distance extrudes inward.</p>

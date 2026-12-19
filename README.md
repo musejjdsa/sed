@@ -46,7 +46,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   mesh-data.js              shared-vertex/polygon-face topology, primitives
   operations.js             snap math, split/cleave face, edge dissolve,
                             face delete, extrude, pull vertices
-  cleave.js                 cleave plane + endpoint snap + half-space box
+  cleave.js                 cleave plane/ghost-edge math + snap + half-space box
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
   reference.js              reference image planes: defaults, orientation
@@ -122,7 +122,7 @@ directly visible faces, edges and vertices can be hovered or
 selected — anything hidden behind an object surface is not
 pickable (a cube's back corners can't be grabbed from the front,
 and their vertex dots aren't drawn). Marquee selection and
-cleave's Shift vertex-snap follow the same rule in those panes;
+cleave's ghost vertex and Shift vertex-snap follow the same rule in those panes;
 Wireframe sweeps and snaps through everything. The one exception
 is a mask ghosting translucent in a Solids pane: it stays visible
 and pickable through its target. Edge hover/selection highlight
@@ -184,20 +184,26 @@ panel). Hover highlights; click selects; drag pulls:
   Dragging in Face mode moves the object; Shift-dragging moves the
   whole selection (adding the face's object first if needed).
 
-Cleave (`C`, JED-style): with a face selected (Face mode) or object(s)
-selected (Object mode), press `C` and drag a straight line in an
-orthographic pane; releasing cuts along the line's plane (the line
-extruded along the view direction). Face mode splits the face along
-that chord at any position/angle; Object mode cuts each selected
-object into two objects, keeping both halves (the piece left of the
+Cleave (`C`): in Face mode, with a face selected, press `C` and a
+ghost vertex rides the nearest visible edge of the face as you move
+the mouse (occluded edges don't count in Rendered/Solids panes;
+Wireframe sees through). Click to place it, then a dotted line
+follows the ghost to another edge; click again and the face splits
+between the two points, inserting vertices that propagate into
+neighbouring faces so the mesh stays watertight. Points snap to grid
+increments along the edge; hold Shift to snap to an existing corner
+(diagonal corner-to-corner cleaves). Both points on one edge refuses
+and keeps the first point placed. Works in the Perspective pane too.
+In Object mode cleave is JED's sector cleave: drag a straight line in
+an orthographic pane and each selected object is cut into two objects
+along the line's plane, keeping both halves (the piece left of the
 drag direction is selected, ready to move or delete — cleave a corner
-off and delete it, as in JED). Endpoints snap to grid points; hold
-Shift to snap them to vertices instead (diagonal corner-to-corner
-cleaves). Escape cancels; the Perspective pane refuses, since the
-grid must be aligned to the view. Object halves are triangulated
-(CSG, welded watertight); a mask's halves both keep masking its
-target, while masks pointing at a cleaved object are cleared.
-Reference planes don't cleave. One undo step.
+off and delete it); the Perspective pane refuses there, since the grid
+must be aligned to the view. Escape or right-click cancels. Object
+halves are triangulated (CSG, welded watertight); a mask's halves both
+keep masking its target, while masks pointing at a cleaved object are
+cleared. Reference planes don't cleave. One undo step — undoing a face
+cleave removes the new edge and both inserted vertices entirely.
 
 Delete (`Del`) acts on what the mode selects: Object mode deletes
 the selected item(s); Edge mode dissolves the selected edge(s) —
