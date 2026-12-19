@@ -1,76 +1,91 @@
-// <view-toolbar> — sets the ACTIVE pane's view (5 ortho + perspective;
-// each pane also has its own header buttons), Frame, undo/redo, the
-// Normals checkbox (face-normal arrows in every pane), and scene
-// export/import. The app listens for the bubbling 'set-active-view',
-// 'frame', 'export-scene' and 'import-scene' events.
+// <view-toolbar> — the top bar: menu bar (File/Edit/Model/View/
+// Preferences, see menu-bar.js), edit-mode icons, transform gizmo
+// tools, and grid snap/show + cell size. View direction and
+// render style live on each pane's header; export/import, undo,
+// normals and add-primitive actions live in the menus.
 
-import { VIEW_DEFS } from '../view/cameras.js';
-import { VIEWS } from '../app/store.js';
+import { MODE_ICONS, GIZMO_ICONS } from './icons.js';
+
+const MODES = [
+  ['object', 'Object', 'O'],
+  ['vertex', 'Vertex', 'V'],
+  ['edge', 'Edge', 'E'],
+  ['face', 'Face', 'A'],
+];
+
+const GIZMOS = [
+  ['select', 'Select', 'Q', null],
+  ['move', 'Move', 'W', 'move'],
+  ['rotate', 'Rotate', 'R', 'rotate'],
+  ['scale', 'Scale', 'T', 'scale'],
+];
 
 export class ViewToolbar extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (['view', 'history'].includes(detail.kind)) this.render();
+      if (!['mode', 'gizmo', 'grid'].includes(detail.kind)) return;
+      // Don't clobber grid controls while they're being used
+      // (re-creating them would drop focus mid-toggle/edit).
+      if (detail.kind === 'grid' && this.contains(document.activeElement)
+        && ['SED-INPUT', 'SED-CHECKBOX']
+          .includes(document.activeElement?.tagName)) return;
+      this.render();
     });
     this.render();
   }
 
   render() {
-    const { store } = { store: this._store };
+    const store = this._store;
     if (!store) return;
-    const viewButtons = VIEWS.map((view) => `
-      <sed-button toggle data-view="${view}"
-        ${store.view === view ? 'pressed' : ''}
-        title="Show ${VIEW_DEFS[view].label} in the active pane (key ${VIEW_DEFS[view].key})">
-        ${VIEW_DEFS[view].label}<kbd>${VIEW_DEFS[view].key}</kbd>
-      </sed-button>`).join('');
+    const modeButtons = MODES.map(([mode, label, key]) => `
+      <sed-tooltip text="${label} mode (${key})">
+        <sed-button toggle data-mode="${mode}"
+          ${store.mode === mode ? 'pressed' : ''}
+          aria-label="${label} mode (key ${key})">${MODE_ICONS[mode]}<kbd>${key}</kbd></sed-button>
+      </sed-tooltip>`).join('');
+    const gizmoButtons = GIZMOS.map(([icon, label, key, gizmoMode]) => `
+      <sed-tooltip text="${label} gizmo (${key})">
+        <sed-button toggle data-gizmo="${gizmoMode ?? ''}"
+          ${store.gizmoMode === gizmoMode ? 'pressed' : ''}
+          aria-label="${label} gizmo (key ${key})">${GIZMO_ICONS[icon]}<kbd>${key}</kbd></sed-button>
+      </sed-tooltip>`).join('');
     this.innerHTML = `
-      <div class="toolbar-group" role="group" aria-label="Views">${viewButtons}</div>
-      <div class="toolbar-group">
-        <sed-button data-action="frame" title="Frame scene in the active pane (F)">Frame<kbd>F</kbd></sed-button>
-        <sed-button data-action="undo" ${store.undoStack.length ? '' : 'disabled'}
-          title="Undo (Ctrl+Z)">Undo</sed-button>
-        <sed-button data-action="redo" ${store.redoStack.length ? '' : 'disabled'}
-          title="Redo (Ctrl+Shift+Z)">Redo</sed-button>
-      </div>
-      <div class="toolbar-group">
-        <sed-checkbox data-normals ${store.showNormals ? 'checked' : ''}
-          title="Show face normals">Normals</sed-checkbox>
-      </div>
-      <div class="toolbar-group">
-        <sed-button data-action="export" title="Download scene as JSON">Export JSON</sed-button>
-        <sed-file-button data-action="import" accept="application/json,.json"
-          title="Load a scene JSON file">Import JSON</sed-file-button>
+      <sed-menu-bar></sed-menu-bar>
+      <div class="toolbar-group" role="group" aria-label="Edit mode">${modeButtons}</div>
+      <div class="toolbar-group" role="group" aria-label="Transform">${gizmoButtons}</div>
+      <div class="toolbar-group toolbar-grid" role="group" aria-label="Grid">
+        <sed-checkbox data-grid-show ${store.grid.show !== false ? 'checked' : ''}
+          title="Show grid">Grid</sed-checkbox>
+        <sed-checkbox data-grid-snap ${store.grid.snap ? 'checked' : ''}
+          title="Snap dragging to grid">Snap</sed-checkbox>
+        <label class="toolbar-cell" title="Grid cell size (m)">
+          <sed-input type="number" min="0.05" step="0.25" data-grid-cell
+            aria-label="Grid cell size (m)" value="${store.grid.cell}"></sed-input>
+          <span>m</span>
+        </label>
       </div>`;
-    this.querySelectorAll('[data-view]').forEach((button) => {
+    // The menu bar is re-created with the toolbar; hand it the
+    // store (its setter renders + subscribes).
+    this.querySelector('sed-menu-bar').store = store;
+    this.querySelectorAll('[data-mode]').forEach((button) => {
+      button.addEventListener('click', () => store.setMode(button.dataset.mode));
+    });
+    this.querySelectorAll('[data-gizmo]').forEach((button) => {
       button.addEventListener('click', () => {
-        this.dispatchEvent(new CustomEvent('set-active-view', {
-          bubbles: true, detail: { view: button.dataset.view },
-        }));
+        store.setGizmoMode(button.dataset.gizmo || null);
       });
     });
-    this.querySelector('[data-action="frame"]').addEventListener('click', () => {
-      this.dispatchEvent(new CustomEvent('frame', { bubbles: true }));
+    this.querySelector('[data-grid-show]').addEventListener('change', (event) => {
+      store.setGrid({ show: event.target.checked });
     });
-    this.querySelector('[data-action="undo"]').addEventListener('click', () => store.undo());
-    this.querySelector('[data-action="redo"]').addEventListener('click', () => store.redo());
-    // No toolbar re-render on 'normals': the checkbox already shows
-    // the state the user just set, and re-creating it would drop focus.
-    this.querySelector('[data-normals]').addEventListener('change', (event) => {
-      store.setShowNormals(event.target.checked);
+    this.querySelector('[data-grid-snap]').addEventListener('change', (event) => {
+      store.setGrid({ snap: event.target.checked });
     });
-    this.querySelector('[data-action="export"]').addEventListener('click', () => {
-      this.dispatchEvent(new CustomEvent('export-scene', { bubbles: true }));
+    this.querySelector('[data-grid-cell]').addEventListener('change', (event) => {
+      const value = Number.parseFloat(event.target.value);
+      if (Number.isFinite(value) && value > 0) store.setGrid({ cell: value });
+      else event.target.value = store.grid.cell;
     });
-    this.querySelector('[data-action="import"]')
-      .addEventListener('change', async ({ detail }) => {
-        const [file] = detail.files;
-        if (!file) return;
-        this.dispatchEvent(new CustomEvent('import-scene', {
-          bubbles: true,
-          detail: { text: await file.text() },
-        }));
-      });
   }
 }

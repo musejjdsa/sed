@@ -15,9 +15,10 @@ import { Controller, MODE_HINTS } from '../app/controller.js';
 import { CameraRig } from '../view/cameras.js';
 import { ThreeView } from '../view/three-view.js';
 import {
-  SEPARATOR_PX, clampColumnFraction, clampRowFractions, normalizeLayout,
-  resetColumnFraction, resetRowPair, resizeRows,
+  DEFAULT_LAYOUT, SEPARATOR_PX, clampColumnFraction, clampRowFractions,
+  normalizeLayout, resetColumnFraction, resetRowPair, resizeRows,
 } from '../view/layout.js';
+import { loadReferenceImageFile } from '../app/reference-image.js';
 import { isRenderMode } from '../view/render-modes.js';
 import { RELEASE_URL, VERSION } from '../version.js';
 
@@ -54,15 +55,6 @@ export class ModelerApp extends HTMLElement {
         <view-toolbar></view-toolbar>
       </header>
       <main>
-        <div class="left-column">
-          <tool-panel></tool-panel>
-          <footer class="version-footer">
-            <sed-tooltip text="SED v${VERSION} — release notes">
-              <a class="version-link" href="${RELEASE_URL}"
-                target="_blank" rel="noopener noreferrer">v${VERSION}</a>
-            </sed-tooltip>
-          </footer>
-        </div>
         <section class="viewport-wrap">
           <div class="pane-layout" data-pane-layout>
             <div class="pane-column" data-pane-column></div>
@@ -76,6 +68,13 @@ export class ModelerApp extends HTMLElement {
         <aside>
           <scene-outliner></scene-outliner>
           <inspector-panel></inspector-panel>
+          <tool-panel></tool-panel>
+          <footer class="version-footer">
+            <sed-tooltip text="SED v${VERSION} — release notes">
+              <a class="version-link" href="${RELEASE_URL}"
+                target="_blank" rel="noopener noreferrer">v${VERSION}</a>
+            </sed-tooltip>
+          </footer>
         </aside>
       </main>`;
 
@@ -139,10 +138,17 @@ export class ModelerApp extends HTMLElement {
     this.addEventListener('pane-frame', ({ detail }) => {
       this.panes[detail.paneId].controller.frame();
     });
-    this.addEventListener('set-active-view', ({ detail }) => {
-      this.setPaneView(this.layout.activePane, detail.view);
-    });
     this.addEventListener('frame', () => this.activePane().controller.frame());
+    this.addEventListener('menu-action', ({ detail }) => {
+      this.onMenuAction(detail.id);
+    });
+    this.addEventListener('add-reference-file', async ({ detail }) => {
+      try {
+        this.store.addReferencePlane(await loadReferenceImageFile(detail.file));
+      } catch (error) {
+        this.store.setStatus(`Reference image failed: ${error.message}`);
+      }
+    });
     this.addEventListener('export-scene', () => this.exportScene());
     this.addEventListener('import-scene', ({ detail }) => {
       try {
@@ -442,6 +448,64 @@ export class ModelerApp extends HTMLElement {
     this.querySelector('[data-status]').textContent = text;
   }
 
+
+  // Menu bar actions (menu-model.js ids). Import / reference
+  // image arrive as their own events after the file picker.
+  onMenuAction(id) {
+    const store = this.store;
+    const actions = {
+      'new-scene': () => { store.newScene(); this.activePane().controller.frame(); },
+      'export-scene': () => this.exportScene(),
+      undo: () => store.undo(),
+      redo: () => store.redo(),
+      duplicate: () => store.duplicateSelected(),
+      delete: () => store.deleteSelected(),
+      group: () => store.groupSelected(),
+      ungroup: () => store.ungroupSelected(),
+      'merge-weld': () => store.mergeAndWeldSelected(),
+      'add-box': () => store.addBox(),
+      'add-sphere': () => store.addSphere(),
+      'add-cylinder': () => store.addCylinder(),
+      cleave: () => store.toggleCleave(),
+      inset: () => (store.insetArmed ? store.commitInset() : store.armInset()),
+      extrude: () => store.extrudeSelectedFace(),
+      'split-face': () => store.splitSelectedFace(),
+      'bake-mask': () => {
+        const [selectedId] = store.selection.nodes;
+        const node = store.scene.nodes[selectedId];
+        if (node?.kind === 'object' && node.maskFor) store.bakeMask(selectedId);
+        else if (node) store.bakeAllMasks(selectedId);
+      },
+      frame: () => this.activePane().controller.frame(),
+      'toggle-normals': () => store.setShowNormals(!store.showNormals),
+      'toggle-grid': () => store.setGrid({ show: store.grid.show === false }),
+      'toggle-snap': () => store.setGrid({ snap: !store.grid.snap }),
+      'layout-reset': () => this.resetLayout(),
+      // theme-dark is already active; theme-light is disabled.
+    };
+    actions[id]?.();
+  }
+
+  // View > Reset Layout: default pane views/render modes/
+  // separators/active pane. Normals + scene are untouched.
+  resetLayout() {
+    this.layout = {
+      ...this.layout,
+      views: [...DEFAULT_LAYOUT.views],
+      renderModes: [...DEFAULT_LAYOUT.renderModes],
+      columnFraction: DEFAULT_LAYOUT.columnFraction,
+      rowFractions: [...DEFAULT_LAYOUT.rowFractions],
+      activePane: DEFAULT_LAYOUT.activePane,
+    };
+    this.panes.forEach((pane, id) => {
+      this.setPaneView(id, this.layout.views[id]);
+      this.setPaneRenderMode(id, this.layout.renderModes[id]);
+    });
+    this.applyLayout();
+    this.activatePane(this.layout.activePane, { force: true });
+    this.saveLayout();
+    this.store.setStatus('Layout reset');
+  }
 
   exportScene() {
     const blob = new Blob([this.store.exportScene()], { type: 'application/json' });

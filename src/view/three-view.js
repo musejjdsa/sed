@@ -276,7 +276,7 @@ export class ThreeView {
   // buffers) was the jumpy-panning bug. The grid is built covering
   // GRID_EXTENT_SCALE x the frustum, so ordinary pans reuse it.
   rebuildGrid() {
-    if (!this.rig.isOrtho) {
+    if (!this.rig.isOrtho || this.store.grid.show === false) {
       if (this.gridState) {
         for (const child of [...this.gridGroup.children]) disposeObject(child);
         this.gridGroup.clear();

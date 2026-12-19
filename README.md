@@ -17,7 +17,7 @@ internet access for the CDN.
 - Live: https://musejjdsa.github.io/sed/
 - Source: https://github.com/musejjdsa/sed
 
-The version number at the bottom of the left column links to that
+The version number at the bottom of the sidebar links to that
 version's GitHub release.
 
 ## Run it (Windows)
@@ -63,7 +63,7 @@ src/view/
   cameras.js                5 ortho views + perspective orbit rig
   grid.js                   configurable grid + coloured axis lines
   grid-coverage.js          pure grid-rebuild decision (pan reuse, tested)
-  normals.js                face-normal arrows for the Normals checkbox (tested)
+  normals.js                face-normal arrows for View > Normals (tested)
   face-picking.js           edge-on face screen-distance picking (tested)
   picking.js                occlusion picking + click cycling (tested)
   highlight.js              selected/hover element appearance (tested)
@@ -86,8 +86,10 @@ src/components/             custom web elements (light DOM panels)
   modeler-app.js            4-pane layout, separators, persistence, wiring
   view-pane.js              one pane: header icon toggles, viewport
   icons.js                  inline SVG icons (views, render styles, modes)
-  view-toolbar.js           active-pane view, Frame, undo/redo, export/import
-  tool-panel.js             modes, object/face actions, grid settings
+  view-toolbar.js           top bar: menus, mode/gizmo icons, grid toggles
+  menu-bar.js               File/Edit/Model/View/Preferences menus
+  menu-model.js             pure menu structure + enabled states (tested)
+  tool-panel.js             contextual sidebar: face ops, materials
   scene-outliner.js         object/group tree, click + Shift-click select
   inspector-panel.js        numeric position/rotation, move up/down
 scripts/bundle.mjs          zero-dependency single-file bundler (Try-It)
@@ -152,9 +154,16 @@ modes. Each pane keeps its own camera (ortho zoom/pan, perspective
 orbit) and editing works in every pane.
 
 Click a pane to make it the active pane (accent frame + lit dot in its
-header). The toolbar view buttons, keys `1` Front, `2` Right, `3` Rear,
-`4` Left, `5` Top, `6` Perspective and `F` (frame scene) act on the
-active pane / its view type.
+header). Each pane header sets its own view/render style; keys `1` Front,
+`2` Right, `3` Rear, `4` Left, `5` Top, `6` Perspective and `F` (frame
+scene) act on the active pane / its view type. The top bar holds the
+menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/delete/
+group/Merge & Weld; Model: add primitives/reference, cleave/inset/
+extrude/split/bake; View: frame, Normals/Grid/Snap toggles, Reset
+Layout; Preferences: Theme — Dark, Light not yet available), edit-mode
+and transform-gizmo icons, and grid show/snap/cell-size. The sidebar
+holds the outliner, inspector, Face operations (Face mode only) and
+Materials (collapsed to a swatch row until expanded).
 
 Separators: drag the vertical separator to resize the left column vs
 the large pane; drag either horizontal separator to resize the two
@@ -175,8 +184,8 @@ Navigation per pane: mouse wheel zooms (to the cursor in ortho views).
 Pan with middle/right-drag or Space-drag; in Perspective,
 right/middle/Alt-drag orbits and left-drag still edits.
 
-Edit modes: `O` Object, `V` Vertex, `E` Edge, `A` Face (or the tool
-panel). Hover highlights; click selects; drag pulls:
+Edit modes: `O` Object, `V` Vertex, `E` Edge, `A` Face (or the top
+bar icons). Hover highlights; click selects; drag pulls:
 
 - Object mode: drag moves the object (or group) in the view plane;
   Shift-click adds to the selection (Shift-clicking a selected object
@@ -226,7 +235,7 @@ while dragging, Escape cancels the drag restoring the scene, and
 each drag is one undo step. Clicking elsewhere still selects
 normally; the gizmo follows.
 
-Materials (left panel): a scene library of named materials (colour,
+Materials (sidebar, expand the swatch row): a scene library of named materials (colour,
 roughness, metalness, opacity, emissive). Select one, then **Apply to
 Selection**: in Face mode it assigns the selected face(s); Edge/Vertex
 mode assigns the adjacent faces; Object mode sets each selected
@@ -277,7 +286,8 @@ mode refuses rather than deleting the object. Boundary or
 non-manifold edges refuse with a status note. Marquee-selected
 edge/face sets act as one undo step.
 
-Grid: cell size (default 1 m) and snap toggle in the tool panel; every
+Grid: cell size (default 1 m), show and snap toggles in the top bar
+(also View menu); every
 ortho pane draws its own grid. With snapping on, dragged
 vertices/edges/objects land on grid points of the pane's ortho view;
 axis lines are coloured X red, Y green, Z blue.
@@ -343,8 +353,9 @@ saved in Export/Import JSON (image embedded, downscaled to at most
 2048px), and old scenes with per-view reference images import as
 planes facing their views.
 
-Undo/redo: `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`). Export/Import JSON
-in the toolbar saves/loads the whole scene (`sed-scene.json`; scene
+Undo/redo: `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`). File > New Scene
+resets to the starter scene (undoable; autosave then holds the new
+scene). File > Export/Import saves/loads the whole scene (`sed-scene.json`; scene
 files exported before the rename import unchanged; serialized
 coordinates round to 6 decimal places, with a per-mesh guard that
 keeps sub-micron sliver geometry unrounded rather than collapsing
@@ -408,7 +419,7 @@ Work happens through pull requests, gated by tests:
    `src/`) is published.
 
 Versioning: `src/version.js` is the single source of truth; the
-version link at the bottom of the left column points at
+version link at the bottom of the sidebar points at
 `https://github.com/musejjdsa/sed/releases/tag/vX.Y.Z`. To cut a
 release, bump `VERSION` in `src/version.js` and `"version"` in
 `package.json` together (a unit test fails if they drift), merge via

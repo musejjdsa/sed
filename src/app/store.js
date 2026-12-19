@@ -75,8 +75,8 @@ export class Store extends EventTarget {
     this.view = 'perspective'; // active pane's view; app syncs on startup
     this.mode = 'object';
     this.selection = emptySelection();
-    this.grid = { cell: 1, snap: true };
-    this.showNormals = false; // face-normal arrows (toolbar checkbox)
+    this.grid = { cell: 1, snap: true, show: true };
+    this.showNormals = false; // face-normal arrows (View menu toggle)
     this.extrudeDistance = 1;
     this.insetDistance = 0.25; // last inset amount (m), exact field
     // Armed inset preview: { targets, amount, maxAmount, snapshot,
@@ -462,6 +462,25 @@ export class Store extends EventTarget {
   mutateTransient(fn) {
     fn(this.scene);
     this.emit('scene');
+  }
+
+  // File > New Scene: back to the starter scene. Undoable (the
+  // previous scene is on the undo stack), and the 'scene' emit
+  // autosaves the starter scene over the old autosave, so a
+  // refresh keeps the new scene rather than resurrecting the old.
+  newScene() {
+    this.cancelInset();
+    this.cancelExtrudeDrag();
+    this.disarmCleave();
+    this.beginHistory();
+    this.scene = createStarterScene();
+    ensureSceneMaterials(this.scene);
+    this.selectedMaterialId = Object.keys(this.scene.materials)[0] ?? null;
+    this.selection = emptySelection();
+    this.emit('scene');
+    this.emit('selection');
+    this.emit('history');
+    this.setStatus('New scene (Ctrl+Z restores the previous one)');
   }
 
   // --- scene actions --------------------------------------------------------------

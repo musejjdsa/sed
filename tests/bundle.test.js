@@ -128,6 +128,7 @@ test('real bundle: version, one three import, no local imports, deterministic', 
   assert.ok(first.moduleCount >= 30, `moduleCount ${first.moduleCount}`);
   assert.equal(first.html.match(/from 'three'/g).length, 1);
   assert.doesNotMatch(first.html, /^[ \t]*import[ \t]+[^']*from[ \t]+'\./m);
-  assert.match(first.html, /Normals<\/sed-checkbox>/);
+  assert.match(first.html, /sed-menu-bar/);
+  assert.match(first.html, /New Scene/);
   assert.match(first.html, new RegExp(`v${VERSION.replaceAll('.', '\\.')}`));
 });
