@@ -873,7 +873,99 @@ export const cleaveObjects = (scene, ids, plane) => {
 
 // --- Serialization ------------------------------------------------------------
 
-export const serializeScene = (scene) => JSON.stringify({ version: 1, ...scene });
+// Serialized coordinates are rounded to 6 decimal places (a micron
+// at scene scale) so float dust from cleave/CSG arithmetic —
+// 0.6561000000000001 and friends — doesn't bloat exports. Rounding
+// applies to a copy only; the live scene is never mutated. A mesh
+// whose vertices would collapse onto each other, or whose faces
+// would degenerate, at that precision (sub-micron slivers) is
+// serialized unrounded instead: topology is index-based and shared
+// vertices are single points, so rounding can move a point but can
+// never detach a face — the guard covers the only real hazard,
+// distinct points becoming one.
+const SERIALIZE_DECIMALS = 6;
+
+const roundSerialized = (value) => {
+  if (!Number.isFinite(value)) return value;
+  const rounded = Number(value.toFixed(SERIALIZE_DECIMALS));
+  return rounded === 0 ? 0 : rounded; // normalize -0
+};
+
+const roundVec3 = (vec) => (Array.isArray(vec)
+  ? vec.map(roundSerialized)
+  : vec);
+
+// Newell area magnitude (twice the polygon area); ~0 = degenerate.
+const faceArea2 = (vertices, face) => {
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
+  face.forEach((index, i) => {
+    const a = vertices[index];
+    const b = vertices[face[(i + 1) % face.length]];
+    if (!a || !b) return;
+    nx += (a[1] - b[1]) * (a[2] + b[2]);
+    ny += (a[2] - b[2]) * (a[0] + b[0]);
+    nz += (a[0] - b[0]) * (a[1] + b[1]);
+  });
+  return Math.hypot(nx, ny, nz);
+};
+
+const roundedMesh = (mesh) => {
+  if (!mesh || !Array.isArray(mesh.vertices) || !Array.isArray(mesh.faces)
+    || !mesh.vertices.every((v) => Array.isArray(v))
+    || !mesh.faces.every((f) => Array.isArray(f))) {
+    return mesh;
+  }
+  const vertices = mesh.vertices.map(roundVec3);
+  // Distinct vertices must stay distinct.
+  const seen = new Map();
+  for (let i = 0; i < vertices.length; i += 1) {
+    const key = vertices[i].join(',');
+    const prior = seen.get(key);
+    if (prior !== undefined
+      && mesh.vertices[prior].some((c, axis) => c !== mesh.vertices[i][axis])) {
+      return { vertices: mesh.vertices.map((v) => [...v]), faces: mesh.faces };
+    }
+    seen.set(key, i);
+  }
+  // No face may become degenerate.
+  for (const face of mesh.faces) {
+    if (faceArea2(mesh.vertices, face) > 1e-12
+      && faceArea2(vertices, face) <= 1e-12) {
+      return { vertices: mesh.vertices.map((v) => [...v]), faces: mesh.faces };
+    }
+  }
+  return { vertices, faces: mesh.faces };
+};
+
+const roundedNode = (node) => {
+  const copy = {
+    ...node,
+    position: roundVec3(node.position),
+    rotationDeg: roundVec3(node.rotationDeg),
+  };
+  if (node.kind === 'object' && node.mesh) copy.mesh = roundedMesh(node.mesh);
+  if (node.kind === 'group' && Array.isArray(node.children)) {
+    copy.children = [...node.children];
+  }
+  if (node.kind === 'reference') {
+    copy.width = roundSerialized(node.width);
+    // aspect stays exact: it is the image's width/height ratio, and
+    // rounding it would rescale the derived height on every cycle.
+    copy.opacity = roundSerialized(node.opacity);
+  }
+  return copy;
+};
+
+export const serializeScene = (scene) => JSON.stringify({
+  version: 1,
+  ...scene,
+  nodes: Object.fromEntries(
+    Object.entries(scene.nodes).map(([id, node]) => [id, roundedNode(node)]),
+  ),
+  roots: [...scene.roots],
+});
 
 // --- Space-export import -------------------------------------------------------
 // The try-it Space exports a flatter shape than this source:

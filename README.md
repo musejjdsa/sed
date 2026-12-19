@@ -288,7 +288,10 @@ planes facing their views.
 
 Undo/redo: `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`). Export/Import JSON
 in the toolbar saves/loads the whole scene (`sed-scene.json`; scene
-files exported before the rename import unchanged). The open scene
+files exported before the rename import unchanged; serialized
+coordinates round to 6 decimal places, with a per-mesh guard that
+keeps sub-micron sliver geometry unrounded rather than collapsing
+it). The open scene
 also autosaves to `localStorage` after every change (debounced, and
 flushed when the tab hides/closes), so a refresh restores it;
 selection, mode and undo history are not persisted. If storage is
