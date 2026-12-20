@@ -624,6 +624,30 @@ view-pane {
     z-index: 6;
   }
 
+  /* Vertex drag-snap marker: ring + cross at the snapped
+     vertex's grid point, shown in the dragged pane only. */
+  & .drag-snap-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 7;
+
+    & .drag-snap-marker {
+      fill: none;
+      stroke: #2ee66b;
+      stroke-width: 2.5;
+      filter: drop-shadow(0 0 2px rgb(0 0 0 / 90%));
+    }
+
+    & .drag-snap-cross {
+      stroke: #2ee66b;
+      stroke-width: 1.5;
+      filter: drop-shadow(0 0 2px rgb(0 0 0 / 90%));
+    }
+  }
+
   & .cleave-overlay {
     position: absolute;
     inset: 0;

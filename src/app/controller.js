@@ -9,11 +9,12 @@
 
 import * as THREE from 'three';
 import { VIEW_DEFS } from '../view/cameras.js';
-import { snapInPlane } from '../model/operations.js';
 import {
   parentOf, translateNodeWorld, worldPosition, moveTargetsWorld,
-  elementKindPlural,
+  elementKindPlural, snapCandidatesForNodes, snapCandidatesForTargets,
+  snapCandidatesForSelection,
 } from '../model/scene-model.js';
+import { solveDragSnap, solveAxisDragSnap } from '../model/drag-snap.js';
 import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
 import {
   cleavePlaneFromLine, nearestVertexSnap, snapCleaveEndpoint,
@@ -88,6 +89,21 @@ export class Controller {
     hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls,
       [this.cleaveGuideEl, this.cleaveSnapSourceEl]);
     viewportEl.append(this.cleaveEl);
+    // Drag snap marker: ring + cross at the vertex/grid point the
+    // current drag snapped to (vertex-based snapping, drag-snap.js).
+    this.dragSnapEl = document.createElementNS(svgNs, 'svg');
+    this.dragSnapEl.setAttribute('class', 'drag-snap-overlay');
+    this.dragSnapRingEl = document.createElementNS(svgNs, 'circle');
+    this.dragSnapRingEl.setAttribute('class', 'drag-snap-marker');
+    this.dragSnapRingEl.setAttribute('r', '7');
+    this.dragSnapCrossEls = [0, 1].map(() => {
+      const line = document.createElementNS(svgNs, 'line');
+      line.setAttribute('class', 'drag-snap-cross');
+      return line;
+    });
+    this.dragSnapEl.append(this.dragSnapRingEl, ...this.dragSnapCrossEls);
+    this.dragSnapEl.style.display = 'none';
+    viewportEl.append(this.dragSnapEl);
     // Crosshair cursor in every pane while cleave is armed.
     store.addEventListener('change', ({ detail }) => {
       if (detail.kind === 'scene' || detail.kind === 'mode') {
@@ -137,6 +153,7 @@ export class Controller {
       }
       if (this.drag?.type === 'gizmo') this.cancelGizmoDrag();
       if (this.drag?.type === 'extrude') store.cancelExtrudeDrag();
+      this.clearDragSnapMarker();
       this.drag = null;
       this.marqueeEl.hidden = true;
       if (store.cleaveArmed && store.mode === 'face') {
@@ -181,6 +198,61 @@ export class Controller {
       [this.cleaveGuideEl, this.cleaveSnapSourceEl]);
     this.cleaveGhost = null;
     this.cleavePointer = null;
+  }
+
+  // --- drag snap marker ---------------------------------------------------------
+  // Ring + cross at the snapped candidate's grid point, in the
+  // pane being dragged in. Hidden when the drag isn't snapped
+  // (snap off, or a camera-facing Perspective element drag).
+  showDragSnapMarker(snap) {
+    if (!snap) {
+      this.clearDragSnapMarker();
+      return;
+    }
+    const screen = this.view.project(new THREE.Vector3(...snap.point));
+    if (screen.behind) {
+      this.clearDragSnapMarker();
+      return;
+    }
+    this.dragSnapEl.style.display = '';
+    this.dragSnapRingEl.setAttribute('cx', screen.x);
+    this.dragSnapRingEl.setAttribute('cy', screen.y);
+    const arm = 11;
+    const [h, v] = this.dragSnapCrossEls;
+    h.setAttribute('x1', screen.x - arm);
+    h.setAttribute('x2', screen.x + arm);
+    h.setAttribute('y1', screen.y);
+    h.setAttribute('y2', screen.y);
+    v.setAttribute('x1', screen.x);
+    v.setAttribute('x2', screen.x);
+    v.setAttribute('y1', screen.y - arm);
+    v.setAttribute('y2', screen.y + arm);
+  }
+
+  clearDragSnapMarker() {
+    if (this.dragSnapEl) this.dragSnapEl.style.display = 'none';
+  }
+
+  // Status suffix naming the snapped point (" · Snap vertex 3
+  // of Box A"), or '' when the drag isn't snapped.
+  dragSnapStatus(snap) {
+    return snap ? ` · Snap ${snap.label}` : '';
+  }
+
+  // Depth tie-break for coincident candidates (top/bottom vertex
+  // pair in Top view): prefer the one nearer the camera.
+  dragSnapTieDepth() {
+    if (this.rig.isOrtho) {
+      const axis = [0, 1, 2].find(
+        (a) => a !== this.rig.def.uAxis && a !== this.rig.def.vAxis,
+      );
+      // u × v points out of the screen toward the camera; the
+      // nearer candidate has the larger coordinate along it.
+      const out = new THREE.Vector3(...this.rig.def.u)
+        .cross(new THREE.Vector3(...this.rig.def.v));
+      return { axis, sign: Math.sign(out.getComponent(axis)) || 1 };
+    }
+    return { axis: 1, sign: 1 }; // ground plane: topmost wins
   }
 
   // --- navigation ---------------------------------------------------------------
@@ -642,6 +714,12 @@ export class Controller {
       startX: event.clientX,
       startY: event.clientY,
       appliedDelta: [0, 0, 0],
+      // Vertex snap candidates at drag start (Move handles snap
+      // by the nearest vertex, centroid fallback — drag-snap.js).
+      snapCandidates: snapCandidatesForSelection(
+        store.scene, store.selection, centroid,
+      ),
+      snap: null,
       appliedDegrees: 0,
       rawDegrees: 0,
       appliedFactor: 1,
@@ -699,7 +777,9 @@ export class Controller {
 
   // Total drag amount from drag start: { delta } for move,
   // { degrees } for rotate, { factor } for scale. Snapping follows
-  // the grid toggle: move = grid cell, rotate = 15°, scale = 0.1.
+  // the grid toggle: move = vertex-based grid snap (nearest vertex
+  // to a grid point/plane, centroid fallback), rotate = 15°,
+  // scale = 0.1.
   gizmoDragTotal(event) {
     const { drag, store } = this;
     const { handle, centroid } = drag;
@@ -713,7 +793,17 @@ export class Controller {
         );
         if (param === null) return null;
         let amount = param - drag.startParam;
-        if (snap) amount = snapValue(amount, store.grid.cell);
+        if (snap) {
+          const solved = solveAxisDragSnap({
+            candidates: drag.snapCandidates,
+            axis: handle.axis,
+            amount,
+            cell: store.grid.cell,
+            tieDepth: this.dragSnapTieDepth(),
+          });
+          amount = solved.amount;
+          drag.snap = solved.snap;
+        } else drag.snap = null;
         delta[handle.axis] = amount;
       } else {
         const normal = handle.kind === 'plane'
@@ -727,10 +817,16 @@ export class Controller {
             ? handle.axes
             : (this.rig.isOrtho
               ? [this.rig.def.uAxis, this.rig.def.vAxis] : [0, 1, 2]);
-          for (const axis of axes) {
-            delta[axis] = snapValue(delta[axis], store.grid.cell);
-          }
-        }
+          const solved = solveDragSnap({
+            candidates: drag.snapCandidates,
+            delta,
+            axes,
+            cell: store.grid.cell,
+            tieDepth: this.dragSnapTieDepth(),
+          });
+          delta = solved.delta;
+          drag.snap = solved.snap;
+        } else drag.snap = null;
       }
       return { delta };
     }
@@ -798,7 +894,9 @@ export class Controller {
         drag.appliedDelta = total.delta;
       }
       status = `${label} Δ ${fmt(total.delta[0])}, `
-        + `${fmt(total.delta[1])}, ${fmt(total.delta[2])} m`;
+        + `${fmt(total.delta[1])}, ${fmt(total.delta[2])} m`
+        + this.dragSnapStatus(drag.snap);
+      this.showDragSnapMarker(drag.snap);
     } else if (drag.mode === 'rotate') {
       const degrees = total.degrees - drag.appliedDegrees;
       if (degrees !== 0) {
@@ -836,6 +934,7 @@ export class Controller {
     const { drag, store } = this;
     if (drag?.type !== 'gizmo') return;
     store.cancelGizmoDrag(drag.snapshot, drag.historyBegun);
+    this.clearDragSnapMarker();
     this.view.setGizmoActive(null);
     this.drag = null;
     store.setStatus('Gizmo drag cancelled');
@@ -1095,12 +1194,17 @@ export class Controller {
       return;
     }
 
-    // Node drags snap by the node's own origin, not the clicked point.
+    // Node drags anchor on the node's own origin, not the clicked
+    // point; snapping itself is vertex-based (candidates captured
+    // at drag start, centroid fallback — drag-snap.js).
     if (dragTarget.type === 'nodes' && dragTarget.ids.length) {
       dragTarget.anchor = new THREE.Vector3(
         ...worldPosition(store.scene, dragTarget.ids[0]),
       );
     }
+    dragTarget.snapCandidates = dragTarget.type === 'nodes'
+      ? snapCandidatesForNodes(store.scene, dragTarget.ids)
+      : snapCandidatesForTargets(store.scene, dragTarget.targets);
     this.drag = {
       ...dragTarget,
       cycle,
@@ -1143,7 +1247,12 @@ export class Controller {
     return raycaster.ray.intersectPlane(plane, new THREE.Vector3());
   }
 
-  // World delta for the current drag, with snapping applied to the anchor.
+  // World delta for the current drag. With snapping on, the raw
+  // delta is corrected so the dragged selection's nearest vertex
+  // lands on a grid intersection of the drag plane (ortho view
+  // axes; Perspective node drags use the ground plane XZ).
+  // Centroid is the fallback when no vertex is close. Perspective
+  // element drags ride a camera-facing plane and stay unsnapped.
   dragDelta(event) {
     const { store, rig, drag } = this;
     let delta;
@@ -1156,19 +1265,25 @@ export class Controller {
       if (!point || !drag.planeStart) return null;
       delta = point.sub(drag.planeStart);
     }
+    drag.snap = null;
     if (store.grid.snap) {
-      const anchor = drag.anchorStart.clone().add(delta);
-      if (rig.isOrtho) {
-        const snapped = snapInPlane(
-          anchor.toArray(), [rig.def.uAxis, rig.def.vAxis], store.grid.cell,
-        );
-        delta = new THREE.Vector3(...snapped).sub(drag.anchorStart);
-      } else if (drag.type === 'nodes') {
-        const snapped = snapInPlane(anchor.toArray(), [0, 2], store.grid.cell);
-        delta = new THREE.Vector3(...snapped).sub(drag.anchorStart);
-        delta.y = 0;
+      const axes = rig.isOrtho
+        ? [rig.def.uAxis, rig.def.vAxis]
+        : drag.type === 'nodes' ? [0, 2] : null;
+      if (axes) {
+        const solved = solveDragSnap({
+          candidates: drag.snapCandidates,
+          delta: delta.toArray(),
+          axes,
+          cell: store.grid.cell,
+          tieDepth: this.dragSnapTieDepth(),
+        });
+        delta = new THREE.Vector3(...solved.delta);
+        drag.snap = solved.snap;
+        if (!rig.isOrtho) delta.y = 0;
       }
     }
+    this.showDragSnapMarker(drag.snap);
     return delta;
   }
 
@@ -1323,7 +1438,8 @@ export class Controller {
         const extra = drag.ids.length > 1 ? ` +${drag.ids.length - 1} more` : '';
         store.setStatus(
           `${store.scene.nodes[first].name}${extra} at ${fmtVec(pos)} `
-          + `(Δ ${fmt(delta.x)}, ${fmt(delta.y)}, ${fmt(delta.z)})`,
+          + `(Δ ${fmt(delta.x)}, ${fmt(delta.y)}, ${fmt(delta.z)})`
+          + this.dragSnapStatus(drag.snap),
         );
       }
     } else {
@@ -1340,7 +1456,8 @@ export class Controller {
         : `${count} ${elementKindPlural(kind)}`;
       store.setStatus(
         `${what} at ${fmtVec(anchorNow.toArray())} `
-        + `(Δ ${fmt(delta.x)}, ${fmt(delta.y)}, ${fmt(delta.z)})`,
+        + `(Δ ${fmt(delta.x)}, ${fmt(delta.y)}, ${fmt(delta.z)})`
+        + this.dragSnapStatus(drag.snap),
       );
     }
     this.view.rebuild();
@@ -1355,6 +1472,7 @@ export class Controller {
       return;
     }
     if (drag?.type === 'gizmo') {
+      this.clearDragSnapMarker();
       this.view.setGizmoActive(null);
       if (drag.moved) {
         store.commitGizmoDrag(); // autosave from the final state
@@ -1443,6 +1561,7 @@ export class Controller {
     if (drag?.cycle && !drag.moved) this.pickCycle.record(drag.cycle);
     else if (drag?.moved) this.pickCycle.reset();
     if (drag?.moved) store.setStatus(MODE_HINTS[store.mode]);
+    this.clearDragSnapMarker();
     this.drag = null;
   }
 
