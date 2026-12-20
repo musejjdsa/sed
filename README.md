@@ -265,7 +265,9 @@ the far side of the solid in that view. Click to place it, then a
 dotted line follows the ghost to another edge; click again and the
 face splits between the two points, inserting vertices that
 propagate into neighbouring faces so the mesh stays watertight.
-Points snap to grid increments along the edge; hold Shift to snap
+Points snap to grid increments along the edge, and to the edge's
+midpoint (exactly 50%, `Snap midpoint` status, green marker) when
+the ghost is near it — midpoint wins over grid; hold Shift to snap
 to an existing corner (diagonal corner-to-corner cleaves), or —
 away from corners — to alignment-snap: the new vertex takes the X
 or Y (view-plane axes; any axis in Perspective) of a vertex on

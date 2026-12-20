@@ -565,6 +565,15 @@ view-pane {
         fill: var(--accent);
       }
 
+      /* Midpoint snap (ghost or placed): solid bright fill,
+         white ring, no dash — distinct from the hollow dashed
+         ghost and the plain placed marker. */
+      &.cleave-midpoint {
+        fill: #2ee66b;
+        stroke: #fff;
+        stroke-dasharray: none;
+      }
+
       /* Marker on the far side of the solid in this pane:
          shown (so ortho panes track it) but dimmed. */
       &.cleave-occluded {
