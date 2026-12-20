@@ -5,7 +5,9 @@
 // normals and add-primitive actions live in the menus.
 
 import { MODE_ICONS, GIZMO_ICONS, GRID_ICON } from './icons.js';
-import { escapeHtml } from './escape-html.js';
+import {
+  gridSettingsFormHtml, wireGridSettingsForm,
+} from './grid-settings-form.js';
 
 const MODES = [
   ['object', 'Object', 'O'],
@@ -69,46 +71,10 @@ export class ViewToolbar extends HTMLElement {
 
   gridPopover(store) {
     if (!this._gridOpen) return '';
-    const cfg = store.gridSettings;
-    const pct = (v) => `${Math.round(v * 100)}%`;
-    const colorRow = (field, label, value) => `
-      <label class="grid-pop-row">
-        <span>${label}</span>
-        <span class="material-color-row">
-          <input type="color" data-gs-color="${field}"
-            aria-label="${label} colour" value="${escapeHtml(value)}">
-          <span class="material-color-value">${escapeHtml(value)}</span>
-        </span>
-      </label>`;
-    const opacityRow = (field, label, value) => `
-      <label class="grid-pop-row">
-        <span>${label} <span data-gs-out="${field}">${pct(value)}</span></span>
-        <sed-slider min="0" max="1" step="0.01" data-gs-opacity="${field}"
-          aria-label="${label}" value="${value}"></sed-slider>
-      </label>`;
     return `
     <div class="grid-popover" role="dialog" aria-label="Grid settings">
       <div class="grid-pop-title">Grid</div>
-      <label class="grid-pop-row"><span>Cell (m)</span>
-        <sed-input type="number" min="0.05" step="0.05" data-gs-cell
-          aria-label="Grid cell size (m)" value="${store.grid.cell}"></sed-input>
-      </label>
-      <label class="grid-pop-row"><span>Major every</span>
-        <sed-input type="number" min="1" max="50" step="1" data-gs-major-every
-          aria-label="Major line every N cells" value="${cfg.majorEvery}"></sed-input>
-      </label>
-      <sed-checkbox data-gs-snap ${store.grid.snap ? 'checked' : ''}>Snap to grid</sed-checkbox>
-      <sed-checkbox data-gs-spotlight ${store.spotlightGrid ? 'checked' : ''}>Spotlight grid (Perspective)</sed-checkbox>
-      ${colorRow('minorColor', 'Minor', cfg.minorColor)}
-      ${opacityRow('minorOpacity', 'Minor opacity', cfg.minorOpacity)}
-      ${colorRow('majorColor', 'Major', cfg.majorColor)}
-      ${opacityRow('majorOpacity', 'Major opacity', cfg.majorOpacity)}
-      <sed-checkbox data-gs-axes ${cfg.showAxes ? 'checked' : ''}>Axis lines</sed-checkbox>
-      ${colorRow('axis0', 'X axis', cfg.axisColors[0])}
-      ${colorRow('axis1', 'Y axis', cfg.axisColors[1])}
-      ${colorRow('axis2', 'Z axis', cfg.axisColors[2])}
-      ${opacityRow('axisOpacity', 'Axis opacity', cfg.axisOpacity)}
-      <sed-button data-gs-reset>Reset grid defaults</sed-button>
+      ${gridSettingsFormHtml(store)}
     </div>`;
   }
 
@@ -183,59 +149,11 @@ export class ViewToolbar extends HTMLElement {
     this.wireGridPopover(store);
   }
 
-  // Live-apply wiring: every control writes straight to the
-  // store (panes rebuild + layout persists on the 'grid' event);
-  // the focus guard in the store setter keeps render() from
-  // clobbering the control being dragged/edited.
+  // Live-apply wiring lives in grid-settings-form.js, shared
+  // with Preferences > All Preferences > Grid.
   wireGridPopover(store) {
-    const pop = this.querySelector('.grid-popover');
-    if (!pop) return;
-    pop.querySelector('[data-gs-cell]').addEventListener('change', (event) => {
-      const value = Number.parseFloat(event.target.value);
-      if (Number.isFinite(value) && value > 0) store.setGrid({ cell: value });
-      else event.target.value = store.grid.cell;
-    });
-    pop.querySelector('[data-gs-major-every]')
-      .addEventListener('change', (event) => {
-        const value = Number.parseInt(event.target.value, 10);
-        if (Number.isInteger(value)) store.setGridSettings({ majorEvery: value });
-        event.target.value = store.gridSettings.majorEvery;
-      });
-    pop.querySelector('[data-gs-snap]').addEventListener('change', (event) => {
-      store.setGrid({ snap: event.target.checked });
-    });
-    pop.querySelector('[data-gs-spotlight]')
-      .addEventListener('change', (event) => {
-        store.setSpotlightGrid(event.target.checked);
-      });
-    pop.querySelector('[data-gs-axes]').addEventListener('change', (event) => {
-      store.setGridSettings({ showAxes: event.target.checked });
-    });
-    pop.querySelectorAll('[data-gs-color]').forEach((input) => {
-      input.addEventListener('input', () => {
-        const field = input.dataset.gsColor;
-        input.nextElementSibling.textContent = input.value;
-        if (field.startsWith('axis')) {
-          const axisColors = [...store.gridSettings.axisColors];
-          axisColors[Number(field.slice(4))] = input.value;
-          store.setGridSettings({ axisColors });
-        } else {
-          store.setGridSettings({ [field]: input.value });
-        }
-      });
-    });
-    pop.querySelectorAll('[data-gs-opacity]').forEach((slider) => {
-      slider.addEventListener('input', () => {
-        const field = slider.dataset.gsOpacity;
-        const value = Number.parseFloat(slider.value);
-        const out = pop.querySelector(`[data-gs-out="${field}"]`);
-        if (out) out.textContent = `${Math.round(value * 100)}%`;
-        store.setGridSettings({ [field]: value });
-      });
-    });
-    pop.querySelector('[data-gs-reset]').addEventListener('click', () => {
-      store.resetGridSettings();
-      this.render(); // refresh popover values, stays open
+    wireGridSettingsForm(this.querySelector('.grid-popover'), store, {
+      onRerender: () => this.render(),
     });
   }
 }

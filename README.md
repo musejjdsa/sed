@@ -89,6 +89,9 @@ src/components/             custom web elements (light DOM panels)
   view-pane.js              one pane: header icon toggles, viewport
   icons.js                  inline SVG icons (views, render styles, modes)
   view-toolbar.js           top bar: menus, mode/gizmo icons, grid toggles
+  grid-settings-form.js     shared grid form (popover + preferences modal)
+  preferences-dialog.js     All Preferences modal (category sidebar)
+  preferences-model.js      preference categories (tested)
   menu-bar.js               File/Edit/Model/View/Preferences menus
   menu-model.js             pure menu structure + enabled states (tested)
   tool-panel.js             contextual sidebar: face ops, materials
@@ -164,7 +167,7 @@ menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/delete/
 group/Merge & Weld; Model: add primitives/reference, cleave/inset/
 extrude/split/bake; View: frame, Normals/Grid/Snap toggles, Reset
 Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
-Grid), edit-mode and transform-gizmo icons, and grid show (active
+Grid, All Preferences… `Ctrl+,`), edit-mode and transform-gizmo icons, and grid show (active
 pane)/snap/cell-size. The sidebar
 holds the outliner, inspector, Face operations (Face mode only) and
 Materials (collapsed to a swatch row until expanded).
@@ -311,7 +314,13 @@ selection, no grid). Spotlight never affects ortho panes. The grid
 icon beside the cell-size field opens a settings popover (cell,
 major-line spacing, minor/major/axis colours + opacity, snap,
 spotlight, reset) that applies live and persists with the layout;
-Escape or clicking elsewhere closes it. With
+Escape or clicking elsewhere closes it. Preferences > All
+Preferences… (`Ctrl+,`) opens a modal with a category sidebar
+(General: theme; Grid: the same settings plus spotlight size —
+radius multiplier, default 1 = diameter ~2x the selection —
+feather start, opacity, and an optional spotlight colour
+override); it live-applies and persists the same way, and closes
+with the ✕, Escape, or a backdrop click. With
 snapping on, dragged vertices/edges/objects land on grid points of
 the pane's ortho view; axis lines are coloured X red, Y green,
 Z blue.

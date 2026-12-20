@@ -14,33 +14,42 @@
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 
 // Alpha multiplier at `distance` from the grid centre: full
-// strength inside 65% of the radius, smoothstep down to zero at
-// the rim.
-export const featherAlpha = (distance, radius) => {
+// strength inside `fadeStart` (a radius fraction, default 65% —
+// the spotlight feather preference), smoothstep down to zero at
+// the rim. fadeStart 0 feathers from the centre; values at/above
+// 1 are clamped so the band never vanishes entirely.
+export const featherAlpha = (distance, radius, fadeStart = 0.65) => {
   if (!(radius > 0) || !finite(distance)) return 0;
+  const start = finite(fadeStart)
+    ? Math.min(0.95, Math.max(0, fadeStart))
+    : 0.65;
   const t = Math.abs(distance) / radius;
-  if (t <= 0.65) return 1;
+  if (t <= start) return 1;
   if (t >= 1) return 0;
-  const s = (1 - t) / 0.35;
+  const s = (1 - t) / (1 - start);
   return s * s * (3 - 2 * s); // smoothstep
 };
 
 // Spotlight disc for a selection's world bounds: centred under
-// the bounds on the floor, radius = the footprint (XZ) diagonal,
-// so the disc's diameter is ~2x the selection's footprint
-// diagonal. A point/line selection (single vertex, vertical
-// face) still gets a usable disc of a few cells. Null when there
-// is no usable selection — spotlight with nothing selected draws
-// no grid at all.
-export const spotlightGridForBounds = (bounds, cell) => {
+// the bounds on the floor, radius = the footprint (XZ) diagonal
+// times `sizeMultiplier` (the spotlight size preference; 1 gives
+// a diameter ~2x the selection's footprint diagonal). A
+// point/line selection (single vertex, vertical face) still gets
+// a usable disc of a few cells, scaled the same way. Null when
+// there is no usable selection — spotlight with nothing selected
+// draws no grid at all.
+export const spotlightGridForBounds = (bounds, cell, sizeMultiplier = 1) => {
   if (!bounds || !(cell > 0)) return null;
   const { min, max } = bounds;
   if (![...min, ...max].every(finite)) return null;
+  const size = finite(sizeMultiplier)
+    ? Math.min(3, Math.max(0.5, sizeMultiplier))
+    : 1;
   const sizeX = Math.max(0, max[0] - min[0]);
   const sizeZ = Math.max(0, max[2] - min[2]);
   return {
     center: [(min[0] + max[0]) / 2, (min[2] + max[2]) / 2],
-    radius: Math.max(Math.hypot(sizeX, sizeZ), cell * 2),
+    radius: Math.max(Math.hypot(sizeX, sizeZ), cell * 2) * size,
     spotlight: true,
   };
 };
@@ -53,11 +62,11 @@ export const spotlightGridForBounds = (bounds, cell) => {
 // are world-aligned either way; only the feather centre moves,
 // by less than one step).
 export const floorGridSpec = ({
-  cell, spotlight = false, bounds = null,
+  cell, spotlight = false, bounds = null, spotlightSize = 1,
   orbitTarget = [0, 0, 0], orbitRadius = 12,
 }) => {
   if (!(cell > 0)) return null;
-  if (spotlight) return spotlightGridForBounds(bounds, cell);
+  if (spotlight) return spotlightGridForBounds(bounds, cell, spotlightSize);
   const radius = Math.min(
     Math.max((finite(orbitRadius) ? orbitRadius : 12) * 2.2, cell * 10),
     cell * 400,
@@ -82,13 +91,18 @@ export const floorGridStep = (cell, radius) => {
 };
 
 // Base alpha per line kind from grid settings (grid-settings.js);
-// feather multiplies on top. Defaults keep the old call shape.
-const baseAlpha = (settings) => ({
-  minor: settings?.minorOpacity ?? 0.55,
-  major: settings?.majorOpacity ?? 0.95,
-  'axis-x': settings?.axisOpacity ?? 1,
-  'axis-z': settings?.axisOpacity ?? 1,
-});
+// feather multiplies on top. Inside a spotlight disc every line
+// also scales by the spotlight opacity preference. Defaults keep
+// the old call shape.
+const baseAlpha = (settings, spotlight) => {
+  const scale = spotlight ? (settings?.spotlightOpacity ?? 1) : 1;
+  return {
+    minor: (settings?.minorOpacity ?? 0.55) * scale,
+    major: (settings?.majorOpacity ?? 0.95) * scale,
+    'axis-x': (settings?.axisOpacity ?? 1) * scale,
+    'axis-z': (settings?.axisOpacity ?? 1) * scale,
+  };
+};
 
 // Line segments for a disc spec: [{ from: [x, 0, z], to, kind,
 // alpha: [fromAlpha, toAlpha] }]. Each grid line is clipped to
@@ -118,8 +132,11 @@ export const floorGridSegments = (spec, cell, settings = null) => {
     const pointAt = (along) => (axis === 0
       ? [fixed, 0, along]
       : [along, 0, fixed]);
-    const alphaAt = (along) => baseAlpha(settings)[kind]
-      * featherAlpha(Math.hypot(offset, along - centre), radius);
+    const alphaAt = (along) => baseAlpha(settings, spec.spotlight)[kind]
+      * featherAlpha(
+        Math.hypot(offset, along - centre), radius,
+        spec.spotlight ? (settings?.spotlightFeather ?? 0.65) : 0.65,
+      );
     for (let i = 0; i < pieces; i += 1) {
       const a = start + ((end - start) * i) / pieces;
       const b = start + ((end - start) * (i + 1)) / pieces;

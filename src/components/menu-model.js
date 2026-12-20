@@ -113,6 +113,8 @@ export const buildMenus = (state) => [
       item('toggle-spotlight-grid', 'Spotlight Grid', {
         kind: 'checkbox', checked: state.spotlightGrid,
       }),
+      sep(),
+      item('all-preferences', 'All Preferences…', { shortcut: 'Ctrl+,' }),
     ],
   },
 ];
