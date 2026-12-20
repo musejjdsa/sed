@@ -8,10 +8,10 @@ import assert from 'node:assert/strict';
 
 import { Store } from '../src/app/store.js';
 import {
-  cleavePlaneFromLine, planeDistance, nearestVertexSnap,
-  snapCleaveEndpoint, halfSpaceBoxMesh, nearestPointOnSegment2D,
+  cleavePlaneFromLine, planeDistance, halfSpaceBoxMesh, nearestPointOnSegment2D,
   nearestEdgePoint2D, snapEdgeParameter, alignmentSnapEdgeParameter,
   midpointSnapEdgeParameter, resolveFaceCleaveSnap,
+  resolveObjectCleaveEndpoint, objectCleaveSnapStatus,
   clipMeshByPlane,
 } from '../src/model/cleave.js';
 import { cleaveFace, cleaveFaceBetween } from '../src/model/operations.js';
@@ -38,33 +38,6 @@ test('cleave plane: normal points left of the drag direction', () => {
   assert.deepEqual(flipped.normal, [0, -1, 0]);
   // Degenerate line: no plane.
   assert.equal(frontPlane([0, 0, 0], [0, 0, 0]), null);
-});
-
-test('endpoint snap: grid by default, vertex with Shift', () => {
-  const candidates = [
-    { x: 100, y: 100, world: [1, 2, 0] },
-    { x: 200, y: 100, world: [3, 2, 0] },
-  ];
-  assert.equal(nearestVertexSnap(108, 96, candidates).world[0], 1);
-  assert.equal(nearestVertexSnap(150, 100, candidates), null,
-    'outside threshold: no vertex snap');
-  const opts = { axes: [0, 1], cell: 1, gridSnap: true };
-  assert.deepEqual(
-    snapCleaveEndpoint([0.4, 1.6, 5], opts), [0, 2, 5],
-    'grid snap in plane, depth untouched',
-  );
-  assert.deepEqual(
-    snapCleaveEndpoint([0.4, 1.6, 5], {
-      ...opts, shiftKey: true, candidate: candidates[0],
-    }),
-    [1, 2, 0],
-    'Shift uses the vertex world point verbatim',
-  );
-  assert.deepEqual(
-    snapCleaveEndpoint([0.4, 1.6, 5], { ...opts, gridSnap: false }),
-    [0.4, 1.6, 5],
-    'snap toggle off: free endpoint',
-  );
 });
 
 test('half-space box winds outward and covers one side', () => {
@@ -755,4 +728,122 @@ test('store cleave ghost: shared for all panes, cleared on disarm', () => {
   assert.equal(store.cleavePoint.midpoint, true);
   store.disarmCleave();
   assert.equal(store.cleaveGhost, null);
+});
+
+test('object cleave endpoint: vertex > midpoint > grid, no Shift needed', () => {
+  const candidates = [
+    {
+      kind: 'vertex', x: 100, y: 100, world: [1, 2, 1],
+      nodeId: 'n1', index: 6, label: 'vertex 6 of Box A',
+    },
+    {
+      kind: 'midpoint', x: 108, y: 100, world: [0, 2, 1],
+      nodeId: 'n1', edge: [6, 7], label: 'midpoint of edge 6–7 of Box A',
+    },
+  ];
+  const base = {
+    candidates, axes: [0, 1], cell: 1, gridSnap: true,
+  };
+  // Both within threshold: the vertex wins even though the
+  // midpoint is nearer the cursor.
+  const vertex = resolveObjectCleaveEndpoint([0.4, 1.6, 0], {
+    ...base, px: 107, py: 100,
+  });
+  assert.equal(vertex.snap.kind, 'vertex');
+  assert.deepEqual(vertex.world, [1, 2, 1], 'vertex world point verbatim');
+  assert.equal(objectCleaveSnapStatus(vertex), 'Snap vertex 6 of Box A');
+  // Vertex out of its 14px threshold, midpoint within 12px.
+  const midpoint = resolveObjectCleaveEndpoint([0.4, 1.6, 0], {
+    ...base, px: 119, py: 100,
+  });
+  assert.equal(midpoint.snap.kind, 'midpoint');
+  assert.deepEqual(midpoint.world, [0, 2, 1], 'exact 50% point verbatim');
+  assert.equal(objectCleaveSnapStatus(midpoint),
+    'Snap midpoint of edge 6–7 of Box A');
+  // Neither object snap: grid fallback in the view plane.
+  const grid = resolveObjectCleaveEndpoint([0.4, 1.6, 5], {
+    ...base, px: 200, py: 200,
+  });
+  assert.equal(grid.snap.kind, 'grid');
+  assert.deepEqual(grid.world, [0, 2, 5]);
+  assert.equal(objectCleaveSnapStatus(grid), 'Snap grid');
+  // Grid snap off: free endpoint, object snaps still apply.
+  const free = resolveObjectCleaveEndpoint([0.4, 1.6, 5], {
+    ...base, px: 200, py: 200, gridSnap: false,
+  });
+  assert.equal(free.snap.kind, 'free');
+  assert.deepEqual(free.world, [0.4, 1.6, 5]);
+  assert.equal(resolveObjectCleaveEndpoint([0.4, 1.6, 5], {
+    ...base, px: 108, py: 100, gridSnap: false,
+  }).snap.kind, 'vertex');
+});
+
+test('object cleave endpoint: Shift alignment below vertex/midpoint', () => {
+  const candidates = [
+    {
+      kind: 'vertex', x: 100, y: 100, world: [1, 2, 1],
+      nodeId: 'n1', index: 6, label: 'vertex 6 of Box A',
+    },
+    {
+      kind: 'midpoint', x: 160, y: 100, world: [0, 2, 1],
+      nodeId: 'n1', edge: [6, 7], label: 'midpoint of edge 6–7 of Box A',
+    },
+  ];
+  const base = {
+    candidates, axes: [0, 1], cell: 1, gridSnap: true, shiftKey: true,
+  };
+  // Cursor in the vertex's screen column (x within 12px) but far
+  // below it: X aligns to the vertex, Y stays free (Shift rule).
+  const aligned = resolveObjectCleaveEndpoint([0.4, -0.37, 0], {
+    ...base, px: 108, py: 220,
+  });
+  assert.equal(aligned.snap.kind, 'alignment');
+  assert.equal(aligned.snap.axis, 0);
+  assert.deepEqual(aligned.world, [1, -0.37, 0]);
+  assert.equal(objectCleaveSnapStatus(aligned),
+    'Snap X = 1 (vertex 6 of Box A)');
+  // Midpoint still beats alignment.
+  assert.equal(resolveObjectCleaveEndpoint([0, 2, 0], {
+    ...base, px: 108, py: 104,
+  }).snap.kind, 'vertex');
+  assert.equal(resolveObjectCleaveEndpoint([0, 2, 0], {
+    ...base, px: 160, py: 108,
+  }).snap.kind, 'midpoint');
+  // Shift with no candidate at all: free, no grid pull.
+  const free = resolveObjectCleaveEndpoint([0.4, 1.6, 0], {
+    ...base, px: 300, py: 300,
+  });
+  assert.equal(free.snap.kind, 'free');
+  assert.deepEqual(free.world, [0.4, 1.6, 0]);
+});
+
+test('store object cleave: shared drag/preview endpoints, cleared on disarm', () => {
+  const store = new Store();
+  const cube = addBox(store.scene, { name: 'Cube', position: [0, 1, 0] });
+  store.selectNodes([cube]);
+  assert.equal(store.armCleave(), true);
+  let events = 0;
+  store.addEventListener('change', ({ detail }) => {
+    if (detail.kind === 'cleave-object') events += 1;
+  });
+  const start = {
+    world: [-1, 2, 1],
+    snap: { kind: 'vertex', label: 'vertex 7 of Cube', nodeId: cube, index: 7 },
+  };
+  const end = {
+    world: [0, 0, 1],
+    snap: {
+      kind: 'midpoint', label: 'midpoint of edge 4–5 of Cube',
+      nodeId: cube, edge: [4, 5],
+    },
+  };
+  store.setCleaveObjectPreview(start);
+  store.setCleaveObjectPreview(start); // identical: no re-emit
+  assert.equal(events, 1);
+  store.setCleaveObjectDrag({ start, end });
+  assert.equal(events, 2);
+  assert.deepEqual(store.cleaveObjectDrag, { start, end });
+  store.disarmCleave();
+  assert.equal(store.cleaveObjectDrag, null);
+  assert.equal(store.cleaveObjectPreview, null);
 });

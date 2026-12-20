@@ -709,6 +709,35 @@ view-pane {
         stroke-dasharray: none;
       }
 
+      /* Object-cleave endpoint dots, by snap kind: vertex solid
+         accent, midpoint solid green, alignment cyan, grid/free
+         hollow. Start dot gets a white ring so begin vs end
+         reads at a glance. */
+      &.cleave-snap-vertex {
+        fill: var(--accent);
+        stroke: #fff;
+      }
+
+      &.cleave-snap-midpoint {
+        fill: #2ee66b;
+        stroke: #fff;
+      }
+
+      &.cleave-snap-alignment {
+        fill: #35d3f4;
+        stroke: #fff;
+      }
+
+      &.cleave-snap-grid,
+      &.cleave-snap-free {
+        fill: rgb(0 0 0 / 35%);
+      }
+
+      &.cleave-start {
+        stroke: #fff;
+        stroke-width: 3;
+      }
+
       /* Marker on the far side of the solid in this pane:
          shown (so ortho panes track it) but dimmed. */
       &.cleave-occluded {

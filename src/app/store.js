@@ -107,6 +107,13 @@ export class Store extends EventTarget {
     // included), not just the hovered one. snap is the Shift
     // alignment {axis, value, vertexIndex} or null.
     this.cleaveGhost = null;
+    // Object-cleave drag line { start, end } and hover preview
+    // endpoint, each { world, snap } with the endpoint snap kind
+    // (vertex/midpoint/alignment/grid/free). Shared like the face
+    // ghost so every pane draws the start/end dots and the line
+    // between them, not just the pane being dragged in.
+    this.cleaveObjectDrag = null;
+    this.cleaveObjectPreview = null;
     // Transform gizmo: null (normal select/drag) | 'move' |
     // 'rotate' | 'scale'. Handles draw at the selection centroid
     // in every pane and take picking precedence (controller).
@@ -1155,6 +1162,8 @@ export class Store extends EventTarget {
       ? { ...this.selection.face } : null;
     this.cleavePoint = null;
     this.cleaveGhost = null;
+    this.cleaveObjectDrag = null;
+    this.cleaveObjectPreview = null;
     this.emit('cleave');
     this.setStatus(this.mode === 'face'
       ? 'Cleave: click a point on a face edge'
@@ -1168,6 +1177,8 @@ export class Store extends EventTarget {
     this.cleaveFaceTarget = null;
     this.cleavePoint = null;
     this.cleaveGhost = null;
+    this.cleaveObjectDrag = null;
+    this.cleaveObjectPreview = null;
     this.emit('cleave');
   }
 
@@ -1200,6 +1211,25 @@ export class Store extends EventTarget {
     if (same) return;
     this.cleaveGhost = next;
     this.emit('cleave-ghost');
+  }
+
+  // Publish the object-cleave hover endpoint / drag line so all
+  // panes draw the dots. Transient UI state like the face ghost:
+  // no history, no autosave, identical republishes don't re-emit.
+  setCleaveObjectPreview(endpoint) {
+    const next = endpoint ? structuredClone(endpoint) : null;
+    if (JSON.stringify(next) === JSON.stringify(this.cleaveObjectPreview)) {
+      return;
+    }
+    this.cleaveObjectPreview = next;
+    this.emit('cleave-object');
+  }
+
+  setCleaveObjectDrag(drag) {
+    const next = drag ? structuredClone(drag) : null;
+    if (JSON.stringify(next) === JSON.stringify(this.cleaveObjectDrag)) return;
+    this.cleaveObjectDrag = next;
+    this.emit('cleave-object');
   }
 
   // One click of the two-point face cleave. `point` is an edge
