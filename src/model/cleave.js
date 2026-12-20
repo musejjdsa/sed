@@ -132,6 +132,75 @@ export const snapEdgeParameter = ({
   return Math.min(1, Math.max(0, snapValue(t * length, cell) / length));
 };
 
+// Midpoint snap for the ghost point: when the ghost's screen
+// position is within `thresholdPx` of the hovered edge's screen
+// midpoint, snap exactly to t = 0.5 — start a cleave at the 50%
+// point of any edge, whatever the grid says. Distance is measured
+// from the ghost (the cursor projected onto the edge), not the
+// raw cursor, so hovering near the edge's middle from any offset
+// counts. An edge that projects to a point (edge-on) never
+// midpoint-snaps: its midpoint is screen-coincident with every t.
+// Returns { kind: 'midpoint', t: 0.5, dist } or null.
+export const midpointSnapEdgeParameter = ({
+  t, ax, ay, bx, by, thresholdPx = 12,
+}) => {
+  const lengthPx = Math.hypot(bx - ax, by - ay);
+  if (lengthPx <= 1e-9) return null;
+  const dist = Math.hypot(
+    ax + (bx - ax) * t - (ax + bx) / 2,
+    ay + (by - ay) * t - (ay + by) / 2,
+  );
+  return dist <= thresholdPx + 1e-9
+    ? { kind: 'midpoint', t: 0.5, dist } : null;
+};
+
+// Resolve the ghost point's final parameter along its edge, with
+// snap priority: Shift corner snap and Shift alignment snap win
+// whenever Shift is held and a candidate exists; otherwise the
+// midpoint snap wins over grid snap when the ghost is near the
+// edge's midpoint; grid snap (snapEdgeParameter) is the fallback.
+// Midpoint also applies under Shift when no corner/alignment
+// candidate exists, and regardless of the grid-snap toggle (like
+// the Shift snaps, it is an object snap, not a grid snap).
+// `alignmentSnap` is a precomputed alignmentSnapEdgeParameter
+// result (or null); the caller computes it because sourcing its
+// vertices needs the view's occlusion test. Returns { t, snap }
+// where snap is null for plain grid/free placement, else
+// { kind: 'corner' | 'alignment' | 'midpoint', ... }.
+export const resolveFaceCleaveSnap = ({
+  a, b, t, px, py, ax, ay, bx, by,
+  axes = null, cell = 1, gridSnap = true, shiftKey = false,
+  alignmentSnap = null, vertexThresholdPx = 24,
+  midpointThresholdPx = 12,
+}) => {
+  if (shiftKey) {
+    if (Math.hypot(px - ax, py - ay) <= vertexThresholdPx) {
+      return { t: 0, snap: { kind: 'corner', t: 0 } };
+    }
+    if (Math.hypot(px - bx, py - by) <= vertexThresholdPx) {
+      return { t: 1, snap: { kind: 'corner', t: 1 } };
+    }
+    if (alignmentSnap) {
+      return {
+        t: alignmentSnap.t,
+        snap: { kind: 'alignment', ...alignmentSnap },
+      };
+    }
+  }
+  const midpoint = midpointSnapEdgeParameter({
+    t, ax, ay, bx, by, thresholdPx: midpointThresholdPx,
+  });
+  if (midpoint) return { t: midpoint.t, snap: midpoint };
+  return {
+    t: snapEdgeParameter({
+      a, b, t, px, py, ax, ay, bx, by,
+      // Shift with no candidate stays free (no grid), as before.
+      axes, cell, gridSnap: gridSnap && !shiftKey, shiftKey: false,
+    }),
+    snap: null,
+  };
+};
+
 // Shift alignment snap for the ghost point: solve the edge
 // parameter where one world coordinate of the new vertex matches
 // the same coordinate of a vertex that is NOT on this edge (the

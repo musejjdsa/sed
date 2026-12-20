@@ -1194,6 +1194,7 @@ export class Store extends EventTarget {
     const same = prev === next || (prev && next
       && prev.a === next.a && prev.b === next.b
       && Math.abs(prev.t - next.t) < 1e-12
+      && prev.snap?.kind === next.snap?.kind
       && prev.snap?.axis === next.snap?.axis
       && prev.snap?.vertexIndex === next.snap?.vertexIndex);
     if (same) return;
@@ -1213,7 +1214,13 @@ export class Store extends EventTarget {
       return null;
     }
     if (!this.cleavePoint) {
-      this.cleavePoint = { a: point.a, b: point.b, t: point.t };
+      this.cleavePoint = {
+        a: point.a,
+        b: point.b,
+        t: point.t,
+        // Distinct placed marker when placed on a midpoint snap.
+        midpoint: point.snap?.kind === 'midpoint',
+      };
       this.emit('cleave');
       this.setStatus('Cleave: click a point on another edge');
       return { placed: true };

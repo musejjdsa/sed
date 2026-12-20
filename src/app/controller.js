@@ -17,7 +17,7 @@ import {
 import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
 import {
   cleavePlaneFromLine, nearestVertexSnap, snapCleaveEndpoint,
-  snapEdgeParameter, alignmentSnapEdgeParameter,
+  alignmentSnapEdgeParameter, resolveFaceCleaveSnap,
 } from '../model/cleave.js';
 import { ClickCycle, mergeHoverCandidate } from '../view/picking.js';
 import { hideCleaveOverlay, showCleaveOverlay } from '../view/cleave-overlay.js';
@@ -413,10 +413,13 @@ export class Controller {
   // --- two-point face cleave ------------------------------------------------------
   // Ghost candidate under the cursor: nearest visible edge point
   // of the armed face (view does occlusion), snapped along the
-  // edge — grid increments normally; Shift snaps to an existing
-  // corner when near one, else alignment-snaps so one coordinate
-  // matches a vertex on another edge (view-plane axes in ortho,
-  // any axis in Perspective), with guide + status from the snap.
+  // edge — grid increments normally, the edge midpoint when the
+  // ghost is near it; Shift snaps to an existing corner when near
+  // one, else alignment-snaps so one coordinate matches a vertex
+  // on another edge (view-plane axes in ortho, any axis in
+  // Perspective), with guide + status from the snap. Priority
+  // (resolveFaceCleaveSnap): Shift corner/alignment, then
+  // midpoint, then grid.
   faceCleaveGhost(px, py, shiftKey) {
     const { store } = this;
     const target = store.cleaveFaceTarget;
@@ -425,27 +428,12 @@ export class Controller {
     if (!hit) return null;
     const a = hit.worldA.toArray();
     const b = hit.worldB.toArray();
-    let t = snapEdgeParameter({
-      a,
-      b,
-      t: hit.t,
-      px,
-      py,
-      ax: hit.ax,
-      ay: hit.ay,
-      bx: hit.bx,
-      by: hit.by,
-      axes: this.rig.isOrtho ? [this.rig.def.uAxis, this.rig.def.vAxis] : null,
-      cell: store.grid.cell,
-      gridSnap: store.grid.snap,
-      shiftKey,
-    });
-    let snap = null;
+    let alignmentSnap = null;
     if (shiftKey) {
       const corner = Math.hypot(px - hit.ax, py - hit.ay) <= 24
         || Math.hypot(px - hit.bx, py - hit.by) <= 24;
       if (!corner) {
-        snap = alignmentSnapEdgeParameter({
+        alignmentSnap = alignmentSnapEdgeParameter({
           a,
           b,
           t: hit.t,
@@ -464,9 +452,24 @@ export class Controller {
             ? [this.rig.def.uAxis, this.rig.def.vAxis] : [0, 1, 2],
           edgeIndices: [hit.a, hit.b],
         });
-        if (snap) t = snap.t;
       }
     }
+    const { t, snap } = resolveFaceCleaveSnap({
+      a,
+      b,
+      t: hit.t,
+      px,
+      py,
+      ax: hit.ax,
+      ay: hit.ay,
+      bx: hit.bx,
+      by: hit.by,
+      axes: this.rig.isOrtho ? [this.rig.def.uAxis, this.rig.def.vAxis] : null,
+      cell: store.grid.cell,
+      gridSnap: store.grid.snap,
+      shiftKey,
+      alignmentSnap,
+    });
     const world = hit.worldA.clone().lerp(hit.worldB, t);
     const screen = this.view.project(world);
     return {
@@ -485,7 +488,9 @@ export class Controller {
 
   updateCleaveSnapStatus(ghost) {
     const { store } = this;
-    if (ghost?.snap) {
+    if (ghost?.snap?.kind === 'midpoint') {
+      if (store.status !== 'Snap midpoint') store.setStatus('Snap midpoint');
+    } else if (ghost?.snap?.kind === 'alignment') {
       const axis = 'XYZ'[ghost.snap.axis];
       const value = Number(ghost.snap.value.toFixed(6));
       const text = `Snap ${axis} = ${value} (vertex ${ghost.snap.vertexIndex})`;
@@ -542,8 +547,16 @@ export class Controller {
       el.setAttribute('cx', point.x);
       el.setAttribute('cy', point.y);
     };
-    show(placedEl, placed, 'cleave-point cleave-placed', 5.5);
-    show(ghostEl, ghost, 'cleave-point cleave-ghost', 7);
+    // Midpoint-snapped points get a distinct marker (solid,
+    // bright ring) in every pane, ghost and placed alike.
+    const placedMid = store.cleavePoint?.midpoint;
+    const ghostMid = store.cleaveGhost?.snap?.kind === 'midpoint';
+    show(placedEl, placed,
+      `cleave-point cleave-placed${placedMid ? ' cleave-midpoint' : ''}`,
+      placedMid ? 6.5 : 5.5);
+    show(ghostEl, ghost,
+      `cleave-point cleave-ghost${ghostMid ? ' cleave-midpoint' : ''}`,
+      ghostMid ? 8 : 7);
     if (placed && ghost) {
       this.cleaveLineEl.style.display = '';
       this.cleaveLineEl.setAttribute('class', 'cleave-line cleave-dotted');
@@ -557,7 +570,7 @@ export class Controller {
     // Alignment guide: ghost -> source vertex, distinct colour.
     const snap = store.cleaveGhost?.snap;
     let source = null;
-    if (ghost && snap && store.cleaveFaceTarget) {
+    if (ghost && snap?.kind === 'alignment' && store.cleaveFaceTarget) {
       const verts = this.view.worldVertices(store.cleaveFaceTarget.nodeId);
       if (verts[snap.vertexIndex]) {
         const projected = this.view.project(verts[snap.vertexIndex]);

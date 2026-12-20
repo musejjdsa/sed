@@ -11,6 +11,7 @@ import {
   cleavePlaneFromLine, planeDistance, nearestVertexSnap,
   snapCleaveEndpoint, halfSpaceBoxMesh, nearestPointOnSegment2D,
   nearestEdgePoint2D, snapEdgeParameter, alignmentSnapEdgeParameter,
+  midpointSnapEdgeParameter, resolveFaceCleaveSnap,
   clipMeshByPlane,
 } from '../src/model/cleave.js';
 import { cleaveFace, cleaveFaceBetween } from '../src/model/operations.js';
@@ -546,7 +547,8 @@ test('store cleave: arm rules, two clicks split, undo restores exact mesh', () =
   // Same-edge second click refuses and keeps the first point.
   assert.equal(store.placeFaceCleavePoint({ a: 5, b: 4, t: 0.5 }), null);
   assert.match(store.status, /different edges/);
-  assert.deepEqual(store.cleavePoint, { a: 4, b: 5, t: 0.25 });
+  assert.deepEqual(store.cleavePoint,
+    { a: 4, b: 5, t: 0.25, midpoint: false });
   assert.equal(store.cleaveArmed, true);
   // Second click on the top edge splits, one undo step.
   const result = store.placeFaceCleavePoint({ a: 6, b: 7, t: 0.75 });
@@ -655,6 +657,78 @@ test('alignment snap: vertical edge matches Y; face vertices win ties', () => {
   assert.equal(snap.vertexIndex, 4, 'face vertex preferred over object vertex');
 });
 
+test('midpoint snap: within 12px of edge midpoint snaps to t=0.5', () => {
+  // Edge spans 200px on screen; midpoint at x=100.
+  const base = { ax: 0, ay: 0, bx: 200, by: 0 };
+  const near = midpointSnapEdgeParameter({ ...base, t: 0.55 }); // ghost x=110
+  assert.ok(near);
+  assert.equal(near.kind, 'midpoint');
+  assert.equal(near.t, 0.5);
+  assert.ok(close(near.dist, 10));
+  // Exactly at the threshold still snaps; beyond it does not.
+  assert.ok(midpointSnapEdgeParameter({ ...base, t: 0.56 })); // 12px
+  assert.equal(midpointSnapEdgeParameter({ ...base, t: 0.565 }), null); // 13px
+  assert.equal(midpointSnapEdgeParameter({ ...base, t: 0.3 }), null);
+  // Diagonal edge: distance is Euclidean in screen space.
+  assert.ok(midpointSnapEdgeParameter({
+    t: 0.54, ax: 0, ay: 0, bx: 100, by: 100,
+  }));
+  // Edge-on edge (projects to a point): never midpoint-snaps.
+  assert.equal(midpointSnapEdgeParameter({
+    t: 0.5, ax: 50, ay: 50, bx: 50, by: 50,
+  }), null);
+});
+
+test('cleave snap priority: midpoint over grid, Shift corner/alignment over midpoint', () => {
+  // 2m edge, cell 0.3: grid snap alone would pull t=0.55
+  // (x=0.2) to x=0.3 (t=0.65); midpoint wins instead.
+  const base = {
+    a: [-1, -1, 1], b: [1, -1, 1],
+    px: 110, py: 0, ax: 0, ay: 0, bx: 200, by: 0,
+    axes: [0, 1], cell: 0.3, gridSnap: true,
+  };
+  const mid = resolveFaceCleaveSnap({ ...base, t: 0.55 });
+  assert.equal(mid.t, 0.5);
+  assert.equal(mid.snap.kind, 'midpoint');
+  // Outside midpoint threshold: grid snap applies as before.
+  const grid = resolveFaceCleaveSnap({ ...base, t: 0.3, px: 60 });
+  assert.ok(close(grid.t, 0.35), 'x=-0.4 snaps to grid x=-0.3');
+  assert.equal(grid.snap, null);
+  // Midpoint applies even with grid snap off.
+  assert.equal(resolveFaceCleaveSnap({
+    ...base, t: 0.55, gridSnap: false,
+  }).t, 0.5);
+  // Shift alignment candidate beats the midpoint.
+  const aligned = resolveFaceCleaveSnap({
+    ...base,
+    t: 0.55,
+    shiftKey: true,
+    alignmentSnap: {
+      t: 0.625, axis: 0, value: 0.25, vertexIndex: 9, dist: 15,
+    },
+  });
+  assert.equal(aligned.t, 0.625);
+  assert.equal(aligned.snap.kind, 'alignment');
+  assert.equal(aligned.snap.vertexIndex, 9);
+  // Shift near a corner beats the midpoint (short edge: ghost
+  // within 12px of midpoint AND cursor within 24px of corner).
+  const corner = resolveFaceCleaveSnap({
+    ...base, t: 0.4, px: 8, bx: 40, shiftKey: true,
+  });
+  assert.equal(corner.t, 0);
+  assert.equal(corner.snap.kind, 'corner');
+  // Shift with no corner/alignment candidate: midpoint fallback.
+  const shiftMid = resolveFaceCleaveSnap({ ...base, t: 0.55, shiftKey: true });
+  assert.equal(shiftMid.t, 0.5);
+  assert.equal(shiftMid.snap.kind, 'midpoint');
+  // Shift far from everything: free, no grid pull.
+  const free = resolveFaceCleaveSnap({
+    ...base, t: 0.3, px: 60, shiftKey: true,
+  });
+  assert.equal(free.t, 0.3);
+  assert.equal(free.snap, null);
+});
+
 test('store cleave ghost: shared for all panes, cleared on disarm', () => {
   const store = new Store();
   const cube = addBox(store.scene, { name: 'Cube', position: [0, 1, 0] });
@@ -669,6 +743,16 @@ test('store cleave ghost: shared for all panes, cleared on disarm', () => {
   store.setCleaveGhost({ a: 4, b: 5, t: 0.5, snap: null }); // identical
   assert.equal(events, 1, 'identical republish does not re-emit');
   assert.deepEqual(store.cleaveGhost, { a: 4, b: 5, t: 0.5, snap: null });
+  // Same t but a midpoint snap is a change (distinct marker).
+  store.setCleaveGhost({
+    a: 4, b: 5, t: 0.5, snap: { kind: 'midpoint', t: 0.5, dist: 3 },
+  });
+  assert.equal(events, 2, 'snap-kind change re-emits');
+  // Placing a midpoint-snapped point flags the placed marker.
+  store.placeFaceCleavePoint({
+    a: 4, b: 5, t: 0.5, snap: { kind: 'midpoint', t: 0.5, dist: 3 },
+  });
+  assert.equal(store.cleavePoint.midpoint, true);
   store.disarmCleave();
   assert.equal(store.cleaveGhost, null);
 });
