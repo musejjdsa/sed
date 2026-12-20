@@ -98,12 +98,19 @@ export const buildGrid = ({
   return group;
 };
 
-const floorColors = (cfg) => ({
-  minor: new THREE.Color(cfg.minorColor),
-  major: new THREE.Color(cfg.majorColor),
-  'axis-x': new THREE.Color(cfg.axisColors[0]),
-  'axis-z': new THREE.Color(cfg.axisColors[2]),
-});
+const floorColors = (cfg, spec) => {
+  // Spotlight colour override recolours the disc's minor/major
+  // lines; axis lines keep their world-axis colours.
+  const override = spec?.spotlight && cfg.spotlightColorOverride
+    ? cfg.spotlightColor
+    : null;
+  return {
+    minor: new THREE.Color(override ?? cfg.minorColor),
+    major: new THREE.Color(override ?? cfg.majorColor),
+    'axis-x': new THREE.Color(cfg.axisColors[0]),
+    'axis-z': new THREE.Color(cfg.axisColors[2]),
+  };
+};
 
 // Perspective floor grid: the feathered circular XZ disc from
 // floor-grid.js. Per-vertex alpha needs a small shader (stock
@@ -113,7 +120,7 @@ const floorColors = (cfg) => ({
 // writes depth (transparent pass, renderOrder stamped by caller).
 export const buildFloorGrid = (spec, cell, settings = null) => {
   const cfg = normalizeGridSettings(settings);
-  const colorsByKind = floorColors(cfg);
+  const colorsByKind = floorColors(cfg, spec);
   const segments = floorGridSegments(spec, cell, cfg);
   const group = new THREE.Group();
   if (!segments.length) return group;

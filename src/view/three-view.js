@@ -350,6 +350,7 @@ export class ThreeView {
     const spec = floorGridSpec({
       cell,
       spotlight: this.store.spotlightGrid,
+      spotlightSize: this.store.gridSettings.spotlightSize,
       bounds: this.store.spotlightGrid
         ? selectionBoundsWorld(this.store.scene, this.store.selection)
         : null,

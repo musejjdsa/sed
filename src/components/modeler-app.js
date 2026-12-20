@@ -76,7 +76,8 @@ export class ModelerApp extends HTMLElement {
             </sed-tooltip>
           </footer>
         </aside>
-      </main>`;
+      </main>
+      <preferences-dialog></preferences-dialog>`;
 
     this.store = new Store();
     // Restore the autosaved scene (if any) before panes are built,
@@ -120,7 +121,7 @@ export class ModelerApp extends HTMLElement {
     new ResizeObserver(() => this.applyLayout()).observe(this.layoutEl);
 
     for (const selector of ['view-toolbar', 'tool-panel', 'scene-outliner',
-      'inspector-panel']) {
+      'inspector-panel', 'preferences-dialog']) {
       this.querySelector(selector).store = this.store;
     }
 
@@ -152,6 +153,13 @@ export class ModelerApp extends HTMLElement {
     this.addEventListener('frame', () => this.activePane().controller.frame());
     this.addEventListener('menu-action', ({ detail }) => {
       this.onMenuAction(detail.id);
+    });
+    // Ctrl+, opens All Preferences (traditional preferences key).
+    document.addEventListener('keydown', (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === ',') {
+        event.preventDefault();
+        this.querySelector('preferences-dialog').open('grid');
+      }
     });
     this.addEventListener('add-reference-file', async ({ detail }) => {
       try {
@@ -548,6 +556,7 @@ export class ModelerApp extends HTMLElement {
       'toggle-snap': () => store.setGrid({ snap: !store.grid.snap }),
       'layout-reset': () => this.resetLayout(),
       'toggle-spotlight-grid': () => store.setSpotlightGrid(!store.spotlightGrid),
+      'all-preferences': () => this.querySelector('preferences-dialog').open('grid'),
       // theme-dark is already active; theme-light is disabled.
     };
     actions[id]?.();

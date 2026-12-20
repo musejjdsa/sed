@@ -127,19 +127,130 @@ view-toolbar {
     box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
     font-size: 12px;
 
-    & .grid-pop-title {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--text);
+  }
+}
+
+/* Grid-settings form rows, shared by the toolbar popover and
+   Preferences > All Preferences > Grid (grid-settings-form.js). */
+.grid-pop-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.grid-pop-subtitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.grid-pop-row {
+  display: grid;
+  gap: 3px;
+  color: var(--muted);
+
+  & sed-input { width: 84px; }
+}
+
+/* All Preferences modal (preferences-dialog.js): backdrop +
+   sidebar categories + content panel. */
+preferences-dialog {
+  & .prefs-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 0.55);
+  }
+
+  & .prefs-modal {
+    width: min(640px, calc(100vw - 32px));
+    max-height: calc(100vh - 48px);
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 4px);
+    box-shadow: 0 18px 48px rgb(0 0 0 / 0.55);
+    overflow: hidden;
+  }
+
+  & .prefs-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+
+    & .prefs-title { font-size: 15px; font-weight: 600; }
+    & sed-button { width: 32px; }
+  }
+
+  & .prefs-body {
+    display: grid;
+    grid-template-columns: 160px 1fr;
+    min-height: 0;
+  }
+
+  & .prefs-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px;
+    border-right: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  & .prefs-category {
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    color: var(--text);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 7px 10px;
+    cursor: pointer;
+
+    &:hover, &:focus-visible {
+      background: var(--panel-2);
+      outline: none;
     }
 
-    & .grid-pop-row {
-      display: grid;
-      gap: 3px;
-      color: var(--muted);
-
-      & sed-input { width: 84px; }
+    &[aria-current="true"] {
+      background: var(--panel-2);
+      border-color: var(--border);
+      color: var(--accent);
     }
+  }
+
+  & .prefs-content {
+    display: grid;
+    gap: 8px;
+    align-content: start;
+    padding: 14px 16px;
+    overflow-y: auto;
+    font-size: 12px;
+  }
+
+  & .prefs-theme-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+
+    & .prefs-theme-check { width: 14px; color: var(--accent); }
+    & .prefs-theme-note { color: var(--muted); font-size: 11px; }
+  }
+
+  & .prefs-theme-disabled { color: var(--muted); opacity: 0.6; }
+
+  @media (max-width: 560px) {
+    & .prefs-body { grid-template-columns: 110px 1fr; }
   }
 }
 

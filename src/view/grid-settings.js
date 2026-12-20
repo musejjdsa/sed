@@ -24,12 +24,28 @@ export const DEFAULT_GRID_SETTINGS = Object.freeze({
   showAxes: true,
   axisColors: Object.freeze(['#ff6b61', '#63d68f', '#6aa8ff']),
   axisOpacity: 1,
+  // Spotlight disc presentation (Preferences > All Preferences >
+  // Grid). Size multiplies the footprint-diagonal radius (1 =
+  // diameter ~2x the selection footprint); feather is the radius
+  // fraction where alpha starts fading to the rim; opacity
+  // multiplies every spotlight line; colour override replaces the
+  // minor/major colours inside the disc (axes keep theirs).
+  spotlightSize: 1,
+  spotlightFeather: 0.65,
+  spotlightOpacity: 1,
+  spotlightColorOverride: false,
+  spotlightColor: '#ffb454',
 });
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const clamp01 = (value, fallback) => (
   typeof value === 'number' && Number.isFinite(value)
     ? Math.min(1, Math.max(0, value))
+    : fallback
+);
+const clampRange = (value, min, max, fallback) => (
+  typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(max, Math.max(min, value))
     : fallback
 );
 const color = (value, fallback) => (
@@ -59,6 +75,15 @@ export const normalizeGridSettings = (raw) => {
       color(Array.isArray(raw.axisColors) ? raw.axisColors[i] : null, fallback)
     )),
     axisOpacity: clamp01(raw.axisOpacity, d.axisOpacity),
+    spotlightSize: clampRange(raw.spotlightSize, 0.5, 3, d.spotlightSize),
+    spotlightFeather: clampRange(
+      raw.spotlightFeather, 0, 0.95, d.spotlightFeather,
+    ),
+    spotlightOpacity: clamp01(raw.spotlightOpacity, d.spotlightOpacity),
+    spotlightColorOverride: typeof raw.spotlightColorOverride === 'boolean'
+      ? raw.spotlightColorOverride
+      : d.spotlightColorOverride,
+    spotlightColor: color(raw.spotlightColor, d.spotlightColor),
   };
 };
 
