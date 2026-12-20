@@ -12,13 +12,14 @@ import { VIEW_DEFS } from '../view/cameras.js';
 import {
   parentOf, translateNodeWorld, worldPosition, moveTargetsWorld,
   elementKindPlural, snapCandidatesForNodes, snapCandidatesForTargets,
-  snapCandidatesForSelection,
+  snapCandidatesForSelection, cleavableObjectIds,
 } from '../model/scene-model.js';
+import { edgesOf } from '../model/mesh-data.js';
 import { solveDragSnap, solveAxisDragSnap } from '../model/drag-snap.js';
 import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
 import {
-  cleavePlaneFromLine, nearestVertexSnap, snapCleaveEndpoint,
-  alignmentSnapEdgeParameter, resolveFaceCleaveSnap,
+  cleavePlaneFromLine, alignmentSnapEdgeParameter, resolveFaceCleaveSnap,
+  resolveObjectCleaveEndpoint, objectCleaveSnapStatus,
 } from '../model/cleave.js';
 import { ClickCycle, mergeHoverCandidate } from '../view/picking.js';
 import { hideCleaveOverlay, showCleaveOverlay } from '../view/cleave-overlay.js';
@@ -82,6 +83,11 @@ export class Controller {
     this.cleaveGhost = null; // current face-cleave ghost candidate
     this.insetDrag = null; // {startX, baseAmount} while inset armed
     this.cleavePointer = null; // last pane pixel while face cleave armed
+    // Last pane pixel while object cleave armed (hover preview /
+    // Shift re-snap), and the projected snap candidates for this
+    // pane's camera/selection (rebuilt when either changes).
+    this.objectCleavePointer = null;
+    this.objectCleaveCandidatesCache = null;
     this.cleaveEl.append(
       this.cleaveGuideEl, this.cleaveLineEl,
       this.cleaveSnapSourceEl, ...this.cleavePointEls,
@@ -110,6 +116,9 @@ export class Controller {
         this.pickCycle.reset();
         this.hoverCandidate = null;
       }
+      if (['scene', 'selection', 'mode'].includes(detail.kind)) {
+        this.objectCleaveCandidatesCache = null;
+      }
       // Any scene/selection/mode/history change (undo and redo
       // included) invalidates drawn cleave markers. The store
       // disarms an armed cleave on scene/selection changes, and
@@ -131,7 +140,15 @@ export class Controller {
           // Placed + ghost markers show in every pane (ortho
           // included); the hovered pane publishes the ghost.
           this.renderFaceCleaveOverlay();
+        } else if (store.mode === 'object') {
+          this.renderObjectCleaveOverlay();
         }
+      }
+      if ((detail.kind === 'cleave-object' || detail.kind === 'view')
+        && store.cleaveArmed && store.mode === 'object') {
+        // Start/end dots + line draw in every pane from the
+        // shared endpoints (Perspective included, projected).
+        this.renderObjectCleaveOverlay();
       }
       if (detail.kind === 'inset') {
         this.el.style.cursor = store.insetArmed ? 'ew-resize' : 'default';
@@ -153,11 +170,14 @@ export class Controller {
       }
       if (this.drag?.type === 'gizmo') this.cancelGizmoDrag();
       if (this.drag?.type === 'extrude') store.cancelExtrudeDrag();
+      if (this.drag?.type === 'cleave') store.setCleaveObjectDrag(null);
       this.clearDragSnapMarker();
       this.drag = null;
       this.marqueeEl.hidden = true;
       if (store.cleaveArmed && store.mode === 'face') {
         this.renderFaceCleaveOverlay();
+      } else if (store.cleaveArmed && store.mode === 'object') {
+        this.renderObjectCleaveOverlay();
       } else this.clearCleaveOverlay();
     });
     viewportEl.addEventListener('pointerleave', () => {
@@ -174,6 +194,13 @@ export class Controller {
         this.updateCleaveSnapStatus(null);
         this.renderFaceCleaveOverlay();
       }
+      if (store.cleaveArmed && store.mode === 'object'
+        && this.objectCleavePointer) {
+        // This pane owned the hover dot: withdraw it everywhere.
+        this.objectCleavePointer = null;
+        store.setCleaveObjectPreview(null);
+        this.updateObjectCleaveStatus(null);
+      }
     });
     viewportEl.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     viewportEl.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -183,6 +210,10 @@ export class Controller {
       if (e.key === 'Shift' && this.cleavePointer) {
         this.cleavePointer.shiftKey = false;
         this.refreshFaceCleaveOverlay();
+      }
+      if (e.key === 'Shift' && this.objectCleavePointer) {
+        this.objectCleavePointer.shiftKey = false;
+        this.refreshObjectCleave();
       }
     });
     // Losing focus mid-Space-drag must not leave pan stuck on.
@@ -198,6 +229,7 @@ export class Controller {
       [this.cleaveGuideEl, this.cleaveSnapSourceEl]);
     this.cleaveGhost = null;
     this.cleavePointer = null;
+    this.objectCleavePointer = null;
   }
 
   // --- drag snap marker ---------------------------------------------------------
@@ -266,6 +298,7 @@ export class Controller {
     this.view.rebuildOverlay();
     this.view.requestRender();
     this.refreshFaceCleaveOverlay();
+    this.refreshObjectCleave();
   }
 
   // Frame the selection (objects/groups/elements/reference) when
@@ -281,6 +314,7 @@ export class Controller {
     this.view.rebuildGrid();
     this.view.requestRender();
     this.refreshFaceCleaveOverlay();
+    this.refreshObjectCleave();
     if (announce) {
       this.store.setStatus(framedSelection ? 'Framed selection' : 'Framed scene');
     }
@@ -424,62 +458,226 @@ export class Controller {
     return this.rig.center.clone().add(delta).toArray();
   }
 
-  // Projected vertices of every pickable object, for Shift snap.
-  // Occlusion-consistent: Solids/Rendered snap only to directly
-  // visible vertices; Wireframe snaps through.
-  cleaveSnapCandidates() {
+  // Projected snap points of the SELECTED object(s) (groups
+  // expanded): every vertex and every edge midpoint (50%).
+  // Occlusion-consistent like picking: Solids/Rendered snap only
+  // to directly visible points (a back corner/midpoint behind
+  // the solid never wins); Wireframe snaps through. A pure mask
+  // undrawn in a Rendered pane is excluded with the pickables.
+  // Cached per camera/selection — pointermove streams would
+  // otherwise re-project and re-raycast the whole selection.
+  objectCleaveSnapCandidates() {
+    const { store } = this;
+    const key = JSON.stringify([
+      store.selection.nodes, this.view.renderMode, this.rig.view,
+      this.rig.center.toArray(), this.rig.frustumHeight,
+      this.rig.aspect, this.view.width, this.view.height,
+    ]);
+    if (this.objectCleaveCandidatesCache?.key === key) {
+      return this.objectCleaveCandidatesCache.candidates;
+    }
+    const pickable = new Set(this.view.pickableObjectIds());
     const candidates = [];
-    for (const nodeId of this.view.pickableObjectIds()) {
-      for (const point of this.view.worldVertices(nodeId)) {
-        if (!this.view.isPointVisible(point, nodeId)) continue;
+    const ids = cleavableObjectIds(store.scene, store.selection.nodes)
+      .filter((id) => pickable.has(id));
+    for (const nodeId of ids) {
+      const node = store.scene.nodes[nodeId];
+      const verts = this.view.worldVertices(nodeId);
+      verts.forEach((point, index) => {
         const screen = this.view.project(point);
-        candidates.push({ x: screen.x, y: screen.y, world: point.toArray() });
+        if (screen.behind) return;
+        if (!this.view.isPointVisible(point, nodeId)) return;
+        candidates.push({
+          kind: 'vertex',
+          x: screen.x,
+          y: screen.y,
+          world: point.toArray(),
+          nodeId,
+          index,
+          label: `vertex ${index} of ${node.name}`,
+        });
+      });
+      for (const [a, b] of edgesOf(node.mesh)) {
+        const point = verts[a].clone().add(verts[b]).multiplyScalar(0.5);
+        const screen = this.view.project(point);
+        if (screen.behind) continue;
+        if (!this.view.isPointVisible(point, nodeId)) continue;
+        candidates.push({
+          kind: 'midpoint',
+          x: screen.x,
+          y: screen.y,
+          world: point.toArray(),
+          nodeId,
+          edge: [a, b],
+          label: `midpoint of edge ${a}–${b} of ${node.name}`,
+        });
       }
     }
+    // Coincident front/back points (Wireframe sees both) tie on
+    // screen distance in the solver; nearest-camera first makes
+    // the visible one win the tie and get named.
+    const cameraPos = this.rig.camera.position;
+    candidates.sort((a, b) => (
+      cameraPos.distanceTo(new THREE.Vector3(...a.world))
+      - cameraPos.distanceTo(new THREE.Vector3(...b.world))
+    ));
+    this.objectCleaveCandidatesCache = { key, candidates };
     return candidates;
   }
 
-  // Snapped world endpoints of the current cleave drag. Both ends
-  // re-snap on every move, so pressing/releasing Shift mid-drag
-  // switches the whole line between vertex snap and grid snap.
-  cleaveEndpoints(shiftKey) {
-    const { drag, store } = this;
-    const candidates = shiftKey ? this.cleaveSnapCandidates() : [];
-    const snap = (px, py) => snapCleaveEndpoint(this.viewPlanePoint(px, py), {
+  // One snapped object-cleave endpoint for a pane pixel:
+  // vertex (14px) > edge midpoint (12px) > Shift alignment >
+  // grid > free (resolveObjectCleaveEndpoint). No Shift needed
+  // for vertex/midpoint snap any more.
+  objectCleaveEndpoint(px, py, shiftKey) {
+    const { store } = this;
+    return resolveObjectCleaveEndpoint(this.viewPlanePoint(px, py), {
+      px,
+      py,
+      candidates: this.objectCleaveSnapCandidates(),
       axes: [this.rig.def.uAxis, this.rig.def.vAxis],
       cell: store.grid.cell,
       gridSnap: store.grid.snap,
       shiftKey,
-      candidate: nearestVertexSnap(px, py, candidates),
     });
-    return [
-      snap(drag.startPx, drag.startPy),
-      snap(drag.px, drag.py),
-    ];
   }
 
-  updateCleaveOverlay(shiftKey) {
-    const points = this.cleaveEndpoints(shiftKey).map((world) => (
-      this.view.project(new THREE.Vector3(...world))
-    ));
+  updateObjectCleaveStatus(endpoint) {
+    const { store } = this;
+    const text = objectCleaveSnapStatus(endpoint);
+    if (store.status !== text) store.setStatus(text);
+  }
+
+  // Hover preview: one dot where the cleave would begin, snapped
+  // live under the cursor, published for every pane.
+  publishObjectCleavePreview(px, py, shiftKey) {
+    this.objectCleavePointer = { px, py, shiftKey };
+    const endpoint = this.objectCleaveEndpoint(px, py, shiftKey);
+    this.store.setCleaveObjectPreview(endpoint);
+    this.updateObjectCleaveStatus(endpoint);
+    this.renderObjectCleaveOverlay();
+  }
+
+  // Publish the drag's start/end endpoints (both snapped; the
+  // start re-snaps too, so pressing Shift mid-drag can
+  // alignment-snap either end) for every pane, and name the end
+  // snap in the status bar.
+  publishObjectCleaveDrag() {
+    const { drag, store } = this;
+    if (drag?.type !== 'cleave' || !store.cleaveArmed) return;
+    drag.startEndpoint = this.objectCleaveEndpoint(
+      drag.startPx, drag.startPy, drag.shiftKey,
+    );
+    drag.endEndpoint = this.objectCleaveEndpoint(
+      drag.px, drag.py, drag.shiftKey,
+    );
+    this.store.setCleaveObjectDrag({
+      start: drag.startEndpoint, end: drag.endEndpoint,
+    });
+    this.updateObjectCleaveStatus(drag.endEndpoint);
+    this.renderObjectCleaveOverlay();
+  }
+
+  // Recompute hover/drag endpoints after Shift or camera moves
+  // so the dots stay glued to their snap points under a
+  // stationary cursor; panes without the pointer just re-project
+  // the shared endpoints.
+  refreshObjectCleave() {
+    const { store } = this;
+    if (!store.cleaveArmed || store.mode !== 'object') return;
+    if (this.drag?.type === 'cleave') {
+      this.drag.shiftKey = this.objectCleavePointer?.shiftKey
+        ?? this.drag.shiftKey;
+      this.publishObjectCleaveDrag();
+    } else if (this.objectCleavePointer && this.rig.isOrtho) {
+      const { px, py, shiftKey } = this.objectCleavePointer;
+      this.publishObjectCleavePreview(px, py, shiftKey);
+    } else {
+      this.renderObjectCleaveOverlay();
+    }
+  }
+
+  // Draw the shared object-cleave endpoints in THIS pane: hover
+  // dot before the drag, start dot + end dot + line during it.
+  // Marker per snap kind — vertex solid accent, midpoint solid
+  // green, alignment cyan, grid/free hollow — dimmed where the
+  // snapped point is on the far side of the solid in this pane.
+  renderObjectCleaveOverlay() {
+    const { store } = this;
+    const drag = store.cleaveObjectDrag;
+    const endpoints = drag
+      ? [drag.start, drag.end]
+      : (store.cleaveObjectPreview ? [store.cleaveObjectPreview] : []);
+    const points = endpoints.map((endpoint) => {
+      const world = new THREE.Vector3(...endpoint.world);
+      const screen = this.view.project(world);
+      if (screen.behind) return null;
+      const nodeId = endpoint.snap?.nodeId;
+      return {
+        ...screen,
+        endpoint,
+        occluded: Boolean(nodeId)
+          && !this.view.isPointVisible(world, nodeId),
+      };
+    });
+    if (!points.some(Boolean)) {
+      hideCleaveOverlay(this.cleaveEl, this.cleaveLineEl, this.cleavePointEls,
+        [this.cleaveGuideEl, this.cleaveSnapSourceEl]);
+      return;
+    }
     showCleaveOverlay(this.cleaveEl);
-    this.cleaveGuideEl.style.display = 'none';
-    this.cleaveSnapSourceEl.style.display = 'none';
-    this.cleaveLineEl.style.display = '';
-    this.cleaveLineEl.setAttribute('class', 'cleave-line');
-    this.cleavePointEls.forEach((el) => {
-      el.style.display = '';
-      el.setAttribute('class', 'cleave-point');
-      el.setAttribute('r', '4');
+    this.cleavePointEls.forEach((el, i) => {
+      // A lone hover dot uses the end marker slot.
+      const point = points.length === 1
+        ? (i === 1 ? points[0] : null) : points[i];
+      el.style.display = point ? '' : 'none';
+      if (!point) return;
+      const kind = point.endpoint.snap?.kind ?? 'free';
+      const role = points.length === 1 ? 'cleave-hover'
+        : (i === 0 ? 'cleave-start' : 'cleave-end');
+      el.setAttribute('class',
+        `cleave-point ${role} cleave-snap-${kind}`
+        + (point.occluded ? ' cleave-occluded' : ''));
+      el.setAttribute('r', kind === 'vertex' || kind === 'midpoint' ? '6.5' : '5.5');
+      el.setAttribute('cx', point.x);
+      el.setAttribute('cy', point.y);
     });
-    this.cleaveLineEl.setAttribute('x1', points[0].x);
-    this.cleaveLineEl.setAttribute('y1', points[0].y);
-    this.cleaveLineEl.setAttribute('x2', points[1].x);
-    this.cleaveLineEl.setAttribute('y2', points[1].y);
-    points.forEach((point, i) => {
-      this.cleavePointEls[i].setAttribute('cx', point.x);
-      this.cleavePointEls[i].setAttribute('cy', point.y);
-    });
+    if (points.length === 2 && points[0] && points[1]) {
+      this.cleaveLineEl.style.display = '';
+      this.cleaveLineEl.setAttribute('class', 'cleave-line');
+      this.cleaveLineEl.setAttribute('x1', points[0].x);
+      this.cleaveLineEl.setAttribute('y1', points[0].y);
+      this.cleaveLineEl.setAttribute('x2', points[1].x);
+      this.cleaveLineEl.setAttribute('y2', points[1].y);
+    } else {
+      this.cleaveLineEl.style.display = 'none';
+    }
+    // Shift alignment guide: endpoint -> source vertex (end
+    // preferred, then start/hover).
+    const guideIndex = [points.length - 1, 0].find((i) => (
+      points[i]?.endpoint.snap?.kind === 'alignment'
+    ));
+    let source = null;
+    if (guideIndex !== undefined && points[guideIndex]) {
+      const projected = this.view.project(new THREE.Vector3(
+        ...points[guideIndex].endpoint.snap.sourceWorld,
+      ));
+      if (!projected.behind) source = projected;
+    }
+    if (source) {
+      const point = points[guideIndex];
+      this.cleaveGuideEl.style.display = '';
+      this.cleaveGuideEl.setAttribute('x1', point.x);
+      this.cleaveGuideEl.setAttribute('y1', point.y);
+      this.cleaveGuideEl.setAttribute('x2', source.x);
+      this.cleaveGuideEl.setAttribute('y2', source.y);
+      this.cleaveSnapSourceEl.style.display = '';
+      this.cleaveSnapSourceEl.setAttribute('cx', source.x);
+      this.cleaveSnapSourceEl.setAttribute('cy', source.y);
+    } else {
+      this.cleaveGuideEl.style.display = 'none';
+      this.cleaveSnapSourceEl.style.display = 'none';
+    }
   }
 
   // --- two-point face cleave ------------------------------------------------------
@@ -1060,10 +1258,19 @@ export class Controller {
         this.store.setStatus('Cleave needs an orthographic view');
         return;
       }
+      this.objectCleavePointer = { px, py, shiftKey: event.shiftKey };
+      this.store.setCleaveObjectPreview(null);
       this.drag = {
-        type: 'cleave', startPx: px, startPy: py, px, py,
+        type: 'cleave',
+        startPx: px,
+        startPy: py,
+        px,
+        py,
+        shiftKey: event.shiftKey,
       };
-      this.updateCleaveOverlay(event.shiftKey);
+      // Start dot (snapped) + end dot under the cursor, in
+      // every pane, from the first press.
+      this.publishObjectCleaveDrag();
       return;
     }
 
@@ -1358,6 +1565,11 @@ export class Controller {
           this.publishFaceCleaveGhost(
             this.faceCleaveGhost(px, py, event.shiftKey),
           );
+        } else if (store.mode === 'object' && this.rig.isOrtho) {
+          // Hover dot: where the cleave would begin, snapped to
+          // a vertex / edge midpoint / grid under the cursor.
+          const { px, py } = this.view.ndcFromEvent(event);
+          this.publishObjectCleavePreview(px, py, event.shiftKey);
         }
         return;
       }
@@ -1379,7 +1591,9 @@ export class Controller {
       const { px, py } = this.view.ndcFromEvent(event);
       drag.px = px;
       drag.py = py;
-      this.updateCleaveOverlay(event.shiftKey);
+      drag.shiftKey = event.shiftKey;
+      this.objectCleavePointer = { px, py, shiftKey: event.shiftKey };
+      this.publishObjectCleaveDrag();
       return;
     }
     if (drag.type === 'marquee') {
@@ -1405,6 +1619,7 @@ export class Controller {
       this.view.rebuildGrid();
       this.view.requestRender();
       this.refreshFaceCleaveOverlay();
+      this.refreshObjectCleave();
       return;
     }
     if (drag.type === 'orbit') {
@@ -1413,6 +1628,7 @@ export class Controller {
       drag.lastY = event.clientY;
       this.view.requestRender();
       this.refreshFaceCleaveOverlay();
+      this.refreshObjectCleave();
       return;
     }
 
@@ -1495,16 +1711,29 @@ export class Controller {
       return;
     }
     if (drag?.type === 'cleave') {
-      this.clearCleaveOverlay();
+      // Final re-snap at the release pixel/Shift state, then cut
+      // through exactly the snapped start/end dots shown.
+      if (event) {
+        const { px, py } = this.view.ndcFromEvent(event);
+        drag.px = px;
+        drag.py = py;
+        drag.shiftKey = event.shiftKey;
+      }
+      this.publishObjectCleaveDrag();
+      const { startEndpoint, endEndpoint } = drag;
       const lengthPx = Math.hypot(drag.px - drag.startPx, drag.py - drag.startPy);
-      if (lengthPx < 4) {
+      this.clearCleaveOverlay();
+      if (!store.cleaveArmed || !startEndpoint || !endEndpoint) {
+        // Cancelled mid-drag (Escape/right-click): no cut.
+      } else if (lengthPx < 4) {
         store.disarmCleave();
         store.setStatus('Cleave cancelled');
       } else {
-        const [a, b] = this.cleaveEndpoints(event?.shiftKey);
         const outDir = new THREE.Vector3(...this.rig.def.u)
           .cross(new THREE.Vector3(...this.rig.def.v)).toArray();
-        store.cleaveWithPlane(cleavePlaneFromLine(a, b, outDir));
+        store.cleaveWithPlane(cleavePlaneFromLine(
+          startEndpoint.world, endEndpoint.world, outDir,
+        ));
       }
       this.drag = null;
       return;
@@ -1572,6 +1801,11 @@ export class Controller {
     if (event.key === 'Shift' && this.cleavePointer) {
       this.cleavePointer.shiftKey = true;
       this.refreshFaceCleaveOverlay();
+      return;
+    }
+    if (event.key === 'Shift' && this.objectCleavePointer) {
+      this.objectCleavePointer.shiftKey = true;
+      this.refreshObjectCleave();
       return;
     }
     // Four controllers listen on window; only the active pane's acts.

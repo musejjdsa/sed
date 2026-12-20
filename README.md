@@ -136,7 +136,7 @@ directly visible faces, edges and vertices can be hovered or
 selected — anything hidden behind an object surface is not
 pickable (a cube's back corners can't be grabbed from the front,
 and their vertex dots aren't drawn). Marquee selection and
-cleave's ghost vertex and Shift vertex-snap follow the same rule in those panes;
+cleave's ghost vertex and object-cleave vertex/midpoint snap follow the same rule in those panes;
 Wireframe sweeps and snaps through everything. The one exception
 is a mask ghosting translucent in a Solids pane: it stays visible
 and pickable through its target. Hover and selection read differently:
@@ -283,7 +283,18 @@ an orthographic pane and each selected object is cut into two objects
 along the line's plane, keeping both halves (the piece left of the
 drag direction is selected, ready to move or delete — cleave a corner
 off and delete it); the Perspective pane refuses there, since the grid
-must be aligned to the view. Escape or right-click cancels. Object
+must be aligned to the view. A hover dot shows where the cleave would
+begin, and during the drag start/end dots plus the line between them
+draw in every pane (dimmed where a snapped point is on the far side
+of the solid in that view). Both endpoints snap to the selected
+object(s): a visible vertex within 14px wins (solid accent dot), then
+an edge midpoint — exactly 50% — within 12px (solid green dot), then
+grid snap (hollow dot); the status bar names the snap
+(`Snap vertex 6 of Box A`, `Snap midpoint of edge 6–7 of Box A`).
+Hold Shift for alignment snap below those: one endpoint coordinate
+takes a vertex's matching X/Y/Z, with a cyan guide to that vertex.
+Release cuts through exactly the snapped dots shown. Escape or
+right-click cancels. Object
 halves are polygon-clipped against the plane, so untouched faces
 stay quads and only the cut gains a cap face (CSG remains a
 fallback for meshes clipping can't handle cleanly); a mask's halves both

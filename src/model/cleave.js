@@ -39,32 +39,99 @@ export const cleavePlaneFromLine = (a, b, outDir) => {
 // of the drag / cleaved-off side).
 export const planeDistance = (plane, point) => dot(plane.normal, point) - plane.w;
 
-// Nearest projected-vertex candidate within `thresholdPx` of a pane
-// pixel, or null. Candidates are { x, y, world } in pane pixels;
-// this is JED's Shift = snap-to-vertices.
-export const nearestVertexSnap = (px, py, candidates, thresholdPx = 24) => {
-  let best = null;
-  for (const candidate of candidates ?? []) {
-    const dist = Math.hypot(candidate.x - px, candidate.y - py);
-    if (dist <= thresholdPx && (!best || dist < best.dist)) {
-      best = { ...candidate, dist };
+// Object-cleave endpoint snap. Candidates are projected snap
+// points from the selected object(s): { kind: 'vertex' |
+// 'midpoint', x, y, world, label, nodeId?, index?, edge? } in
+// pane pixels (the caller applies occlusion, so only visible
+// vertices/midpoints arrive). Priority is deliberate and does
+// not need Shift any more: a vertex within 14px wins, then an
+// edge midpoint (exactly 50%) within 12px, then — Shift only —
+// alignment: one in-plane coordinate takes a vertex's matching
+// coordinate when the cursor is within 12px of that vertex's
+// screen row/column (the other coordinate stays free, as Shift
+// endpoints always have). Grid snap is the fallback; with it
+// off the endpoint is free. Returns { world, snap } where snap
+// names the kind for the marker/status: 'vertex' | 'midpoint' |
+// 'alignment' | 'grid' | 'free'.
+export const resolveObjectCleaveEndpoint = (point, {
+  px, py, candidates = [], axes = null, cell = 1,
+  gridSnap = true, shiftKey = false,
+  vertexThresholdPx = 14, midpointThresholdPx = 12,
+  alignmentThresholdPx = 12,
+} = {}) => {
+  const nearest = (kind, thresholdPx) => {
+    let best = null;
+    for (const candidate of candidates) {
+      if (candidate.kind !== kind || !candidate.world) continue;
+      const dist = Math.hypot(candidate.x - px, candidate.y - py);
+      if (dist <= thresholdPx && (!best || dist < best.dist)) {
+        best = { ...candidate, dist };
+      }
     }
+    return best;
+  };
+  const vertex = nearest('vertex', vertexThresholdPx);
+  if (vertex) return { world: [...vertex.world], snap: vertex };
+  const midpoint = nearest('midpoint', midpointThresholdPx);
+  if (midpoint) return { world: [...midpoint.world], snap: midpoint };
+  if (shiftKey && axes?.length === 2) {
+    // Alignment: nearest vertex row/column. Screen x is the
+    // u-axis coordinate and screen y the v-axis one (sign flips
+    // in Rear/Left/Top views don't matter — matching the screen
+    // coordinate matches the world coordinate).
+    let best = null;
+    for (const candidate of candidates) {
+      if (candidate.kind !== 'vertex' || !candidate.world) continue;
+      const options = [
+        { axis: axes[0], dist: Math.abs(candidate.x - px) },
+        { axis: axes[1], dist: Math.abs(candidate.y - py) },
+      ];
+      for (const option of options) {
+        if (option.dist > alignmentThresholdPx) continue;
+        if (!best || option.dist < best.dist) {
+          best = { ...option, candidate };
+        }
+      }
+    }
+    if (best) {
+      const world = [...point];
+      world[best.axis] = best.candidate.world[best.axis];
+      return {
+        world,
+        snap: {
+          kind: 'alignment',
+          axis: best.axis,
+          value: best.candidate.world[best.axis],
+          label: best.candidate.label,
+          nodeId: best.candidate.nodeId,
+          index: best.candidate.index,
+          sourceWorld: [...best.candidate.world],
+          dist: best.dist,
+        },
+      };
+    }
+    return { world: [...point], snap: { kind: 'free', label: 'free' } };
   }
-  return best;
+  if (gridSnap && axes && cell > 0) {
+    return {
+      world: snapInPlane(point, axes, cell),
+      snap: { kind: 'grid', label: 'grid' },
+    };
+  }
+  return { world: [...point], snap: { kind: 'free', label: 'free' } };
 };
 
-// Snap one cleave endpoint. Shift held: nearest vertex projection
-// wins (its world point is used verbatim). Otherwise the in-plane
-// coordinates snap to grid points when grid snapping is on.
-// `point` is the unsnapped world point in the view plane, `axes`
-// the two world axes spanning that plane, `candidate` the
-// nearestVertexSnap result (or null).
-export const snapCleaveEndpoint = (point, {
-  axes, cell, gridSnap = true, shiftKey = false, candidate = null,
-} = {}) => {
-  if (shiftKey && candidate?.world) return [...candidate.world];
-  if (gridSnap && axes && cell > 0) return snapInPlane(point, axes, cell);
-  return [...point];
+// Status text for a snapped object-cleave endpoint.
+export const objectCleaveSnapStatus = (endpoint) => {
+  const snap = endpoint?.snap;
+  if (!snap) return 'Cleave: drag a line across the selection';
+  if (snap.kind === 'alignment') {
+    const value = Number(snap.value.toFixed(6));
+    return `Snap ${'XYZ'[snap.axis]} = ${value} (${snap.label})`;
+  }
+  if (snap.kind === 'grid') return 'Snap grid';
+  if (snap.kind === 'free') return 'Cleave: drag a line across the selection';
+  return `Snap ${snap.label}`;
 };
 
 // --- two-point face cleave --------------------------------------------------
