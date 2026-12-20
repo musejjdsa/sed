@@ -48,6 +48,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   operations.js             snap math, split/cleave face, edge dissolve,
                             face delete, extrude, inset, weld, pull vertices
   cleave.js                 cleave plane/ghost-edge math, polygon clip, snap
+  drag-snap.js              vertex-based drag grid snapping (tested)
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
   materials.js              material library + assignment rules (tested)
@@ -240,8 +241,8 @@ squares and a centre free-move handle; Rotate has axis rings;
 Scale has axis cube tips, plane squares and a centre uniform
 handle (drag up/down). Applies to objects, groups, element sets
 and single elements about their combined centroid; reference
-planes move/rotate but size by Width. Grid snap applies as drag
-increments (move = grid cell, rotate = 15°, scale = 0.1). Hover
+planes move/rotate but size by Width. Grid snap on Move is
+vertex-based (below); rotate snaps 15°, scale 0.1. Hover
 highlights the handle, the status bar reads the axis and amount
 while dragging, Escape cancels the drag restoring the scene, and
 each drag is one undo step. Clicking elsewhere still selects
@@ -321,8 +322,18 @@ radius multiplier, default 1 = diameter ~2x the selection —
 feather start, opacity, and an optional spotlight colour
 override); it live-applies and persists the same way, and closes
 with the ✕, Escape, or a backdrop click. With
-snapping on, dragged vertices/edges/objects land on grid points of
-the pane's ortho view; axis lines are coloured X red, Y green,
+snapping on, dragging snaps by the selection's nearest vertex:
+every vertex of the dragged object/group/element set is a snap
+candidate, and the smallest correction (within 0.35 cell) that
+puts one exactly on a grid intersection of the drag plane wins —
+so a cube in Top view clicks onto the grid by its corner even
+when its centre is at a half-cell offset. The centroid is the
+fallback when no vertex is close. A green ring marks the snapped
+vertex/grid point and the status bar names it. This applies to
+object/element drags in ortho panes, Perspective ground-plane
+object drags, and the Move gizmo (axis handles snap the nearest
+vertex coordinate to a grid plane). Snap off = free drag; the
+grid itself never moves. Axis lines are coloured X red, Y green,
 Z blue.
 
 Objects: Add Box (`B`), Sphere (`P`), Cylinder (`Y`) — all editable

@@ -375,6 +375,121 @@ export const nodeCentroidWorld = (scene, id) => (
   ?? (scene.nodes[id] ? worldPosition(scene, id) : null)
 );
 
+// --- Drag snap candidates -----------------------------------------------------
+// Snap points for vertex-based drag snapping (src/model/drag-snap.js):
+// every world vertex of the dragged selection, node origins and
+// reference-plane corners as regular candidates, plus the centroid
+// marked `fallback` (eligible beyond the snap threshold, so a drag
+// always lands on the grid by *something*). Labels name the point
+// for the status bar ("vertex 3 of Box A").
+
+const vertexSnapCandidates = (scene, targets) => {
+  const candidates = [];
+  for (const { nodeId, indices } of dedupeTargets(targets)) {
+    const node = scene.nodes[nodeId];
+    if (node?.kind !== 'object') continue;
+    const matrix = worldMatrix(scene, nodeId);
+    for (const index of indices) {
+      const vertex = node.mesh?.vertices?.[index];
+      if (!vertex) continue;
+      candidates.push({
+        point: transformPoint(matrix, vertex),
+        kind: 'vertex',
+        label: `vertex ${index} of ${node.name}`,
+        nodeId,
+        index,
+      });
+    }
+  }
+  return candidates;
+};
+
+const referenceSnapCandidates = (scene, id) => {
+  const node = scene.nodes[id];
+  if (node?.kind !== 'reference') return [];
+  const matrix = worldMatrix(scene, id);
+  const halfWidth = Math.abs(node.width ?? 0) / 2;
+  const halfHeight = Math.abs(referenceHeight(node) || 0) / 2;
+  return [
+    [-halfWidth, -halfHeight], [halfWidth, -halfHeight],
+    [halfWidth, halfHeight], [-halfWidth, halfHeight],
+  ].map(([x, y]) => ({
+    point: transformPoint(matrix, [x, y, 0]),
+    kind: 'corner',
+    label: `corner of ${node.name}`,
+    nodeId: id,
+    index: null,
+  }));
+};
+
+const centroidFallback = (point) => (point ? [{
+  point: [...point],
+  kind: 'centroid',
+  label: 'centroid',
+  nodeId: null,
+  index: null,
+  fallback: true,
+}] : []);
+
+// Element drag: the selected elements' vertices + their centroid.
+export const snapCandidatesForTargets = (scene, targets, centroid = null) => [
+  ...vertexSnapCandidates(scene, targets),
+  ...centroidFallback(centroid ?? targetsCentroidWorld(scene, targets)),
+];
+
+// Node drag: descendant objects' vertices, reference corners,
+// each dragged node's origin, + the combined centroid (of the
+// vertices, or of the origins when there are no vertices).
+export const snapCandidatesForNodes = (scene, ids, centroid = null) => {
+  const targets = (ids ?? []).flatMap((id) => nodeVertexTargets(scene, id));
+  const candidates = vertexSnapCandidates(scene, targets);
+  const origins = [];
+  for (const id of ids ?? []) {
+    const node = scene.nodes[id];
+    if (!node) continue;
+    const point = worldPosition(scene, id);
+    origins.push(point);
+    candidates.push({
+      point,
+      kind: 'origin',
+      label: `origin of ${node.name}`,
+      nodeId: id,
+      index: null,
+    });
+    const referenceIds = node.kind === 'reference'
+      ? [id]
+      : descendantsOf(scene, id)
+        .filter((childId) => scene.nodes[childId]?.kind === 'reference');
+    for (const referenceId of referenceIds) {
+      candidates.push(...referenceSnapCandidates(scene, referenceId));
+    }
+  }
+  const centre = centroid ?? targetsCentroidWorld(scene, targets)
+    ?? (origins.length
+      ? [0, 1, 2].map((axis) => origins.reduce(
+        (sum, point) => sum + point[axis], 0,
+      ) / origins.length)
+      : null);
+  return [...candidates, ...centroidFallback(centre)];
+};
+
+// Gizmo drag: whatever the selection is (elements or nodes),
+// with the gizmo centroid as the fallback point. Locked
+// reference planes don't move under the gizmo, so their corners
+// are not snap candidates either.
+export const snapCandidatesForSelection = (scene, selection, centroid = null) => {
+  if (selection?.elements?.length) {
+    return snapCandidatesForTargets(
+      scene, elementTargets(scene, selection.elements), centroid,
+    );
+  }
+  const ids = (selection?.nodes ?? []).filter((id) => {
+    const node = scene.nodes[id];
+    return node && !(node.kind === 'reference' && node.locked);
+  });
+  return snapCandidatesForNodes(scene, ids, centroid);
+};
+
 // --- World-space bounds (Frame) ----------------------------------------------
 // Bounds are plain { min:[x,y,z], max:[x,y,z] } so the model layer
 // stays Three-free and unit-testable; ThreeView converts to Box3.
