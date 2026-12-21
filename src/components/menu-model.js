@@ -90,6 +90,10 @@ export const buildMenus = (state) => [
         kind: 'checkbox', checked: state.snap,
       }),
       sep(),
+      item('toggle-diagnostics', 'Diagnostics', {
+        kind: 'checkbox', checked: state.diagnosticsOpen,
+      }),
+      sep(),
       item('layout-reset', 'Reset Layout'),
     ],
   },
@@ -162,5 +166,6 @@ export const menuStateFromStore = (store) => {
     showGrid: store.grid.show !== false,
     snap: store.grid.snap,
     spotlightGrid: Boolean(store.spotlightGrid),
+    diagnosticsOpen: Boolean(store.diagnosticsOpen),
   };
 };

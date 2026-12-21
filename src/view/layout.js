@@ -13,6 +13,7 @@
 
 import { DEFAULT_RENDER_MODES, normalizeRenderModes } from './render-modes.js';
 import { normalizeGridSettings } from './grid-settings.js';
+import { normalizeDiagnosticSettings } from '../app/diagnostics.js';
 
 export const PANE_COUNT = 4;
 export const LARGE_PANE = 3;
@@ -39,6 +40,9 @@ export const DEFAULT_LAYOUT = Object.freeze({
   spotlightGrid: false,
   // Grid presentation settings (grid-settings.js).
   gridSettings: Object.freeze(normalizeGridSettings(null)),
+  // Diagnostics log settings (app/diagnostics.js): enabled +
+  // history size. Entries themselves are session-only.
+  diagnosticSettings: Object.freeze(normalizeDiagnosticSettings(null)),
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -127,6 +131,7 @@ export const normalizeLayout = (raw, validViews) => {
     gridVisible: [...DEFAULT_LAYOUT.gridVisible],
     spotlightGrid: DEFAULT_LAYOUT.spotlightGrid,
     gridSettings: normalizeGridSettings(null),
+    diagnosticSettings: normalizeDiagnosticSettings(null),
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -164,5 +169,8 @@ export const normalizeLayout = (raw, validViews) => {
     fallback.spotlightGrid = raw.spotlightGrid;
   }
   fallback.gridSettings = normalizeGridSettings(raw.gridSettings);
+  fallback.diagnosticSettings = normalizeDiagnosticSettings(
+    raw.diagnosticSettings,
+  );
   return fallback;
 };

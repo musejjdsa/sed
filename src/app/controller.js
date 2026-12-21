@@ -1733,7 +1733,11 @@ export class Controller {
           .cross(new THREE.Vector3(...this.rig.def.v)).toArray();
         store.cleaveWithPlane(cleavePlaneFromLine(
           startEndpoint.world, endEndpoint.world, outDir,
-        ));
+        ), {
+          start: startEndpoint,
+          end: endEndpoint,
+          view: this.rig.view,
+        });
       }
       this.drag = null;
       return;

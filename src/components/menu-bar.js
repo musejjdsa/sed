@@ -48,7 +48,7 @@ export class MenuBar extends HTMLElement {
     this.openIndex = -1;
     store.addEventListener('change', ({ detail }) => {
       if (['scene', 'selection', 'mode', 'history', 'grid', 'normals',
-        'cleave', 'inset'].includes(detail.kind)) this.render();
+        'cleave', 'inset', 'diagnostics'].includes(detail.kind)) this.render();
     });
     document.addEventListener('pointerdown', (event) => {
       if (this.openIndex >= 0 && !this.contains(event.target)) this.close();

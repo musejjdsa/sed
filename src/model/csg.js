@@ -102,17 +102,31 @@ const splitPolygon = (polygon, plane, coplanarFront, coplanarBack, front, back) 
   if (backVerts.length >= 3) back.push(new Polygon(backVerts, polygon.faceIndex, polygon.materialId));
 };
 
+// BSP recursion cap. Near-coplanar/degenerate split pieces can
+// otherwise re-split almost-identically forever (a cleave plane
+// through an existing vertex did exactly that: clip rejected,
+// CSG fallback recursed to a stack overflow). Past the cap the
+// remaining polygons are stored at the node un-split — an
+// approximate result instead of a crash. Legit trees for scene
+// meshes stay well under this (a sphere mask tree is ~285 deep).
+const MAX_BSP_DEPTH = 1024;
+
 class Node {
   constructor(polygons = []) {
     this.plane = null;
     this.front = null;
     this.back = null;
     this.polygons = [];
+    this.depth = 0;
     if (polygons.length) this.build(polygons);
   }
 
   build(polygons) {
     if (!polygons.length) return;
+    if (this.depth > MAX_BSP_DEPTH) {
+      this.polygons.push(...polygons);
+      return;
+    }
     if (!this.plane) {
       const seed = polygons.find((p) => p.plane);
       if (!seed) return;
@@ -124,18 +138,24 @@ class Node {
       splitPolygon(polygon, this.plane, this.polygons, this.polygons, front, back);
     }
     if (front.length) {
-      if (!this.front) this.front = new Node();
+      if (!this.front) {
+        this.front = new Node();
+        this.front.depth = this.depth + 1;
+      }
       this.front.build(front);
     }
     if (back.length) {
-      if (!this.back) this.back = new Node();
+      if (!this.back) {
+        this.back = new Node();
+        this.back.depth = this.depth + 1;
+      }
       this.back.build(back);
     }
   }
 
   // Polygons with the parts inside this solid removed.
   clipPolygons(polygons) {
-    if (!this.plane) return polygons.slice();
+    if (!this.plane || this.depth > MAX_BSP_DEPTH) return polygons.slice();
     let front = [];
     let back = [];
     for (const polygon of polygons) {

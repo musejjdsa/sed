@@ -45,7 +45,7 @@ export class PreferencesDialog extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (detail.kind !== 'grid' || !this._open) return;
+      if (!['grid', 'diagnostics'].includes(detail.kind) || !this._open) return;
       // Don't clobber the control being edited (the form updates
       // its own readouts); external changes (popover/menu) sync
       // when focus is elsewhere.
@@ -114,6 +114,27 @@ export class PreferencesDialog extends HTMLElement {
           <span class="prefs-theme-note">not yet available</span>
         </div>`;
     }
+    if (this._category === 'diagnostics') {
+      const cfg = store.diagnosticSettings;
+      return `
+        <sed-checkbox data-diag-enabled ${cfg.enabled ? 'checked' : ''}>
+          Record diagnostics
+        </sed-checkbox>
+        <label class="grid-pop-row"><span>History size (actions)</span>
+          <sed-input type="number" min="10" max="1000" step="10"
+            data-diag-history aria-label="Diagnostic history size"
+            value="${cfg.historySize}"></sed-input>
+        </label>
+        <div class="prefs-theme-note">
+          ${store.diagnostics.length} entr${store.diagnostics.length === 1 ? 'y' : 'ies'} recorded this session.
+          View &gt; Diagnostics shows the log; entries are not kept
+          between sessions.
+        </div>
+        <sed-button data-diag-clear-history
+          ${store.diagnostics.length ? '' : 'disabled'}>
+          Clear Diagnostic History
+        </sed-button>`;
+    }
     return gridSettingsFormHtml(store, { spotlightDetails: true });
   }
 
@@ -160,6 +181,26 @@ export class PreferencesDialog extends HTMLElement {
         )?.focus();
       });
     });
+    if (this._category === 'diagnostics') {
+      this.querySelector('[data-diag-enabled]')
+        ?.addEventListener('change', (event) => {
+          store.setDiagnosticSettings({ enabled: event.target.checked });
+        });
+      this.querySelector('[data-diag-history]')
+        ?.addEventListener('change', (event) => {
+          const value = Number.parseInt(event.target.value, 10);
+          if (Number.isInteger(value)) {
+            store.setDiagnosticSettings({ historySize: value });
+          }
+          event.target.value = store.diagnosticSettings.historySize;
+        });
+      this.querySelector('[data-diag-clear-history]')
+        ?.addEventListener('click', () => {
+          store.clearDiagnostics();
+          this.render();
+          this.querySelector('[data-prefs-category="diagnostics"]')?.focus();
+        });
+    }
     if (this._category === 'grid') {
       const content = this.querySelector('.prefs-content');
       wireGridSettingsForm(content, store, {
