@@ -159,6 +159,19 @@ export const snapValue = (value, increment) => (
   increment > 0 ? Math.round(value / increment) * increment : value
 );
 
+// Extrude-arrow snap increment: a tenth of the grid cell. Snapping
+// the drag distance to whole cells made post-extrude adjustment
+// drags under half a cell register as exactly zero (the arrow felt
+// dead in every pane); tenth-cell steps stay grid-aligned while
+// remaining responsive at the default 1m cell.
+export const extrudeArrowSnapIncrement = (cell) => (
+  cell > 0 ? cell / 10 : 0
+);
+
+export const snapExtrudeArrowDistance = (distance, cell, snap) => (
+  snap ? snapValue(distance, extrudeArrowSnapIncrement(cell)) : distance
+);
+
 // --- screen-space picking -----------------------------------------------------
 
 export const pointSegmentDistance2D = (px, py, a, b) => {
