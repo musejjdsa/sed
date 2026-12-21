@@ -222,8 +222,11 @@ bar icons). Hover highlights; click selects; drag pulls:
   its normal by the distance in the tool panel (negative = inward).
   An accent **extrude arrow** also appears at the selected face(s)'
   centroid along the (average) face normal: drag it to push/pull a
-  live extrusion (grid snap applies, negative pushes inward, release
-  commits as one undo step, Escape cancels). **Inset** (`I`, or the
+  live extrusion (tenth-cell grid snap, negative pushes inward,
+  release commits as one undo step, Escape cancels). After an
+  extrusion, dragging the arrow on the selected cap moves that cap
+  face along its normal, adjusting the existing extrusion instead
+  of stacking another layer. **Inset** (`I`, or the
   Face operations button) creates a coplanar frame ring inside the
   selected face(s) without extruding: drag horizontally to adjust the
   inset amount (or set the exact distance in the tool panel), click/

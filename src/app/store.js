@@ -104,6 +104,11 @@ export class Store extends EventTarget {
     // distance, snapshot, selection } or null. The arrow itself
     // shows whenever faces are selected in Face mode.
     this.extrudeDrag = null;
+    // Caps created by the most recent extrusion ({nodeId,index,ring}).
+    // While those caps stay selected, the arrow adjusts that
+    // extrusion by moving the cap ring along its normal instead of
+    // stacking another extrusion layer on every drag.
+    this.lastExtrusionCaps = [];
     this.cleaveArmed = false; // C / Cleave button arms the cleave tool
     this.cleaveFaceTarget = null; // {nodeId, index} captured at arm (Face mode)
     this.cleavePoint = null; // first placed edge point {a, b, t}, awaiting second
@@ -902,6 +907,7 @@ export class Store extends EventTarget {
         }
         return selected;
       });
+      this.rememberExtrusionCaps(caps);
       this.selectElements(caps);
       this.setStatus(
         `Extruded ${faces.length} face${faces.length === 1 ? '' : 's'} `
@@ -927,6 +933,44 @@ export class Store extends EventTarget {
     return [...byNode.entries()].map(([nodeId, indices]) => ({
       nodeId, indices,
     }));
+  }
+
+  rememberExtrusionCaps(caps) {
+    this.lastExtrusionCaps = caps.flatMap(({ nodeId, index }) => {
+      const ring = this.scene.nodes[nodeId]?.mesh?.faces[index];
+      return ring ? [{ nodeId, index, ring: [...ring] }] : [];
+    });
+  }
+
+  // Selected faces that are still the caps of the last extrusion
+  // (exact ring match, so undo/topology edits invalidate them), or
+  // null when the selection includes anything else. A subset of a
+  // multi-face extrusion may be adjusted on its own.
+  extrusionCapSelection() {
+    const faces = this.selection.elements.filter((el) => el.kind === 'face');
+    if (!faces.length || faces.length !== this.selection.elements.length) {
+      return null;
+    }
+    const caps = [];
+    for (const el of faces) {
+      const cap = this.lastExtrusionCaps.find(
+        (c) => c.nodeId === el.nodeId && c.index === el.index,
+      );
+      const ring = this.scene.nodes[el.nodeId]?.mesh?.faces[el.index];
+      if (!cap || !ring || ring.length !== cap.ring.length
+        || ring.some((vi, i) => vi !== cap.ring[i])) return null;
+      const matrix = worldMatrix(this.scene, el.nodeId);
+      const dir = transformDirection(
+        matrix, faceNormal(this.scene.nodes[el.nodeId].mesh, el.index),
+      );
+      const length = Math.hypot(...dir) || 1;
+      caps.push({
+        ...cap,
+        ring: [...ring],
+        normal: dir.map((c) => c / length),
+      });
+    }
+    return caps;
   }
 
   // Extrude arrow placement: average world centroid + average
@@ -971,11 +1015,17 @@ export class Store extends EventTarget {
   }
 
   // Begin an extrude-arrow drag: snapshot for preview rebuilds
-  // and Escape-cancel. Topology is created on first movement.
+  // and Escape-cancel. On a fresh face, topology is created on
+  // first movement; on the cap of the last extrusion, the drag
+  // moves that cap ring along its normal (adjusting the existing
+  // extrusion) so repeated push/pulls don't stack layers.
   beginExtrudeDrag() {
     const info = this.extrudeArrowInfo();
     if (!info || this.extrudeDrag) return null;
+    const caps = this.extrusionCapSelection();
     this.extrudeDrag = {
+      mode: caps ? 'move-cap' : 'extrude',
+      caps,
       targets: this.faceTargets(),
       centroid: info.centroid,
       normal: info.normal,
@@ -995,7 +1045,15 @@ export class Store extends EventTarget {
     if (!drag || !Number.isFinite(distance)) return false;
     const scene = JSON.parse(JSON.stringify(drag.snapshot));
     const caps = [];
-    if (distance !== 0) {
+    if (distance !== 0 && drag.mode === 'move-cap') {
+      for (const cap of drag.caps) {
+        const delta = cap.normal.map((c) => c * distance);
+        if (!moveTargetsWorld(scene, [{
+          nodeId: cap.nodeId, indices: cap.ring,
+        }], delta)) return false;
+        caps.push({ kind: 'face', nodeId: cap.nodeId, index: cap.index });
+      }
+    } else if (distance !== 0) {
       for (const { nodeId, indices } of drag.targets) {
         const result = extrudeFaces(scene.nodes[nodeId].mesh, indices, distance);
         if (!result) return false;
@@ -1014,7 +1072,8 @@ export class Store extends EventTarget {
     this.emit('extrude');
     this.applyingExtrudePreview = false;
     this.setStatus(
-      `Extrude ${distance >= 0 ? '+' : ''}${distance.toFixed(3)}m `
+      `${drag.mode === 'move-cap' ? 'Move cap face' : 'Extrude'} `
+      + `${distance >= 0 ? '+' : ''}${distance.toFixed(3)}m `
       + '— release commits, Escape cancels',
     );
     return true;
@@ -1033,7 +1092,12 @@ export class Store extends EventTarget {
       this.emit('selection');
       return null;
     }
-    this.extrudeDistance = distance;
+    if (drag.mode !== 'move-cap') {
+      this.extrudeDistance = distance;
+      this.rememberExtrusionCaps(
+        this.selection.elements.filter((el) => el.kind === 'face'),
+      );
+    }
     this.undoStack.push(serializeScene(snapshot));
     if (this.undoStack.length > 100) this.undoStack.shift();
     this.redoStack = [];
@@ -1043,13 +1107,16 @@ export class Store extends EventTarget {
     const count = drag.targets.reduce(
       (sum, target) => sum + target.indices.length, 0,
     );
-    this.setStatus(
-      `Extruded ${count} face${count === 1 ? '' : 's'} `
-      + `${distance >= 0 ? '+' : ''}${distance.toFixed(3)}m`,
-    );
+    const movingCap = drag.mode === 'move-cap';
+    this.setStatus(movingCap
+      ? `Moved cap face${count === 1 ? '' : 's'} `
+        + `${distance >= 0 ? '+' : ''}${distance.toFixed(3)}m along the normal`
+      : `Extruded ${count} face${count === 1 ? '' : 's'} `
+        + `${distance >= 0 ? '+' : ''}${distance.toFixed(3)}m`);
     this.recordDiagnostic('Extrude (arrow)', 'success',
-      `${count} face(s) by ${distance.toFixed(3)}m`);
-    return { distance, faces: count };
+      `${movingCap ? 'moved cap ' : ''}${count} face(s) `
+      + `by ${distance.toFixed(3)}m`);
+    return { distance, faces: count, mode: drag.mode };
   }
 
   cancelExtrudeDrag() {

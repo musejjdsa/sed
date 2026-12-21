@@ -11,6 +11,9 @@ import {
   insetFace, insetFaces, maxInsetAmount, extrudeFace,
 } from '../src/model/operations.js';
 import { Store } from '../src/app/store.js';
+import {
+  extrudeArrowSnapIncrement, snapExtrudeArrowDistance,
+} from '../src/view/gizmo.js';
 
 const close = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 const faceArea = (mesh, faceIndex) => {
@@ -263,4 +266,54 @@ test('inset then extrude arrow ready on inner face (window)', () => {
   store.commitExtrudeDrag();
   assert.ok(close(signedVolume(store.scene.nodes[box.id].mesh), 8 - 2.25 * 0.5));
   assert.ok(isWatertight(store.scene.nodes[box.id].mesh));
+});
+
+test('extrude arrow after X moves cap repeatedly without new layers', () => {
+  const { store, box } = faceStore();
+  store.setExtrudeDistance(1);
+  store.extrudeSelectedFace();
+  const mesh = () => store.scene.nodes[box.id].mesh;
+  assert.equal(mesh().faces.length, 10);
+  assert.ok(close(store.extrudeArrowInfo().centroid[2], 2));
+
+  // First adjustment drag: cap moves +0.5, topology unchanged.
+  assert.equal(store.beginExtrudeDrag().mode, 'move-cap');
+  store.setExtrudeDragDistance(0.5);
+  assert.equal(mesh().faces.length, 10);
+  assert.ok(close(store.extrudeArrowInfo().centroid[2], 2.5));
+  assert.equal(store.commitExtrudeDrag().mode, 'move-cap');
+  assert.equal(mesh().faces.length, 10);
+  assert.ok(close(signedVolume(mesh()), 8 + 4 * 1.5));
+  assert.match(store.diagnosticsText(), /moved cap 1 face\(s\) by 0\.500m/);
+
+  // Second adjustment drag inward still adjusts the same extrusion.
+  assert.equal(store.beginExtrudeDrag().mode, 'move-cap');
+  store.setExtrudeDragDistance(-0.25);
+  store.commitExtrudeDrag();
+  assert.equal(mesh().faces.length, 10);
+  assert.ok(close(store.extrudeArrowInfo().centroid[2], 2.25));
+  assert.ok(close(signedVolume(mesh()), 8 + 4 * 1.25));
+  assert.ok(isWatertight(mesh()));
+});
+
+test('extrude arrow created extrusion can be pulled back by arrow', () => {
+  const { store, box } = faceStore();
+  assert.equal(store.beginExtrudeDrag().mode, 'extrude');
+  store.setExtrudeDragDistance(1);
+  store.commitExtrudeDrag();
+  assert.equal(store.scene.nodes[box.id].mesh.faces.length, 10);
+  assert.equal(store.beginExtrudeDrag().mode, 'move-cap');
+  store.setExtrudeDragDistance(-0.4);
+  store.commitExtrudeDrag();
+  assert.equal(store.scene.nodes[box.id].mesh.faces.length, 10);
+  assert.ok(close(store.extrudeArrowInfo().centroid[2], 1.6));
+  assert.ok(close(signedVolume(store.scene.nodes[box.id].mesh), 8 + 4 * 0.6));
+});
+
+test('extrude arrow snap is tenth-cell, not whole-cell dead zone', () => {
+  assert.ok(close(extrudeArrowSnapIncrement(1), 0.1));
+  assert.ok(close(snapExtrudeArrowDistance(0.2, 1, true), 0.2));
+  assert.ok(close(snapExtrudeArrowDistance(0.24, 1, true), 0.2));
+  assert.ok(close(snapExtrudeArrowDistance(-0.26, 1, true), -0.3));
+  assert.ok(close(snapExtrudeArrowDistance(0.24, 1, false), 0.24));
 });

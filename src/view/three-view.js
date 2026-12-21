@@ -688,8 +688,8 @@ export class ThreeView {
     return { ...info, centre, normal, size, base, tip, screenBase, screenTip };
   }
 
-  // Arrow under a pane pixel: within 10px of the shaft or 14px
-  // of the tip. A normal pointing at the camera projects to a
+  // Arrow under a pane pixel: within 14px of the shaft/hub or
+  // 18px of the tip. A normal pointing at the camera projects to a
   // dot — the tip circle still picks it, and the controller's
   // axis math refuses the drag with a status note.
   pickExtrudeArrow(px, py) {
@@ -706,7 +706,11 @@ export class ThreeView {
       px - (a.x + ab[0] * t), py - (a.y + ab[1] * t),
     );
     const tipDistance = Math.hypot(px - b.x, py - b.y);
-    return shaftDistance <= 10 || tipDistance <= 14 ? layout : null;
+    const hubDistance = Math.hypot(
+      px - layout.screenBase.x, py - layout.screenBase.y,
+    );
+    return shaftDistance <= 14 || tipDistance <= 18 || hubDistance <= 14
+      ? layout : null;
   }
 
   // Accent arrow along the face normal (average for multi-face),
