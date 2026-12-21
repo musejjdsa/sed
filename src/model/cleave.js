@@ -694,7 +694,15 @@ export const clipMeshByPlane = (mesh, plane) => {
     }
     const original = signedVolume(mesh);
     const sum = signedVolume(negative.mesh) + signedVolume(positive.mesh);
-    if (Math.abs(sum - original) > Math.max(1e-9, Math.abs(original) * 1e-6)) {
+    // 1e-5 relative, not 1e-6: slightly non-planar input faces
+    // (vertices perturbed by earlier edits/exports) fan-triangulate
+    // differently in the original and the clipped halves, so the
+    // volume sum can differ by a few parts per million on a clean
+    // clip — Sampson's Box 2 cleave differed by 3.8e-6 absolute
+    // (1.05e-6 relative) with both halves watertight, and the
+    // rejection dropped into the CSG fallback. Watertightness
+    // above remains the strict structural check.
+    if (Math.abs(sum - original) > Math.max(1e-9, Math.abs(original) * 1e-5)) {
       return null;
     }
   }
