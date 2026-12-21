@@ -345,6 +345,14 @@ export const alignmentSnapEdgeParameter = ({
 // can't produce a clean result (caller may fall back to CSG).
 
 const CLIP_EPS = 1e-9;
+// Vertices this close to the plane count as ON it. Exported
+// coordinates are rounded to 6 decimals and a snapped cleave
+// endpoint can sit a few microns from the cap vertices it
+// geometrically lies on (Sampson's second Box 2 cleave: the
+// plane through vertex 11 left vertices 7/8 9.8e-6 off-plane,
+// and the resulting micron slivers failed the clip). 2e-5 m is
+// well below the 1e-4 weld epsilon and any deliberate feature.
+const PLANE_EPS = 2e-5;
 
 const newellNormal = (points) => {
   const n = [0, 0, 0];
@@ -409,7 +417,10 @@ export const clipMeshByPlane = (mesh, plane) => {
   if (!normal || !mesh?.vertices?.length || !mesh?.faces?.length) return null;
   // Re-express w for the unit normal.
   const unitPlane = { normal, w: plane.w / Math.hypot(...plane.normal) };
-  const distances = mesh.vertices.map((v) => planeDistance(unitPlane, v));
+  const distances = mesh.vertices.map((v) => {
+    const d = planeDistance(unitPlane, v);
+    return Math.abs(d) <= PLANE_EPS ? 0 : d;
+  });
   const hasPositive = distances.some((d) => d > CLIP_EPS);
   const hasNegative = distances.some((d) => d < -CLIP_EPS);
   if (!hasPositive || !hasNegative) return null; // miss or tangent

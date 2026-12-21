@@ -22,7 +22,9 @@ import { Store } from '../src/app/store.js';
 import { cleavePlaneFromLine, halfSpaceBoxMesh } from '../src/model/cleave.js';
 import { subtractMeshes } from '../src/model/csg.js';
 import { isWatertight, signedVolume } from '../src/model/mesh-data.js';
-import { cleaveObjects, meshInWorld } from '../src/model/scene-model.js';
+import {
+  cleaveObjects, deleteNode, meshInWorld, planeCrossesObjects,
+} from '../src/model/scene-model.js';
 import { normalizeLayout } from '../src/view/layout.js';
 import { VIEWS } from '../src/app/store.js';
 import { buildMenus, menuStateFromStore } from '../src/components/menu-model.js';
@@ -98,6 +100,46 @@ test('object cleave of Box 2 cleave top-center to bottom-right succeeds', () => 
     assert.ok(Math.abs(sum - original) < 1e-4,
       `volumes sum ${sum} vs original ${original}`);
   }
+});
+
+test('second cleave bottom-left to top-center cuts the remaining half', () => {
+  // Sampson's follow-up sequence: cleave top-center to
+  // bottom-right, delete the "cleave" piece, then cleave the
+  // remainder from bottom-left (vertex 2) to top-center
+  // (vertex 11). The second plane geometrically crosses the
+  // remaining solid (XZ line from (0.131, 0.714) to
+  // (0.565, -0.905) through both the upper footprint and the
+  // long lower body), but it contains the first cut's cap line
+  // x=0.565, z=-0.905 only to within 9.8e-6 — vertices 7/8 sat
+  // that far off-plane, the micron slivers they produced failed
+  // the clip, the CSG fallback produced nothing, and the store
+  // misreported it as "line missed the selection".
+  const scene = box2CleaveScene();
+  const first = cleaveObjects(scene, ['n6'],
+    cleavePlaneFromLine(TOP_CENTER, BOTTOM_RIGHT, [0, 1, 0]));
+  assert.ok(first);
+  deleteNode(scene, first.cleaved[0].newId);
+  const remaining = signedVolume(scene.nodes.n6.mesh);
+  assert.ok(Math.abs(remaining - 2.125728) < 1e-5,
+    `remaining volume ${remaining}`);
+
+  const start = [0.130682, 6.878629, 0.714424]; // vertex 2
+  const end = [0.565285, -0.871313, -0.904568]; // vertex 11
+  const plane = cleavePlaneFromLine(start, end, [0, 1, 0]);
+  assert.ok(planeCrossesObjects(scene, ['n6'], plane),
+    'plane crosses the remaining solid');
+  const result = cleaveObjects(scene, ['n6'], plane);
+  assert.ok(result, 'second cleave must cut, not miss');
+  const halves = [scene.nodes.n6, scene.nodes[result.cleaved[0].newId]];
+  for (const half of halves) {
+    assert.ok(isWatertight(half.mesh), `${half.name} watertight`);
+    assert.ok(signedVolume(half.mesh) > 0.1, 'both halves have volume');
+  }
+  const sum = halves.reduce(
+    (total, half) => total + signedVolume(half.mesh), 0,
+  );
+  assert.ok(Math.abs(sum - remaining) < 1e-4,
+    `volumes sum ${sum} vs remaining ${remaining}`);
 });
 
 test('CSG half-space fallback does not overflow on the same plane', () => {
