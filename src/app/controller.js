@@ -25,7 +25,8 @@ import { ClickCycle, mergeHoverCandidate } from '../view/picking.js';
 import { hideCleaveOverlay, showCleaveOverlay } from '../view/cleave-overlay.js';
 import {
   axisVector, rayAxisParam, rayPlanePoint, rotationAngleDelta,
-  scaleFactorFromDistances, snapValue,
+  scaleFactorFromDistances, snapValue, snapExtrudeArrowDistance,
+  extrudeArrowSnapIncrement,
 } from '../view/gizmo.js';
 import { elementKey, MODE_HINTS } from './store.js';
 import { navigationCursor, navigationDragType } from '../view/navigation.js';
@@ -185,6 +186,7 @@ export class Controller {
       this.hoverCandidate = null;
       this.view.setHover(null);
       this.view.setGizmoHover(null);
+      this.view.setExtrudeHover(false);
       if (store.cleaveArmed && store.mode === 'face' && this.cleavePointer) {
         // This pane owned the ghost: withdraw it everywhere;
         // the placed marker stays in all panes.
@@ -1195,9 +1197,16 @@ export class Controller {
           this.store.setStatus(
             'Face normal points at the camera — drag the arrow in another pane',
           );
+          this.store.recordDiagnostic('Extrude (arrow)', 'refused',
+            'face normal points at the camera in this pane');
           return;
         }
-        if (!this.store.beginExtrudeDrag()) return;
+        if (!this.store.beginExtrudeDrag()) {
+          this.store.setStatus('Extrude arrow unavailable for this selection');
+          this.store.recordDiagnostic('Extrude (arrow)', 'refused',
+            'arrow drag could not begin for the current selection/tool state');
+          return;
+        }
         this.drag = {
           type: 'extrude',
           centroid: arrow.centroid,
@@ -1206,6 +1215,7 @@ export class Controller {
           startX: event.clientX,
           startY: event.clientY,
           moved: false,
+          rawDistance: 0,
         };
         this.view.setExtrudeHover(true);
         this.view.setHover(null);
@@ -1506,8 +1516,10 @@ export class Controller {
         ray.origin, ray.dir, drag.centroid, drag.normal,
       );
       if (param === null) return;
-      let distance = param - drag.startParam;
-      if (store.grid.snap) distance = snapValue(distance, store.grid.cell);
+      drag.rawDistance = param - drag.startParam;
+      const distance = snapExtrudeArrowDistance(
+        drag.rawDistance, store.grid.cell, store.grid.snap,
+      );
       if (Math.abs(distance) > 1e-9) drag.moved = true;
       store.setExtrudeDragDistance(distance);
       return;
@@ -1705,7 +1717,17 @@ export class Controller {
       if (drag.moved) store.commitExtrudeDrag();
       else {
         store.cancelExtrudeDrag();
-        store.setStatus('Extrude — drag the arrow to push/pull');
+        const increment = extrudeArrowSnapIncrement(store.grid.cell);
+        const snappedToZero = store.grid.snap
+          && Math.abs(drag.rawDistance ?? 0) > 1e-9;
+        store.setStatus(snappedToZero
+          ? `Extrude arrow: drag further (snap ${increment}m) or turn Snap off`
+          : 'Extrude — drag the arrow to push/pull');
+        if (snappedToZero) {
+          store.recordDiagnostic('Extrude (arrow)', 'refused',
+            `drag ${(drag.rawDistance).toFixed(3)}m snapped to zero `
+            + `at ${increment}m increment`);
+        }
       }
       this.drag = null;
       return;
