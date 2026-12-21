@@ -63,6 +63,7 @@ export class ModelerApp extends HTMLElement {
               title="Drag to resize · double-click to reset to 50/50"></div>
             <!-- large pane appended here -->
           </div>
+          <diagnostics-panel></diagnostics-panel>
           <div class="status-bar" data-status></div>
         </section>
         <aside>
@@ -106,6 +107,7 @@ export class ModelerApp extends HTMLElement {
     this.store.showNormals = this.layout.showNormals;
     this.store.spotlightGrid = this.layout.spotlightGrid;
     this.store.gridSettings = this.layout.gridSettings;
+    this.store.diagnosticSettings = this.layout.diagnosticSettings;
     // Top-bar/View-menu Grid mirrors the active pane's toggle.
     this.store.grid = {
       ...this.store.grid,
@@ -121,7 +123,7 @@ export class ModelerApp extends HTMLElement {
     new ResizeObserver(() => this.applyLayout()).observe(this.layoutEl);
 
     for (const selector of ['view-toolbar', 'tool-panel', 'scene-outliner',
-      'inspector-panel', 'preferences-dialog']) {
+      'inspector-panel', 'preferences-dialog', 'diagnostics-panel']) {
       this.querySelector(selector).store = this.store;
     }
 
@@ -175,6 +177,7 @@ export class ModelerApp extends HTMLElement {
         this.activePane().controller.frame({ announce: false, useSelection: false });
       } catch (error) {
         this.store.setStatus(`Import failed: ${error.message}`);
+        this.store.recordDiagnostic('Import scene', 'failed', error.message);
       }
     });
 
@@ -510,6 +513,13 @@ export class ModelerApp extends HTMLElement {
         pane.view.rebuildOverlay();
         pane.view.requestRender();
       }
+    } else if (kind === 'diagnostics') {
+      // Settings persist with the layout; entries/open state don't.
+      if (JSON.stringify(this.layout.diagnosticSettings)
+        !== JSON.stringify(this.store.diagnosticSettings)) {
+        this.layout.diagnosticSettings = this.store.diagnosticSettings;
+        this.saveLayout();
+      }
     } else if (kind === 'status') {
       this.updateStatus(this.store.status);
     }
@@ -555,6 +565,9 @@ export class ModelerApp extends HTMLElement {
       'toggle-grid': () => store.setGrid({ show: store.grid.show === false }),
       'toggle-snap': () => store.setGrid({ snap: !store.grid.snap }),
       'layout-reset': () => this.resetLayout(),
+      'toggle-diagnostics': () => store.setDiagnosticsOpen(
+        !store.diagnosticsOpen,
+      ),
       'toggle-spotlight-grid': () => store.setSpotlightGrid(!store.spotlightGrid),
       'all-preferences': () => this.querySelector('preferences-dialog').open('grid'),
       // theme-dark is already active; theme-light is disabled.
@@ -595,5 +608,8 @@ export class ModelerApp extends HTMLElement {
     link.click();
     URL.revokeObjectURL(url);
     this.store.setStatus('Scene exported as JSON');
+    this.store.recordDiagnostic('Export scene', 'success',
+      `${Object.keys(this.store.scene.nodes).length} node(s) `
+      + 'exported as sed-scene.json');
   }
 }

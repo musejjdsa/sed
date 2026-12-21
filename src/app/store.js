@@ -36,6 +36,10 @@ import { transformDirection, transformPoint } from '../model/mat4.js';
 import {
   DEFAULT_GRID_SETTINGS, normalizeGridSettings,
 } from '../view/grid-settings.js';
+import {
+  appendDiagnostic, describeCleaveEndpoint, describeCleavePlane,
+  formatDiagnosticsText, normalizeDiagnosticSettings, trimDiagnostics,
+} from './diagnostics.js';
 
 export const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
 export const MODES = ['object', 'vertex', 'edge', 'face'];
@@ -128,6 +132,11 @@ export class Store extends EventTarget {
     // center. Null in standalone/test use (front, 9m, origin).
     this.activePaneInfo = null;
     this.status = '';
+    // Diagnostics log (app/diagnostics.js): session-only entries,
+    // settings persisted with the layout by modeler-app.
+    this.diagnosticSettings = normalizeDiagnosticSettings(null);
+    this.diagnostics = [];
+    this.diagnosticsOpen = false; // View > Diagnostics panel
     this.undoStack = [];
     this.redoStack = [];
   }
@@ -158,6 +167,50 @@ export class Store extends EventTarget {
   setStatus(text) {
     this.status = text;
     this.emit('status');
+  }
+
+  // --- diagnostics --------------------------------------------------------------
+  // Record one major action + outcome (no-op when disabled).
+  // Details are formatted at the call site, where the snap/plane/
+  // counts are known. Emits 'diagnostics' for the panel/menu.
+  recordDiagnostic(action, outcome, details = '') {
+    const before = this.diagnostics.length;
+    appendDiagnostic(this.diagnostics, this.diagnosticSettings, {
+      action, outcome, details,
+    });
+    if (this.diagnostics.length !== before
+      || this.diagnosticSettings.enabled) {
+      this.emit('diagnostics');
+    }
+  }
+
+  setDiagnosticSettings(patch) {
+    const next = normalizeDiagnosticSettings({
+      ...this.diagnosticSettings, ...patch,
+    });
+    if (JSON.stringify(next) === JSON.stringify(this.diagnosticSettings)) {
+      return;
+    }
+    this.diagnosticSettings = next;
+    trimDiagnostics(this.diagnostics, next);
+    this.emit('diagnostics'); // panel + prefs sync; app persists
+  }
+
+  clearDiagnostics() {
+    if (!this.diagnostics.length) return;
+    this.diagnostics = [];
+    this.emit('diagnostics');
+  }
+
+  setDiagnosticsOpen(open) {
+    const value = Boolean(open);
+    if (value === this.diagnosticsOpen) return;
+    this.diagnosticsOpen = value;
+    this.emit('diagnostics');
+  }
+
+  diagnosticsText() {
+    return formatDiagnosticsText(this.diagnostics);
   }
 
   // --- view / mode / grid ---------------------------------------------------
@@ -470,6 +523,8 @@ export class Store extends EventTarget {
     this.emit('scene');
     this.emit('selection');
     this.emit('history');
+    this.recordDiagnostic('Undo', 'success',
+      `${this.undoStack.length} undo step(s) left`);
   }
 
   redo() {
@@ -483,6 +538,8 @@ export class Store extends EventTarget {
     this.emit('scene');
     this.emit('selection');
     this.emit('history');
+    this.recordDiagnostic('Redo', 'success',
+      `${this.redoStack.length} redo step(s) left`);
   }
 
   // Run a scene mutation as one undoable step.
@@ -518,6 +575,8 @@ export class Store extends EventTarget {
     this.emit('selection');
     this.emit('history');
     this.setStatus('New scene (Ctrl+Z restores the previous one)');
+    this.recordDiagnostic('New scene', 'success',
+      'starter scene; previous scene on the undo stack');
   }
 
   // --- scene actions --------------------------------------------------------------
@@ -556,13 +615,22 @@ export class Store extends EventTarget {
   // place, mask removed, one undo step). Selection lands on the
   // baked target — or its parent group when the mask swallowed it.
   bakeMask(maskId) {
-    if (!isMask(this.scene, maskId)) return null;
+    if (!isMask(this.scene, maskId)) {
+      this.recordDiagnostic('Bake mask', 'refused', 'selection is not a mask');
+      return null;
+    }
     const maskName = this.scene.nodes[maskId].name;
     const targetId = this.scene.nodes[maskId].maskFor;
     const targetName = this.scene.nodes[targetId].name;
     const targetParent = parentOf(this.scene, targetId);
     const result = this.mutate((scene) => bakeMask(scene, maskId));
-    if (!result) return null;
+    if (!result) {
+      this.recordDiagnostic('Bake mask', 'failed',
+        `${maskName} into ${targetName}: no result`);
+      return null;
+    }
+    this.recordDiagnostic('Bake mask', 'success',
+      `${maskName} into ${targetName}: ${result.outcome}`);
     this.selectAfterBake(targetId, targetParent);
     this.setStatus(result.outcome === 'no-intersection'
       ? `${maskName} did not intersect ${targetName}; mask removed, target unchanged`
@@ -577,10 +645,20 @@ export class Store extends EventTarget {
     const target = this.scene.nodes[targetId];
     const maskCount = Object.values(this.scene.nodes)
       .filter((node) => node.kind === 'object' && node.maskFor === targetId).length;
-    if (!target || !maskCount) return null;
+    if (!target || !maskCount) {
+      this.recordDiagnostic('Bake all masks', 'refused',
+        'no masks target the selection');
+      return null;
+    }
     const targetParent = parentOf(this.scene, targetId);
     const result = this.mutate((scene) => bakeAllMasks(scene, targetId));
-    if (!result) return null;
+    if (!result) {
+      this.recordDiagnostic('Bake all masks', 'failed',
+        `${maskCount} mask(s) into ${target.name}: no result`);
+      return null;
+    }
+    this.recordDiagnostic('Bake all masks', 'success',
+      `${maskCount} mask(s) into ${target.name}: ${result.outcome}`);
     this.selectAfterBake(targetId, targetParent);
     const masksLabel = maskCount === 1 ? '1 mask' : `${maskCount} masks`;
     this.setStatus(result.outcome === 'no-intersection'
@@ -617,6 +695,8 @@ export class Store extends EventTarget {
       this.setStatus(
         'Vertex delete not available — Object mode deletes the object',
       );
+      this.recordDiagnostic('Delete', 'refused',
+        'vertex mode has no vertex delete');
       return null;
     }
     if (this.mode === 'edge' || this.mode === 'face') {
@@ -624,11 +704,14 @@ export class Store extends EventTarget {
     }
     if (!this.selection.nodes.length) return null;
     const ids = [...this.selection.nodes];
+    const names = ids.map((id) => this.scene.nodes[id]?.name ?? id);
     this.mutate((scene) => ids.forEach((id) => {
       if (scene.nodes[id]) deleteNode(scene, id);
     }));
     this.clearSelection();
     this.setStatus(`Deleted ${ids.length} item${ids.length > 1 ? 's' : ''}`);
+    this.recordDiagnostic('Delete', 'success',
+      `deleted ${names.join(', ')}`);
     return { deleted: ids.length };
   }
 
@@ -644,6 +727,8 @@ export class Store extends EventTarget {
       this.setStatus(kind === 'edge'
         ? 'Select an edge first, then Delete dissolves it'
         : 'Select a face first, then Delete removes it');
+      this.recordDiagnostic(kind === 'edge' ? 'Dissolve edge' : 'Delete face',
+        'refused', 'nothing selected');
       return null;
     }
     const byNode = new Map();
@@ -675,9 +760,14 @@ export class Store extends EventTarget {
         ? `Could not dissolve ${plural(refused)} `
           + '(boundary, non-manifold, or invalid merge)'
         : `Could not delete ${plural(refused)}`);
+      this.recordDiagnostic(kind === 'edge' ? 'Dissolve edge' : 'Delete face',
+        'refused', `${plural(refused)} refused, scene untouched`);
       return { done, refused };
     }
     this.commitSnapshot(before);
+    this.recordDiagnostic(kind === 'edge' ? 'Dissolve edge' : 'Delete face',
+      'success', `${plural(done)} done`
+        + (refused ? `, ${plural(refused)} refused` : ''));
     this.selectNodes([...byNode.keys()]
       .filter((id) => this.scene.nodes[id]));
     this.setStatus((kind === 'edge'
@@ -723,10 +813,13 @@ export class Store extends EventTarget {
   mergeAndWeldSelected() {
     if (this.mode !== 'object') {
       this.setStatus('Merge & Weld works in Object mode');
+      this.recordDiagnostic('Merge & Weld', 'refused',
+        `works in Object mode, not ${this.mode} mode`);
       return null;
     }
     if (!this.mergeableObjectCount()) {
       this.setStatus('Select an object first, then Merge & Weld');
+      this.recordDiagnostic('Merge & Weld', 'refused', 'nothing selected');
       return null;
     }
     const before = serializeScene(this.scene);
@@ -735,8 +828,14 @@ export class Store extends EventTarget {
     const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
     if (!result.changed) {
       this.setStatus(`No coincident vertices to weld in ${result.name}`);
+      this.recordDiagnostic('Merge & Weld', 'info',
+        `no coincident vertices to weld in ${result.name}`);
       return result;
     }
+    this.recordDiagnostic('Merge & Weld', 'success',
+      `merged ${result.mergedObjects} object(s) into ${result.name}, `
+      + `welded ${result.weldedVertices} vertices, `
+      + `removed ${result.removedFaces} faces`);
     this.commitSnapshot(before);
     this.selectNodes([result.id]);
     const notes = [];
@@ -784,6 +883,7 @@ export class Store extends EventTarget {
     const faces = this.selection.elements.filter((el) => el.kind === 'face');
     if (!faces.length) {
       this.setStatus('Select a face first (Face mode), then Extrude');
+      this.recordDiagnostic('Extrude', 'refused', 'no face selected');
       return;
     }
     const targets = this.faceTargets(faces);
@@ -806,8 +906,11 @@ export class Store extends EventTarget {
         `Extruded ${faces.length} face${faces.length === 1 ? '' : 's'} `
         + `${this.extrudeDistance}m along the face normal`,
       );
+      this.recordDiagnostic('Extrude', 'success',
+        `${faces.length} face(s) by ${this.extrudeDistance}m`);
     } catch (error) {
       this.setStatus(error.message);
+      this.recordDiagnostic('Extrude', 'failed', error.message);
     }
   }
 
@@ -943,6 +1046,8 @@ export class Store extends EventTarget {
       `Extruded ${count} face${count === 1 ? '' : 's'} `
       + `${distance >= 0 ? '+' : ''}${distance.toFixed(3)}m`,
     );
+    this.recordDiagnostic('Extrude (arrow)', 'success',
+      `${count} face(s) by ${distance.toFixed(3)}m`);
     return { distance, faces: count };
   }
 
@@ -1000,6 +1105,8 @@ export class Store extends EventTarget {
     }
     if (!(maxAmount > 0)) {
       this.setStatus('Inset refused — face is non-planar or degenerate');
+      this.recordDiagnostic('Inset', 'refused',
+        'face is non-planar or degenerate');
       return false;
     }
     this.disarmCleave();
@@ -1091,6 +1198,8 @@ export class Store extends EventTarget {
     this.setStatus(
       `Inset ${count} face${count === 1 ? '' : 's'} by ${amount.toFixed(3)}m`,
     );
+    this.recordDiagnostic('Inset', 'success',
+      `${count} face(s) by ${amount.toFixed(3)}m`);
     return { amount, faces: count };
   }
 
@@ -1260,6 +1369,8 @@ export class Store extends EventTarget {
       || (first.a === point.b && first.b === point.a);
     if (sameEdge) {
       this.setStatus('Cleave points must be on different edges');
+      this.recordDiagnostic('Face cleave', 'refused',
+        `both points on edge ${first.a}–${first.b}`);
       return null;
     }
     const target = this.cleaveFaceTarget;
@@ -1270,8 +1381,19 @@ export class Store extends EventTarget {
     );
     if (!result) {
       this.setStatus('Cleave points do not split the face');
+      this.recordDiagnostic('Face cleave', 'refused',
+        `face ${target.index} of ${nodeName}: points `
+        + `edge ${first.a}–${first.b} t=${first.t.toFixed(3)} to `
+        + `edge ${point.a}–${point.b} t=${point.t.toFixed(3)} `
+        + 'do not split the face');
       return null;
     }
+    this.recordDiagnostic('Face cleave', 'success',
+      `face ${target.index} of ${nodeName}: `
+      + `edge ${first.a}–${first.b} t=${first.t.toFixed(3)}`
+      + `${first.midpoint ? ' (midpoint)' : ''} to `
+      + `edge ${point.a}–${point.b} t=${point.t.toFixed(3)}`
+      + `${point.snap?.kind === 'midpoint' ? ' (midpoint)' : ''}`);
     this.disarmCleave();
     this.commitSnapshot(before);
     this.selectElement('face', {
@@ -1285,22 +1407,49 @@ export class Store extends EventTarget {
   // cleave. One undo step; a plane that cuts nothing leaves scene
   // and history untouched. Always disarms — JED leaves cleave
   // mode after the drag.
-  cleaveWithPlane(plane) {
+  cleaveWithPlane(plane, context = null) {
     this.disarmCleave();
+    const endpoints = context?.start && context?.end
+      ? `start ${describeCleaveEndpoint(context.start)}; `
+        + `end ${describeCleaveEndpoint(context.end)}`
+        + (context.view ? `; view ${context.view}` : '')
+      : 'endpoints unknown';
     if (!plane) {
       this.setStatus('Cleave cancelled');
+      this.recordDiagnostic('Object cleave', 'cancelled', endpoints);
       return null;
     }
     if (this.mode !== 'object') {
       this.setStatus('Cleave works in Face or Object mode');
+      this.recordDiagnostic('Object cleave', 'refused',
+        `works in Object mode, not ${this.mode} mode; ${endpoints}`);
       return null;
     }
     const before = serializeScene(this.scene);
-    const result = cleaveObjects(this.scene, this.selection.nodes, plane);
-    if (!result) {
-      this.setStatus('Cleave line missed the selection');
+    let result;
+    try {
+      result = cleaveObjects(this.scene, this.selection.nodes, plane);
+    } catch (error) {
+      // A cleave failure must never take the app down with it:
+      // scene/history stay as they were (cleaveObjects plans
+      // before mutating), and the log says exactly what was tried.
+      this.setStatus(`Cleave failed: ${error.message}`);
+      this.recordDiagnostic('Object cleave', 'failed',
+        `${error.message}; ${endpoints}; ${describeCleavePlane(plane)}`);
       return null;
     }
+    if (!result) {
+      this.setStatus('Cleave line missed the selection');
+      this.recordDiagnostic('Object cleave', 'refused',
+        `line missed the selection; ${endpoints}; `
+        + describeCleavePlane(plane));
+      return null;
+    }
+    this.recordDiagnostic('Object cleave', 'success',
+      `${result.cleaved.map((entry) => entry.name).join(', ')} `
+      + `cleaved in two; ${endpoints}; ${describeCleavePlane(plane)}`
+      + (result.untouchedIds.length
+        ? `; ${result.untouchedIds.length} untouched` : ''));
     this.commitSnapshot(before);
     this.selectNodes(result.resultIds);
     const names = result.cleaved.map((entry) => entry.name).join(', ');
@@ -1536,6 +1685,8 @@ export class Store extends EventTarget {
     const material = this.scene.materials[materialId];
     if (!material) {
       this.setStatus('Create a material first');
+      this.recordDiagnostic('Apply material', 'refused',
+        'no material exists yet');
       return null;
     }
     const before = serializeScene(this.scene);
@@ -1544,8 +1695,13 @@ export class Store extends EventTarget {
     );
     if (!result.faces && !result.objects) {
       this.setStatus('Select faces or objects first, then Apply');
+      this.recordDiagnostic('Apply material', 'refused',
+        `${material.name}: nothing selected to apply to`);
       return result;
     }
+    this.recordDiagnostic('Apply material', 'success',
+      `${material.name} to ${result.objects} object(s), `
+      + `${result.faces} face(s)`);
     this.commitSnapshot(before);
     this.setStatus(result.objects
       ? `Applied ${material.name} to ${result.objects} `
@@ -1620,5 +1776,7 @@ export class Store extends EventTarget {
     this.clearSelection();
     this.emit('scene');
     this.setStatus('Scene imported');
+    this.recordDiagnostic('Import scene', 'success',
+      `${Object.keys(scene.nodes).length} node(s) imported`);
   }
 }

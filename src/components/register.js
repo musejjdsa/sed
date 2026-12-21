@@ -10,6 +10,7 @@ import { SceneOutliner } from './scene-outliner.js';
 import { InspectorPanel } from './inspector-panel.js';
 import { ViewPane } from './view-pane.js';
 import { PreferencesDialog } from './preferences-dialog.js';
+import { DiagnosticsPanel } from './diagnostics-panel.js';
 
 // Order matters: children first. Defining <modeler-app> upgrades the
 // element in index.html immediately, and its connectedCallback assigns the
@@ -23,6 +24,7 @@ const ELEMENTS = {
   'inspector-panel': InspectorPanel,
   'view-pane': ViewPane,
   'preferences-dialog': PreferencesDialog,
+  'diagnostics-panel': DiagnosticsPanel,
   'modeler-app': ModelerApp,
 };
 

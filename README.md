@@ -56,6 +56,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
 src/app/
   store.js                  state, selection, actions, undo history
   autosave.js               scene autosave to localStorage (tested)
+  diagnostics.js            action log ring buffer + formatting (tested)
   controller.js             per-pane pointer/keyboard: picking, dragging
   reference-image.js        load/downscale reference image files
 src/view/
@@ -93,6 +94,7 @@ src/components/             custom web elements (light DOM panels)
   grid-settings-form.js     shared grid form (popover + preferences modal)
   preferences-dialog.js     All Preferences modal (category sidebar)
   preferences-model.js      preference categories (tested)
+  diagnostics-panel.js      View > Diagnostics log panel
   menu-bar.js               File/Edit/Model/View/Preferences menus
   menu-model.js             pure menu structure + enabled states (tested)
   tool-panel.js             contextual sidebar: face ops, materials
@@ -166,7 +168,7 @@ selection — the whole scene when nothing is selected) act on the
 active pane / its view type. The top bar holds the
 menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/delete/
 group/Merge & Weld; Model: add primitives/reference, cleave/inset/
-extrude/split/bake; View: frame, Normals/Grid/Snap toggles, Reset
+extrude/split/bake; View: frame, Normals/Grid/Snap toggles, Diagnostics, Reset
 Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
 Grid, All Preferences… `Ctrl+,`), edit-mode and transform-gizmo icons, and grid show (active
 pane)/snap/cell-size. The sidebar
@@ -328,11 +330,20 @@ major-line spacing, minor/major/axis colours + opacity, snap,
 spotlight, reset) that applies live and persists with the layout;
 Escape or clicking elsewhere closes it. Preferences > All
 Preferences… (`Ctrl+,`) opens a modal with a category sidebar
-(General: theme; Grid: the same settings plus spotlight size —
+(General: theme; Diagnostics: record on/off, history size, clear
+history; Grid: the same settings plus spotlight size —
 radius multiplier, default 1 = diameter ~2x the selection —
 feather start, opacity, and an optional spotlight colour
 override); it live-applies and persists the same way, and closes
-with the ✕, Escape, or a backdrop click. With
+with the ✕, Escape, or a backdrop click. Diagnostics are on by
+default: major actions (cleave with its snapped endpoints and
+plane, extrude, inset, merge/weld, bake, delete, import/export,
+new scene, undo/redo, material apply) record timestamp, outcome
+(success/refused/failed/cancelled) and details to a session-only
+log, last 100 actions by default (configurable 10–1000 in All
+Preferences > Diagnostics, settings persist, entries don't).
+View > Diagnostics docks the log above the status bar, newest
+first, with Copy / Export / Clear for bug reports. With
 snapping on, dragging snaps by the selection's nearest vertex:
 every vertex of the dragged object/group/element set is a snap
 candidate, and the smallest correction (within 0.35 cell) that

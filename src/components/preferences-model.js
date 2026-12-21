@@ -7,6 +7,7 @@
 export const PREFERENCE_CATEGORIES = Object.freeze([
   Object.freeze({ id: 'general', label: 'General' }),
   Object.freeze({ id: 'grid', label: 'Grid' }),
+  Object.freeze({ id: 'diagnostics', label: 'Diagnostics' }),
 ]);
 
 export const DEFAULT_PREFERENCE_CATEGORY = 'grid';
