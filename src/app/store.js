@@ -18,7 +18,8 @@ import {
   elementTargets,
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
   bakeMask, bakeAllMasks, isMask, mergeAndWeld, activeVertexObjectIds,
-  cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds, worldMatrix,
+  cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
+  planeCrossesObjects, worldMatrix,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
@@ -1439,10 +1440,21 @@ export class Store extends EventTarget {
       return null;
     }
     if (!result) {
-      this.setStatus('Cleave line missed the selection');
-      this.recordDiagnostic('Object cleave', 'refused',
-        `line missed the selection; ${endpoints}; `
-        + describeCleavePlane(plane));
+      // A plane through the selection that still produced no
+      // halves is a clip failure, not a miss — say so, in the
+      // status and the log, so the next bug report is legible.
+      if (planeCrossesObjects(this.scene, this.selection.nodes, plane)) {
+        this.setStatus('Cleave failed: plane crosses the selection '
+          + 'but produced no valid halves');
+        this.recordDiagnostic('Object cleave', 'failed',
+          `plane crosses the selection but produced no valid `
+          + `halves; ${endpoints}; ${describeCleavePlane(plane)}`);
+      } else {
+        this.setStatus('Cleave line missed the selection');
+        this.recordDiagnostic('Object cleave', 'refused',
+          `line missed the selection; ${endpoints}; `
+          + describeCleavePlane(plane));
+      }
       return null;
     }
     this.recordDiagnostic('Object cleave', 'success',

@@ -1167,6 +1167,25 @@ export const cleavableObjectIds = (scene, ids) => {
   return out;
 };
 
+// Does the world plane pass through any cleavable object in
+// `ids` (strict vertices on both sides, beyond the clipper's
+// on-plane tolerance)? Lets callers tell a genuine miss/tangent
+// from a plane that crosses the selection but produced no valid
+// halves — the latter must not be reported as "missed".
+export const planeCrossesObjects = (scene, ids, plane) => {
+  if (!plane?.normal) return false;
+  const length = Math.hypot(...plane.normal);
+  if (!length) return false;
+  return cleavableObjectIds(scene, ids).some((id) => {
+    const distances = meshInWorld(scene, id).vertices.map((v) => (
+      plane.normal[0] * v[0] + plane.normal[1] * v[1]
+      + plane.normal[2] * v[2] - plane.w
+    ) / length);
+    return distances.some((d) => d > 2e-5)
+      && distances.some((d) => d < -2e-5);
+  });
+};
+
 // Sector cleave: cut each object in `ids` (groups expanded) into
 // two objects along the world plane, keeping both halves. Each
 // half is polygon-clipped against the plane in local space
