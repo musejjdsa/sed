@@ -395,11 +395,16 @@ Z blue.
 
 Objects: Add Box (`B`), Sphere (`P`), Cylinder (`Y`) — all editable
 shared-vertex meshes — Duplicate (`Ctrl+D`), Delete (`Del`). Group two
-or more top-level items with `Ctrl+G` (Shift-click to select several, in
-the viewport or outliner); groups move/rotate as a unit and Ungroup
-(`Ctrl+Shift+G`) restores children with world transforms preserved.
-Clicking a grouped object in the viewport selects its group; the
-outliner can select a child inside a group. **Merge & Weld** (Objects
+or more items with `Ctrl+G` (Shift-click to select several, in
+the viewport or outliner) — including two groups into a nested
+parent group, or siblings inside a group into a subgroup (in the
+outliner, Shift-click a child of a selected group to drill into it,
+then Shift-click its siblings). Groups move/rotate as a unit and
+Ungroup (`Ctrl+Shift+G`) dissolves the selected group(s), restoring
+children in place with world transforms preserved — ungrouping an
+inner group leaves the outer group intact.
+Clicking a grouped object in the viewport selects its top-level
+group; the outliner can select a child or inner group inside it. **Merge & Weld** (Objects
 section, Object mode) joins the selected objects — groups expand to
 their objects — into the first one and welds coincident vertices
 (within 0.1mm, averaged), so two open shells placed back-to-back with
@@ -561,8 +566,6 @@ existed) and the version sync between `src/version.js` and
 
 ## Known limitations
 
-- Grouping applies to top-level items (no nested group creation from
-  inside a group, though duplicated groups keep their subtree).
 - Inspector position/rotation are local to the parent group.
 - Reference image alignment is screen-space (scale/offset sliders), not
   calibrated to world units; it does not track pan/zoom.
