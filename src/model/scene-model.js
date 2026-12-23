@@ -2,7 +2,7 @@
 //   scene = { nodes: { [id]: node }, roots: [id, ...], nextId: number,
 //             materials: { [id]: material }, nextMaterialId: number }
 //   object node = { id, kind:'object', name, color, materialId, mesh,
-//                   position, rotationDeg, maskFor }
+//                   position, rotationDeg, maskFor, visibility, visible }
 // Materials (src/model/materials.js) are a scene library; an object's
 // materialId is its default, mesh.faceMaterials holds per-face
 // overrides (null = default), and `color` mirrors the default
@@ -10,11 +10,14 @@
 // maskFor is null, or the id of the object/group this object masks:
 // in Rendered panes the target renders as target-minus-this-volume
 // and the mask itself is not drawn (see src/model/csg.js).
-//   group  node = { id, kind:'group',  name, children:[id,...], position, rotationDeg }
+//   group  node = { id, kind:'group',  name, children:[id,...], position,
+//                   rotationDeg, visibility, visible }
 //   reference node = { id, kind:'reference', name, position, rotationDeg,
 //                      width, aspect, image (data URL), opacity, depth,
-//                      side, showInPerspective, locked, visible,
-//                      flipH, flipV } — a flat image plane in the scene
+//                      side, showInPerspective, locked, visibility,
+//                      visible, flipH, flipV } — a flat image plane
+// visibility is the tri-state eye ('on'|'ghost'|'off', see
+// visibility.js); visible is its synced boolean mirror.
 // (see src/model/reference.js); height is width / aspect, derived.
 // A node's position/rotationDeg are local to its parent group (or world at
 // the root). All functions are pure-ish: they mutate the scene passed in
@@ -40,6 +43,10 @@ import { clipMeshByPlane, halfSpaceBoxMesh } from './cleave.js';
 import {
   ensureMaterialForColor, ensureSceneMaterials, normalizeMaterial,
 } from './materials.js';
+import {
+  effectiveVisibility, normalizeNodeVisibility, normalizeVisibility,
+} from './visibility.js';
+
 
 const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8', '#9a7ff2', '#f26464'];
 
@@ -64,6 +71,8 @@ const addPrimitive = (scene, { name, mesh, position = [0, 1, 0] }) => {
     position: [...position],
     rotationDeg: [0, 0, 0],
     maskFor: null,
+    visibility: 'on',
+    visible: true,
   };
   scene.roots.push(id);
   return id;
@@ -322,7 +331,11 @@ export const activeVertexObjectIds = (scene, selection) => {
     const node = scene.nodes[id];
     if (!node) return;
     if (node.kind === 'object') {
-      if (!ids.includes(id)) ids.push(id);
+      // Ghost/Off objects pass viewport clicks through, so their
+      // vertex dots are neither drawn nor grabbable either.
+      if (effectiveVisibility(scene, id) === 'on' && !ids.includes(id)) {
+        ids.push(id);
+      }
     } else if (node.kind === 'group') {
       (node.children ?? []).forEach(visit);
     }
@@ -769,15 +782,16 @@ export const nodeBoundsWorld = (scene, id) => finishBounds(
 );
 
 // Bounds of everything Frame should show with no selection: every
-// object plus visible reference planes (a hidden blueprint should
-// not widen the shot). Null for an empty scene.
+// effectively-On object and reference plane (Ghost/Off nodes are
+// non-disruptive background and must not widen the shot; an
+// explicit selection still frames them via selectionBoundsWorld).
+// Null for an empty / fully ghosted scene.
 export const sceneBoundsWorld = (scene) => {
   const bounds = emptyBounds();
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind === 'object') expandNodeBounds(scene, node.id, bounds);
-    else if (node.kind === 'reference' && node.visible) {
-      expandNodeBounds(scene, node.id, bounds);
-    }
+    if (node.kind !== 'object' && node.kind !== 'reference') continue;
+    if (effectiveVisibility(scene, node.id) !== 'on') continue;
+    expandNodeBounds(scene, node.id, bounds);
   }
   return finishBounds(bounds);
 };
@@ -1006,6 +1020,8 @@ export const groupNodes = (scene, ids) => {
     children: [...unique],
     position: [...centroid],
     rotationDeg: [0, 0, 0],
+    visibility: 'on',
+    visible: true,
   };
   // The destination list may have shrunk when direct children were
   // removed from it; the insert index was in pre-removal terms, and
@@ -1728,6 +1744,9 @@ const roundedNode = (node) => {
     position: roundVec3(node.position),
     rotationDeg: roundVec3(node.rotationDeg),
   };
+  // Canonical tri-state + synced boolean mirror in every export /
+  // autosave / undo snapshot, even for legacy in-memory nodes.
+  normalizeNodeVisibility(copy);
   if (node.kind === 'object' && node.mesh) copy.mesh = roundedMesh(node.mesh);
   if (node.kind === 'group' && Array.isArray(node.children)) {
     copy.children = [...node.children];
@@ -1835,6 +1854,8 @@ const convertSpaceScene = (data) => {
       children: [],
       position: vec3From(entry.position),
       rotationDeg: vec3From(entry.rotationDeg ?? entry.rotation),
+      visibility: normalizeVisibility(entry.visibility, entry.visible),
+      visible: normalizeVisibility(entry.visibility, entry.visible) !== 'off',
     };
   }
 
@@ -1869,6 +1890,7 @@ const convertSpaceScene = (data) => {
         side: entry.side,
         showInPerspective: entry.showInPerspective,
         locked: entry.locked,
+        visibility: entry.visibility,
         visible: entry.visible,
         flipH: entry.flipH,
         flipV: entry.flipV,
@@ -1899,6 +1921,8 @@ const convertSpaceScene = (data) => {
         // Resolved to a converted id below, once all nodes exist.
         maskFor: typeof maskTarget === 'string'
           ? maskTarget : (maskTarget?.id ?? null),
+        visibility: normalizeVisibility(entry.visibility, entry.visible),
+        visible: normalizeVisibility(entry.visibility, entry.visible) !== 'off',
       };
       objectCount += 1;
     } else {
@@ -1969,6 +1993,8 @@ const normalizeHierarchy = (scene) => {
     if (!node || typeof node !== 'object') continue;
     if (!['object', 'group', 'reference'].includes(node.kind)) continue;
     node.id = id;
+    // Tri-state visibility; legacy visible:false -> 'off'.
+    normalizeNodeVisibility(node);
     node.name = typeof node.name === 'string' && node.name ? node.name : id;
     node.position = vec3From(node.position);
     node.rotationDeg = vec3From(node.rotationDeg);
