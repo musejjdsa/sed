@@ -15,6 +15,9 @@ import { elementsCentroidWorld, elementKindPlural } from '../model/scene-model.j
 import { selectionMaterialIds } from '../model/materials.js';
 import { escapeHtml } from './escape-html.js';
 import { formatMetres, parseLengthToMetres } from '../model/units.js';
+import {
+  VISIBILITY_LABELS, effectiveVisibility, nodeVisibility,
+} from '../model/visibility.js';
 
 const ALIGN_VIEWS = [
   ['front', 'Front'], ['right', 'Right'], ['rear', 'Rear'],
@@ -340,7 +343,6 @@ export class InspectorPanel extends HTMLElement {
           ${checkbox('flip-h', 'Flip Horizontal', node.flipH)}
           ${checkbox('flip-v', 'Flip Vertical', node.flipV)}
           ${checkbox('locked', 'Locked (clicks pass through)', node.locked)}
-          ${checkbox('visible', 'Visible', node.visible)}
         </div>
         <p class="hint">Align to view (keeps position):</p>
         <div class="button-grid">
@@ -353,6 +355,17 @@ export class InspectorPanel extends HTMLElement {
       <h2>Inspector</h2>
       <p class="inspector-name">${escapeHtml(node.name)} <span class="kind">${escapeHtml(node.kind)}</span></p>
       ${node.kind === 'reference' ? '' : materialLine()}
+      <label class="field">
+        <span>Visibility${effectiveVisibility(scene, node.id) !== nodeVisibility(node)
+          ? ` <span>effective ${VISIBILITY_LABELS[effectiveVisibility(scene, node.id)]} via group</span>`
+          : ''}</span>
+        <sed-select data-visibility data-focus-key="visibility"
+          aria-label="Visibility" value="${nodeVisibility(node)}">
+          <sed-option value="on">On</sed-option>
+          <sed-option value="ghost">Ghost (faint, clicks pass through)</sed-option>
+          <sed-option value="off">Off (hidden)</sed-option>
+        </sed-select>
+      </label>
       ${referenceField}
       ${maskField}
       ${maskedBy.length
@@ -399,6 +412,10 @@ export class InspectorPanel extends HTMLElement {
     });
     this.querySelector('[data-bake-all-masks]')?.addEventListener('click', () => {
       store.bakeAllMasks(node.id);
+    });
+    this.querySelector('[data-visibility]')?.addEventListener('change', (event) => {
+      store.setVisibility(node.id, event.target.value);
+      event.target.blur();
     });
     bindDimensions();
     bindScale();
@@ -460,7 +477,6 @@ export class InspectorPanel extends HTMLElement {
     toggle('[data-ref-flip-h]', 'flipH', 'flip horizontal');
     toggle('[data-ref-flip-v]', 'flipV', 'flip vertical');
     toggle('[data-ref-locked]', 'locked', 'locked');
-    toggle('[data-ref-visible]', 'visible', 'visible');
     this.querySelectorAll('[data-ref-align]').forEach((button) => {
       button.addEventListener('click', () => {
         store.alignReference(node.id, button.dataset.refAlign);

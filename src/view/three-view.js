@@ -26,6 +26,7 @@ import {
   sceneBoundsWorld, selectionBoundsWorld, worldMatrix,
 } from '../model/scene-model.js';
 import { isReferencePickable, referenceHeight } from '../model/reference.js';
+import { effectiveVisibility } from '../model/visibility.js';
 import { transformPoint, transformDirection } from '../model/mat4.js';
 import { isEdgeOn, pickEdgeOnFaces } from './face-picking.js';
 import {
@@ -176,7 +177,40 @@ export class ThreeView {
   // emissive (rendered) / lightened fill (solids). Wireframe
   // faces use an invisible material — the mesh stays in pickMeshes,
   // so face/vertex/edge picking and dragging are unaffected.
-  materialsFor(node, selected, { ghost = false, materialIds = [null] } = {}) {
+  materialsFor(node, selected, {
+    ghost = false, visibilityGhost = false, materialIds = [null],
+  } = {}) {
+    // Ghost visibility (outliner eye): faint fill + outline in
+    // the Appearance ghost colour, depth-tested so On solids
+    // occlude it, never depth-writing, never pickable (callers
+    // keep it out of pickMeshes) and never accent-selected —
+    // non-disruptive in every render mode. Wireframe is already
+    // outline-only, so only its edges take the ghost style.
+    if (visibilityGhost) {
+      const cfg = this.store.ghostSettings;
+      const showFill = this.renderMode !== 'wireframe'
+        && !cfg.outlineOnly && cfg.opacity > 0;
+      return {
+        face: new THREE.MeshBasicMaterial({
+          color: cfg.color,
+          transparent: true,
+          opacity: showFill ? cfg.opacity : 0,
+          visible: showFill,
+          depthTest: true,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        }),
+        edge: new THREE.LineBasicMaterial({
+          color: cfg.color,
+          transparent: true,
+          opacity: cfg.edgeOpacity,
+          depthTest: true,
+          depthWrite: false,
+        }),
+      };
+    }
     const edge = (extra = {}) => new THREE.LineBasicMaterial({
       color: objectEdgeColor({
         selected, ghost, mode: this.store.mode, renderMode: this.renderMode,
@@ -393,7 +427,7 @@ export class ThreeView {
   // under the node's own transform). Cached on the exact world
   // geometry so selection/mode changes don't recompute the CSG;
   // moving anything changes the key and recomputes live.
-  buildMaskedObject(id, maskIds, selected) {
+  buildMaskedObject(id, maskIds, selected, { visibilityGhost = false } = {}) {
     const node = this.store.scene.nodes[id];
     const target = this.worldMesh(id);
     const masks = maskIds.map((maskId) => this.worldMesh(maskId));
@@ -439,10 +473,12 @@ export class ThreeView {
     geometry.userData.triangleFaceIds = triangleFaceIds;
     geometry.userData.materialIds = materialIds;
     const mesh = new THREE.Mesh(
-      geometry, this.materialsFor(node, selected, { materialIds }).face,
+      geometry,
+      this.materialsFor(node, selected, { materialIds, visibilityGhost }).face,
     );
     mesh.userData.nodeId = id;
-    this.pickMeshes.push(mesh);
+    if (visibilityGhost) mesh.renderOrder = RENDER_ORDER.visibilityGhostFace;
+    else this.pickMeshes.push(mesh);
     group.add(mesh);
     if (result.edges.length) {
       const edgePositions = [];
@@ -453,14 +489,18 @@ export class ThreeView {
       );
       const cutEdges = new THREE.LineSegments(
         edgeGeometry,
-        new THREE.LineBasicMaterial({
-          color: objectEdgeColor({
-            selected, mode: this.store.mode, renderMode: this.renderMode,
+        visibilityGhost
+          ? this.materialsFor(node, selected, { visibilityGhost }).edge
+          : new THREE.LineBasicMaterial({
+            color: objectEdgeColor({
+              selected, mode: this.store.mode, renderMode: this.renderMode,
+            }),
+            transparent: true, // renderOrder layering above the grid
           }),
-          transparent: true, // renderOrder layering above the grid
-        }),
       );
-      cutEdges.renderOrder = RENDER_ORDER.modelEdges;
+      cutEdges.renderOrder = visibilityGhost
+        ? RENDER_ORDER.visibilityGhostEdges
+        : RENDER_ORDER.modelEdges;
       group.add(cutEdges);
     }
     return group;
@@ -472,10 +512,16 @@ export class ThreeView {
   // a mask that is itself masked is drawn cut, so it stays pickable.
   pickableObjectIds() {
     const { scene } = this.store;
-    return this.objectIds().filter((id) => !(
-      this.renderMode === 'rendered'
-      && isMask(scene, id)
-      && !masksApplyingTo(scene, id).length
+    // Only effectively-On objects are viewport-pickable: Ghost/Off
+    // pass clicks through and never occlude (they are also kept
+    // out of pickMeshes, so raycasts can't hit them at all).
+    return this.objectIds().filter((id) => (
+      effectiveVisibility(scene, id) === 'on'
+      && !(
+        this.renderMode === 'rendered'
+        && isMask(scene, id)
+        && !masksApplyingTo(scene, id).length
+      )
     ));
   }
 
@@ -509,7 +555,7 @@ export class ThreeView {
   // selected, faint otherwise so a white image still shows its extent).
   // Flip is baked into the geometry UVs, not the shared texture, so
   // two planes sharing an image can flip independently.
-  buildReference(node, selected) {
+  buildReference(node, selected, { visibilityGhost = false } = {}) {
     const group = new THREE.Group();
     const height = referenceHeight(node);
     const geometry = new THREE.PlaneGeometry(node.width, height);
@@ -519,33 +565,51 @@ export class ThreeView {
       if (node.flipV) uv.setY(i, 1 - uv.getY(i));
     }
     const depth = node.depth;
+    const ghostCfg = this.store.ghostSettings;
     // 'behind' must truly sit under grid + model (see file header):
     // full opacity renders in the opaque pass before the boxes;
     // below full opacity it depth-tests against the model's depth.
     const behindOpaque = depth === 'behind' && node.opacity >= 1;
+    // Ghost plane: image tinted to the ghost colour at ghost
+    // opacity (multiplied by its own), depth-tested and never
+    // depth-writing whatever its depth setting, clicks pass
+    // through. Outline-only hides the image, border remains.
+    const ghostFill = visibilityGhost && !ghostCfg.outlineOnly
+      && ghostCfg.opacity > 0;
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
       map: node.image ? this.textureFor(node.image) : null,
-      color: node.image ? 0xffffff : 0x59637a,
-      transparent: !behindOpaque,
+      color: visibilityGhost
+        ? ghostCfg.color
+        : (node.image ? 0xffffff : 0x59637a),
+      transparent: visibilityGhost ? true : !behindOpaque,
       // Opaque-pass Behind planes still cut out fully transparent
       // PNG pixels instead of showing their RGB.
-      alphaTest: behindOpaque ? 0.01 : 0,
-      opacity: node.opacity,
+      alphaTest: !visibilityGhost && behindOpaque ? 0.01 : 0,
+      opacity: visibilityGhost
+        ? (ghostFill ? node.opacity * ghostCfg.opacity : 0)
+        : node.opacity,
+      visible: !visibilityGhost || ghostFill,
       side: node.side === 'both' ? THREE.DoubleSide : THREE.FrontSide,
-      depthTest: depth === 'normal' || (depth === 'behind' && !behindOpaque),
+      depthTest: visibilityGhost
+        ? true
+        : (depth === 'normal' || (depth === 'behind' && !behindOpaque)),
       // 'normal' planes write depth so object edges (drawn later,
       // above the grid) still hide behind a plane in front of them.
-      depthWrite: depth === 'normal',
+      depthWrite: !visibilityGhost && depth === 'normal',
       toneMapped: false, // blueprint colours stay true
     }));
-    mesh.renderOrder = depth === 'behind'
-      ? RENDER_ORDER.behindReference
-      : depth === 'front'
-        ? RENDER_ORDER.frontReference
-        : RENDER_ORDER.normalReference;
+    mesh.renderOrder = visibilityGhost
+      ? RENDER_ORDER.visibilityGhostFace
+      : depth === 'behind'
+        ? RENDER_ORDER.behindReference
+        : depth === 'front'
+          ? RENDER_ORDER.frontReference
+          : RENDER_ORDER.normalReference;
     mesh.userData.nodeId = node.id;
     if (isReferencePickable(node, {
-      mode: this.store.mode, perspective: !this.rig.isOrtho,
+      mode: this.store.mode,
+      perspective: !this.rig.isOrtho,
+      visibility: effectiveVisibility(this.store.scene, node.id),
     })) {
       this.referencePickMeshes.push(mesh);
     }
@@ -556,12 +620,18 @@ export class ThreeView {
       new THREE.Vector3(w, h, 0), new THREE.Vector3(-w, h, 0),
     ]);
     const border = new THREE.LineLoop(borderGeometry, new THREE.LineBasicMaterial({
-      color: selected ? ACCENT : '#59637a',
+      color: visibilityGhost
+        ? ghostCfg.color
+        : (selected ? ACCENT : '#59637a'),
       transparent: true,
-      opacity: selected ? 1 : 0.55,
+      opacity: visibilityGhost
+        ? ghostCfg.edgeOpacity
+        : (selected ? 1 : 0.55),
       // 'behind'/'normal' borders depth-test so they don't overlay
       // the model; only a 'front' (tracing) border draws over it.
-      depthTest: depth !== 'front',
+      // Ghost borders always depth-test.
+      depthTest: visibilityGhost ? true : depth !== 'front',
+      depthWrite: false,
     }));
     border.renderOrder = mesh.renderOrder + 0.5;
     group.add(mesh, border);
@@ -593,41 +663,64 @@ export class ThreeView {
       const object = new THREE.Group();
       object.position.set(...node.position);
       object.rotation.set(...node.rotationDeg.map((d) => d * Math.PI / 180));
+      // Effective tri-state visibility (own + ancestors, most
+      // restrictive wins). Off: not drawn, not pickable. Ghost:
+      // faint outline/fill, kept out of pickMeshes so clicks pass
+      // through and it never occludes. Mask cutting is display-
+      // independent: a Ghost/Off mask still cuts its target in
+      // Rendered panes, and a Ghost target shows its cut result
+      // ghosted.
+      const visibility = effectiveVisibility(scene, id);
       if (node.kind === 'group') {
         node.children.forEach((child) => object.add(buildNode(child)));
+      } else if (visibility === 'off') {
+        // Not rendered, not pickable.
       } else if (node.kind === 'reference') {
-        // Shown in every render mode; hidden when toggled off, or in
+        // Shown in every render mode; hidden when Off, or in
         // perspective panes the plane opts out of.
-        if (node.visible && (this.rig.isOrtho || node.showInPerspective)) {
-          object.add(this.buildReference(node, this.store.isInSelection(id)));
+        if (this.rig.isOrtho || node.showInPerspective) {
+          object.add(this.buildReference(
+            node, this.store.isInSelection(id),
+            { visibilityGhost: visibility === 'ghost' },
+          ));
         }
       } else if (this.renderMode === 'rendered' && masksApplyingTo(scene, id).length) {
         // Masked target: draw the cut result (world space, root level).
         maskedObjects.push(this.buildMaskedObject(
           id, masksApplyingTo(scene, id), this.store.isInSelection(id),
+          { visibilityGhost: visibility === 'ghost' },
         ));
-      } else if (this.renderMode === 'rendered' && isMask(scene, id)) {
+      } else if (visibility === 'on'
+        && this.renderMode === 'rendered' && isMask(scene, id)) {
         // Pure mask: not drawn (and not pickable) in Rendered panes.
+        // A Ghost mask falls through and draws its faint outline.
       } else {
         const selected = this.store.isInSelection(id);
-        const ghost = isMask(scene, id); // Solids/Wireframe: show the mask
+        const visibilityGhost = visibility === 'ghost';
+        const ghost = !visibilityGhost && isMask(scene, id);
         const geometry = buildFaceGeometry(scene, node);
         const materials = this.materialsFor(node, selected, {
-          ghost, materialIds: geometry.userData.materialIds,
+          ghost, visibilityGhost, materialIds: geometry.userData.materialIds,
         });
         const mesh = new THREE.Mesh(geometry, materials.face);
         mesh.userData.nodeId = id;
-        if (ghost && this.renderMode === 'solids') {
-          mesh.renderOrder = RENDER_ORDER.ghostFace;
+        if (visibilityGhost) {
+          mesh.renderOrder = RENDER_ORDER.visibilityGhostFace;
+        } else {
+          if (ghost && this.renderMode === 'solids') {
+            mesh.renderOrder = RENDER_ORDER.ghostFace;
+          }
+          this.pickMeshes.push(mesh);
         }
-        this.pickMeshes.push(mesh);
         const edges = new THREE.LineSegments(
           buildEdgeGeometry(node.mesh),
           materials.edge,
         );
-        edges.renderOrder = ghost && this.renderMode === 'solids'
-          ? RENDER_ORDER.ghostEdges
-          : RENDER_ORDER.modelEdges;
+        edges.renderOrder = visibilityGhost
+          ? RENDER_ORDER.visibilityGhostEdges
+          : ghost && this.renderMode === 'solids'
+            ? RENDER_ORDER.ghostEdges
+            : RENDER_ORDER.modelEdges;
         object.add(mesh, edges);
       }
       return object;
@@ -1466,7 +1559,9 @@ export class ThreeView {
       for (const node of Object.values(scene.nodes)) {
         if (node.kind !== 'reference') continue;
         if (!isReferencePickable(node, {
-          mode, perspective: !this.rig.isOrtho,
+          mode,
+          perspective: !this.rig.isOrtho,
+          visibility: effectiveVisibility(scene, node.id),
         })) continue;
         const matrix = new THREE.Matrix4()
           .fromArray(worldMatrix(scene, node.id));

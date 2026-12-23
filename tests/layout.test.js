@@ -7,6 +7,7 @@ import {
   normalizeLayout, resetColumnFraction, resetRowPair, resizeRows,
 } from '../src/view/layout.js';
 import { normalizeGridSettings } from '../src/view/grid-settings.js';
+import { normalizeGhostSettings } from '../src/view/ghost-settings.js';
 
 const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
 const close = (a, b) => Math.abs(a - b) < 1e-9;
@@ -84,6 +85,7 @@ test('normalizeLayout falls back per-part and renormalizes rows', () => {
     gridVisible: [true, true, true, true],
     spotlightGrid: false,
     gridSettings: normalizeGridSettings(null),
+    ghostSettings: normalizeGhostSettings(null),
     diagnosticSettings: { enabled: true, historySize: 100 },
   });
   const restored = normalizeLayout({

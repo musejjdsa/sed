@@ -53,6 +53,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   scene-model.js            objects/groups/masks, transforms, JSON
   materials.js              material library + assignment rules (tested)
   reference.js              reference image planes: defaults, orientation
+  visibility.js             tri-state On/Ghost/Off visibility (tested)
 src/app/
   store.js                  state, selection, actions, undo history
   autosave.js               scene autosave to localStorage (tested)
@@ -67,6 +68,7 @@ src/view/
   floor-grid.js             Perspective floor disc + spotlight math (tested)
   grid-coverage.js          pure grid-rebuild decision (pan reuse, tested)
   grid-settings.js          grid colours/opacity/major-every + contrast (tested)
+  ghost-settings.js         ghost-visibility presentation prefs (tested)
   normals.js                face-normal arrows for View > Normals (tested)
   face-picking.js           edge-on face screen-distance picking (tested)
   picking.js                occlusion picking + click cycling (tested)
@@ -98,7 +100,7 @@ src/components/             custom web elements (light DOM panels)
   menu-bar.js               File/Edit/Model/View/Preferences menus
   menu-model.js             pure menu structure + enabled states (tested)
   tool-panel.js             contextual sidebar: face ops, materials
-  scene-outliner.js         object/group tree, click + Shift-click select
+  scene-outliner.js         object/group tree, tri-state eye per row
   inspector-panel.js        numeric position/rotation, move up/down
 scripts/bundle.mjs          zero-dependency single-file bundler (Try-It)
 tests/                      node --test suites (model, layout, render modes, CSG/masks, reference, version, bundle)
@@ -175,6 +177,24 @@ Grid, All Preferences… `Ctrl+,`), edit-mode and transform-gizmo icons, and gri
 pane)/snap/cell-size. The sidebar
 holds the outliner, inspector, Face operations (Face mode only) and
 Materials (collapsed to a swatch row until expanded).
+
+Visibility: every Scene-list row (object, group, reference plane)
+has an eye button cycling **On → Ghost → Off → On** (also a
+Visibility drop-down in the inspector). On renders and picks
+normally. Ghost draws a faint outline/fill in every pane/render
+mode but viewport clicks pass through it and it never occludes —
+select it in the Scene list to edit it. Off is not rendered or
+pickable. A group's state combines with descendants', most
+restrictive wins (Off > Ghost > On): an Off group hides its
+subtree, a Ghost group ghosts On descendants, a child set Off
+stays Off, and each node's own state is preserved underneath.
+Ghost presentation (fill opacity, colour, outline-only, edge
+opacity) lives in Preferences > All Preferences > Appearance and
+persists with the layout. Visibility is saved in Export/Import
+JSON and autosave; legacy `visible: false` migrates to Off. Mask
+cutting is display-independent: a Ghost/Off mask still cuts its
+target in Rendered panes, and a Ghost target shows its cut result
+ghosted.
 
 Separators: drag the vertical separator to resize the left column vs
 the large pane; drag either horizontal separator to resize the two
@@ -451,8 +471,8 @@ Face clicks pass through it) to drag it with grid snapping, or edit
 it in the inspector: replace image, width in metres (height follows
 the aspect ratio), opacity, depth (behind model / normal 3D
 occlusion / in front for tracing), side (front only / both), show in
-Perspective, flip horizontal/vertical, locked, visible, and
-align-to-view buttons. Eye/lock toggles also sit on its Scene-list
+Perspective, flip horizontal/vertical, locked, visibility, and
+align-to-view buttons. Eye (On/Ghost/Off) and lock toggles sit on its Scene-list
 row; a locked plane ignores viewport clicks (select it in the list
 to unlock). Planes group, duplicate and delete like objects, are
 saved in Export/Import JSON (image embedded, downscaled to at most

@@ -37,6 +37,8 @@ export const RENDER_ORDER = Object.freeze({
   grid: -1,
   normalReference: 1,
   modelEdges: 2,
+  visibilityGhostFace: 3,
+  visibilityGhostEdges: 4,
   ghostFace: 5,
   ghostEdges: 6,
   frontReference: 7,
