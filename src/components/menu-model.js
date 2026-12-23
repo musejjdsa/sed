@@ -70,6 +70,9 @@ export const buildMenus = (state) => [
       item('split-face', 'Split Face', {
         shortcut: 'S', disabled: !state.hasFace,
       }),
+      item('create-face', 'Create Face', {
+        shortcut: 'Shift+F', disabled: !state.canCreateFace,
+      }),
       sep(),
       item('bake-mask', 'Bake Mask', { disabled: !state.canBakeMask }),
     ],
@@ -159,6 +162,11 @@ export const menuStateFromStore = (store) => {
       || Boolean(store.insetArmed),
     hasFace: Boolean(selection.face)
       || selection.elements.some((el) => el.kind === 'face'),
+    // Enabled whenever a fill could be attempted; the store
+    // refuses with a reason (open loop, multi-object, …).
+    canCreateFace: (store.mode === 'vertex' || store.mode === 'edge')
+      && selection.elements
+        .filter((el) => el.kind === store.mode).length >= 3,
     canBakeMask: Boolean(single
       && ((single.kind === 'object' && single.maskFor) || maskedTarget)),
     showNormals: store.showNormals,

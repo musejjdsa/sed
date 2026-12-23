@@ -216,6 +216,18 @@ bar icons). Hover highlights; click selects; drag pulls:
 - Edge mode: drag edges in the view plane. Adjacent faces follow
   because vertices are shared. In Perspective, vertex/edge dragging
   happens on a camera-facing plane (no snapping there).
+- **Create Face** (`Shift+F`, Model menu — plain `F` frames): in
+  Vertex mode, select 3+ vertices of one object in any order
+  (marquee works) and a surface is created between them, ordered
+  around their centroid; in Edge mode, select edges forming a
+  closed loop. Winding is auto-oriented — shared edges with
+  existing faces force consistent normals when closing a hole, a
+  free-standing face faces the active pane's camera — so clockwise
+  vs counter-clockwise selection never matters. Non-planar loops
+  are allowed and noted; duplicate faces, open loops, collinear
+  vertices and multi-object selections refuse with a reason in the
+  status bar and diagnostics log. The new face (object-default
+  material) becomes the selection; one undo step.
 - Face mode: click a face, then Split (`S`) divides it across the
   midpoints of two opposite edges — midpoints propagate into neighbouring
   faces so the mesh stays watertight — or Extrude (`X`) pushes it along

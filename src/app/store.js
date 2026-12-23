@@ -26,14 +26,16 @@ import {
 } from '../model/reference.js';
 import {
   splitFace, extrudeFace, dissolveEdges, deleteFaces,
-  insetFaces, maxInsetAmount, extrudeFaces,
+  insetFaces, maxInsetAmount, extrudeFaces, createFace,
 } from '../model/operations.js';
 import {
   applyMaterialToSelection, createMaterial, deleteMaterial,
   duplicateMaterial, ensureSceneMaterials, updateMaterial,
 } from '../model/materials.js';
 import { faceCenter, faceNormal } from '../model/mesh-data.js';
-import { transformDirection, transformPoint } from '../model/mat4.js';
+import {
+  invert, transformDirection, transformPoint,
+} from '../model/mat4.js';
 import {
   DEFAULT_GRID_SETTINGS, normalizeGridSettings,
 } from '../view/grid-settings.js';
@@ -47,8 +49,8 @@ export const MODES = ['object', 'vertex', 'edge', 'face'];
 
 export const MODE_HINTS = {
   object: 'Object mode — C cleave',
-  vertex: 'Vertex mode — active object only',
-  edge: 'Edge mode',
+  vertex: 'Vertex mode — Shift+F create face',
+  edge: 'Edge mode — Shift+F create face',
   face: 'Face mode — S split · X extrude · I inset · C cleave',
 };
 
@@ -137,6 +139,10 @@ export class Store extends EventTarget {
     // fitted to 90% of its visible height and centered on its view
     // center. Null in standalone/test use (front, 9m, origin).
     this.activePaneInfo = null;
+    // Set by modeler-app: () => world direction from the scene
+    // toward the active pane's camera, so a free-standing created
+    // face can face the viewer. Null in standalone/test use.
+    this.activeCameraDirection = null;
     this.status = '';
     // Diagnostics log (app/diagnostics.js): session-only entries,
     // settings persisted with the layout by modeler-app.
@@ -883,6 +889,68 @@ export class Store extends EventTarget {
     } catch (error) {
       this.setStatus(error.message);
     }
+  }
+
+  // Create Face / Fill (Shift+F, Model menu): a surface between
+  // the selected vertices (Vertex mode, any order) or the
+  // selected edges forming a closed loop (Edge mode). Winding is
+  // auto-oriented by the model operation; the new face becomes
+  // the selection. One undo step; refusals leave scene, history
+  // and selection untouched and say why in status + diagnostics.
+  createFaceFromSelection() {
+    const refuse = (reason) => {
+      this.setStatus(`Create Face: ${reason}`);
+      this.recordDiagnostic('Create face', 'refused', reason);
+      return null;
+    };
+    if (this.mode !== 'vertex' && this.mode !== 'edge') {
+      return refuse('works in Vertex or Edge mode');
+    }
+    const kind = this.mode;
+    const elements = this.selection.elements.filter((el) => el.kind === kind);
+    if (elements.length < 3) {
+      return refuse(kind === 'vertex'
+        ? 'select at least 3 vertices'
+        : 'select at least 3 edges forming a closed loop');
+    }
+    const nodeIds = [...new Set(elements.map((el) => el.nodeId))];
+    if (nodeIds.length > 1) {
+      return refuse('selection spans multiple objects — merge them first');
+    }
+    const [nodeId] = nodeIds;
+    const node = this.scene.nodes[nodeId];
+    if (node?.kind !== 'object') return refuse('selection is not an object');
+    const worldCamera = this.activeCameraDirection?.() ?? null;
+    const cameraDirection = worldCamera
+      ? transformDirection(invert(worldMatrix(this.scene, nodeId)), worldCamera)
+      : null;
+    const result = createFace(node.mesh, {
+      vertexIndices: kind === 'vertex'
+        ? elements.map((el) => el.index) : null,
+      edges: kind === 'edge'
+        ? elements.map((el) => [el.a, el.b]) : null,
+      cameraDirection,
+    });
+    if (result.error) return refuse(result.error);
+    const before = serializeScene(this.scene);
+    node.mesh = result.mesh;
+    this.commitSnapshot(before);
+    this.selectElements([{
+      kind: 'face', nodeId, index: result.faceIndex,
+    }]);
+    const notes = [];
+    if (result.nonPlanar) notes.push('non-planar loop');
+    if (result.sharedEdges) {
+      notes.push(`oriented by ${result.sharedEdges} shared edge`
+        + `${result.sharedEdges === 1 ? '' : 's'}`);
+    }
+    this.setStatus(`Created a ${result.ring.length}-sided face on ${node.name}`
+      + (notes.length ? ` (${notes.join('; ')})` : ''));
+    this.recordDiagnostic('Create face', 'success',
+      `${result.ring.length}-sided face on ${node.name} from `
+      + `${elements.length} selected ${kind}s`
+      + (notes.length ? `; ${notes.join('; ')}` : ''));
+    return result;
   }
 
   extrudeSelectedFace() {

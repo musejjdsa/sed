@@ -193,6 +193,9 @@ export class ModelerApp extends HTMLElement {
       const center = (rig.isOrtho ? rig.center : rig.orbitTarget).toArray();
       return { view: viewType, viewHeight, center };
     };
+    this.store.activeCameraDirection = () => (
+      this.activePane().rig.towardCameraDirection()
+    );
     this.activatePane(this.layout.activePane, { force: true });
     this.updateStatus(this.initialStatus ?? MODE_HINTS[this.store.mode]);
 
@@ -554,6 +557,7 @@ export class ModelerApp extends HTMLElement {
       inset: () => (store.insetArmed ? store.commitInset() : store.armInset()),
       extrude: () => store.extrudeSelectedFace(),
       'split-face': () => store.splitSelectedFace(),
+      'create-face': () => store.createFaceFromSelection(),
       'bake-mask': () => {
         const [selectedId] = store.selection.nodes;
         const node = store.scene.nodes[selectedId];
