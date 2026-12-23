@@ -88,7 +88,9 @@ export class ModelerApp extends HTMLElement {
     const autosave = loadAutosave(storage);
     if (autosave.status === 'ok') this.store.scene = autosave.scene;
     this.initialStatus = autosave.status === 'ok'
-      ? 'Restored autosaved scene'
+      ? (autosave.repairSummary
+        ? `Restored autosaved scene — hierarchy repaired: ${autosave.repairSummary}`
+        : 'Restored autosaved scene')
       : autosave.status === 'corrupt'
         ? 'Autosave unreadable — started with a fresh scene'
         : null;
@@ -108,6 +110,14 @@ export class ModelerApp extends HTMLElement {
     this.store.spotlightGrid = this.layout.spotlightGrid;
     this.store.gridSettings = this.layout.gridSettings;
     this.store.diagnosticSettings = this.layout.diagnosticSettings;
+    if (autosave.status === 'ok' && autosave.repairSummary) {
+      this.store.recordDiagnostic('Autosave restore', 'success',
+        `hierarchy repaired: ${autosave.repairSummary}`);
+      // Overwrite the corrupt autosave with the repaired scene now,
+      // so the next refresh starts clean even with no further edits.
+      this.autosaver.schedule();
+      this.autosaver.flush();
+    }
     // Top-bar/View-menu Grid mirrors the active pane's toggle.
     this.store.grid = {
       ...this.store.grid,

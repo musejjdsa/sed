@@ -468,7 +468,14 @@ keeps sub-micron sliver geometry unrounded rather than collapsing
 it). The open scene
 also autosaves to `localStorage` after every change (debounced, and
 flushed when the tab hides/closes), so a refresh restores it;
-selection, mode and undo history are not persisted. If storage is
+selection, mode and undo history are not persisted. A corrupt
+hierarchy in an autosave or imported scene (missing group children,
+orphan nodes, duplicate claims, cycles) is repaired on load —
+missing references dropped, orphans recovered to the roots,
+repair-emptied groups removed — with the repair noted in the
+status bar and diagnostics, and the repaired scene written back
+to autosave; serialization repairs in place first, so a corrupt
+hierarchy is never persisted. If storage is
 full (large embedded reference images), the status bar says so once
 and editing continues unsaved until a save succeeds again.
 

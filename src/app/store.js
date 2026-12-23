@@ -12,7 +12,9 @@
 import {
   createStarterScene, addBox, addSphere, addCylinder, addReference,
   groupNodes, ungroupNode, duplicateNode, deleteNode,
-  translateNodeWorld, serializeScene, deserializeScene, descendantsOf, parentOf,
+  translateNodeWorld, serializeScene, deserializeScene,
+  deserializeSceneWithReport, hierarchyRepairSummary,
+  repairSceneHierarchy, descendantsOf, parentOf,
   elementsCentroidWorld, moveElementsWorld, moveTargetsWorld,
   rotateElementsWorld, rotateTargetsWorld, rotateNodeWorldAbout,
   elementTargets,
@@ -613,6 +615,12 @@ export class Store extends EventTarget {
       this.pruneSelection();
       throw error;
     }
+    const repairSummary = hierarchyRepairSummary(
+      repairSceneHierarchy(this.scene),
+    );
+    if (repairSummary) {
+      this.recordDiagnostic('Hierarchy repair', 'success', repairSummary);
+    }
     this.pruneSelection();
     this.emit('scene');
     this.emit('selection');
@@ -748,7 +756,7 @@ export class Store extends EventTarget {
     if (!ids.length) return;
     const copies = this.mutate((scene) => ids.map(
       (id) => duplicateNode(scene, id),
-    ));
+    ).filter(Boolean));
     this.selectNodes(copies);
     this.setStatus(copies.length === 1
       ? `Duplicated to ${this.scene.nodes[copies[0]].name}`
@@ -2052,15 +2060,21 @@ export class Store extends EventTarget {
   }
 
   importScene(json) {
-    const scene = deserializeScene(json); // throws on bad input, scene untouched
+    // Throws on bad input, scene untouched; a corrupt hierarchy
+    // is repaired and reported instead of failing the import.
+    const { scene, repairReport } = deserializeSceneWithReport(json);
+    const repairSummary = hierarchyRepairSummary(repairReport);
     if (this.insetArmed) this.cancelInset();
     this.beginHistory();
     this.scene = scene;
     this.pruneMaterialSelection();
     this.clearSelection();
     this.emit('scene');
-    this.setStatus('Scene imported');
+    this.setStatus(repairSummary
+      ? `Scene imported — hierarchy repaired: ${repairSummary}`
+      : 'Scene imported');
     this.recordDiagnostic('Import scene', 'success',
-      `${Object.keys(scene.nodes).length} node(s) imported`);
+      `${Object.keys(scene.nodes).length} node(s) imported`
+      + (repairSummary ? `; repaired: ${repairSummary}` : ''));
   }
 }

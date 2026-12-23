@@ -7,7 +7,9 @@
 // Everything here is storage-agnostic (any { getItem, setItem }
 // object works) and timer-injectable, so it unit-tests without a DOM.
 
-import { deserializeScene } from '../model/scene-model.js';
+import {
+  deserializeSceneWithReport, hierarchyRepairSummary,
+} from '../model/scene-model.js';
 
 export const AUTOSAVE_KEY = 'sed-autosave-v1';
 export const AUTOSAVE_DELAY_MS = 300;
@@ -20,7 +22,10 @@ export const encodeAutosave = (sceneJson, savedAt) => JSON.stringify({
 
 // Read + validate the stored autosave. Returns one of:
 //   { status: 'empty' }                  nothing stored / no storage
-//   { status: 'ok', scene, savedAt }     scene is deserialized
+//   { status: 'ok', scene, savedAt, repairReport, repairSummary }
+//                                        scene is deserialized; a
+//                                        corrupt hierarchy is repaired
+//                                        and reported, not fatal
 //   { status: 'corrupt' }                present but unusable
 // Never throws: a bad autosave must not stop the app starting.
 export const loadAutosave = (storage) => {
@@ -36,10 +41,13 @@ export const loadAutosave = (storage) => {
     if (!data || typeof data !== 'object' || !('scene' in data)) {
       return { status: 'corrupt' };
     }
+    const { scene, repairReport } = deserializeSceneWithReport(data.scene);
     return {
       status: 'ok',
-      scene: deserializeScene(data.scene),
+      scene,
       savedAt: data.savedAt ?? null,
+      repairReport,
+      repairSummary: hierarchyRepairSummary(repairReport),
     };
   } catch {
     return { status: 'corrupt' };
