@@ -17,6 +17,7 @@ import {
   rotateElementsWorld, rotateTargetsWorld, rotateNodeWorldAbout,
   elementTargets,
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
+  targetsBoundsWorld,
   bakeMask, bakeAllMasks, isMask, mergeAndWeld, activeVertexObjectIds,
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
   planeCrossesObjects, worldMatrix,
@@ -33,6 +34,7 @@ import {
   duplicateMaterial, ensureSceneMaterials, updateMaterial,
 } from '../model/materials.js';
 import { faceCenter, faceNormal } from '../model/mesh-data.js';
+import { parseLengthToMetres, formatMetres } from '../model/units.js';
 import {
   invert, transformDirection, transformPoint,
 } from '../model/mat4.js';
@@ -1712,6 +1714,72 @@ export class Store extends EventTarget {
     const centroid = targetsCentroidWorld(this.scene, targets);
     if (!centroid) return false;
     this.mutate((scene) => scaleTargetsWorld(scene, targets, centroid, axis, factor));
+    return true;
+  }
+
+  // Vertex targets the dimension fields measure/scale: the element
+  // set, else selected object/group descendant meshes (reference
+  // planes excluded — their Width field sizes them).
+  dimensionTargets() {
+    if (this.selection.elements.length) return this.elementTargets();
+    return this.selection.nodes
+      .flatMap((id) => nodeVertexTargets(this.scene, id));
+  }
+
+  // Current Width/Height/Depth (world bbox X/Y/Z, metres) of the
+  // selection, or null when nothing measurable is selected.
+  selectionDimensionsWorld() {
+    const bounds = targetsBoundsWorld(this.scene, this.dimensionTargets());
+    if (!bounds) return null;
+    return {
+      bounds,
+      size: bounds.max.map((max, axis) => max - bounds.min[axis]),
+      centre: bounds.max.map((max, axis) => (max + bounds.min[axis]) / 2),
+    };
+  }
+
+  // Inspector dimension edit: set one bbox axis to an exact length
+  // (number = metres, string may carry units: 23.75ft, 23'9", 6in,
+  // 250cm). Vertices scale along that world axis about the bbox
+  // centre — the anchor stays put, other axes unchanged, group
+  // descendants move with the scale because their world vertices
+  // are what scale. One undo step. Invalid/zero/negative and
+  // zero-size axes (a flat face's normal axis) refuse with status
+  // + diagnostics and leave the scene untouched.
+  setSelectionDimensionAxis(axis, input) {
+    const names = ['Width', 'Height', 'Depth'];
+    const name = names[axis] ?? 'Dimension';
+    const refuse = (reason) => {
+      this.setStatus(`${name} not set: ${reason}`);
+      this.recordDiagnostic('Set dimension', 'refused',
+        `${name} ${JSON.stringify(String(input))} — ${reason}`);
+      return false;
+    };
+    const metres = parseLengthToMetres(input);
+    if (metres === null) return refuse('not a length (try 2.5, 2.5m, 23.75ft)');
+    if (metres <= 0) return refuse('size must be greater than zero');
+    const targets = this.dimensionTargets();
+    const dims = this.selectionDimensionsWorld();
+    if (!dims || !targets.length) return refuse('nothing measurable selected');
+    const current = dims.size[axis];
+    if (!(current > 1e-9)) {
+      return refuse(`current ${name.toLowerCase()} is 0 — nothing to scale`);
+    }
+    if (Math.abs(metres - current) < 1e-9) {
+      this.setStatus(`${name} already ${formatMetres(current)} m`);
+      return true;
+    }
+    const factor = metres / current;
+    this.mutate((scene) => scaleTargetsWorld(
+      scene, targets, dims.centre, axis, factor,
+    ));
+    const shown = typeof input === 'string' && /[a-z'"]/i.test(input)
+      ? `${formatMetres(metres)} m (${input.trim()})`
+      : `${formatMetres(metres)} m`;
+    this.setStatus(`${name} set to ${shown}`);
+    this.recordDiagnostic('Set dimension', 'success',
+      `${name} ${formatMetres(current)} m -> ${shown}, `
+      + 'anchored at bbox centre');
     return true;
   }
 

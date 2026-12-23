@@ -207,7 +207,15 @@ bar icons). Hover highlights; click selects; drag pulls:
   toggles it back out), and Shift-drag adds the object if needed and
   moves the whole selection together. `PageUp`/`PageDown` move up/down by
   one grid cell (Shift for a tenth). Inspector has numeric X/Y/Z position
-  and rotation (degrees) plus Move Up/Down buttons.
+  and rotation (degrees) plus Move Up/Down buttons. **Dimensions**
+  (Width/Height/Depth) show the selection's world bounding-box size;
+  editing one sets that axis exactly, scaling about the bbox centre
+  (other axes unchanged) — works for objects, groups (descendants
+  scale with their separation) and element sets. Dimension, position
+  and reference-width fields accept units: plain numbers are metres,
+  or `2.5m`, `250cm`, `2500mm`, `23.75ft`, `23'9"`, `6in` — values
+  display back in metres. Zero/negative/invalid sizes refuse with a
+  status + diagnostics entry.
 - Vertex mode: only the active object's vertices are shown and
   selectable — click an object (or select it in the outliner) to make
   it active, then drag its vertices. A selected group makes all its

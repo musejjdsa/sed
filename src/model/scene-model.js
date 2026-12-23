@@ -630,6 +630,23 @@ export const selectionBoundsWorld = (scene, selection) => {
   return finishBounds(bounds);
 };
 
+// World bounds of explicit vertex targets (dimension fields):
+// element sets and object/group descendants share this, so the
+// measured box is exactly the vertices a resize would scale.
+export const targetsBoundsWorld = (scene, targets) => {
+  const bounds = emptyBounds();
+  for (const { nodeId, indices } of dedupeTargets(targets)) {
+    const node = scene.nodes[nodeId];
+    if (node?.kind !== 'object') continue;
+    const matrix = worldMatrix(scene, nodeId);
+    for (const index of indices) {
+      const vertex = node.mesh?.vertices?.[index];
+      if (vertex) expandBounds(bounds, transformPoint(matrix, vertex));
+    }
+  }
+  return finishBounds(bounds);
+};
+
 // What Frame (F) should fit: the selection when there is one, the
 // whole scene otherwise. `framedSelection` lets the UI say which.
 export const frameBoundsWorld = (scene, selection) => {

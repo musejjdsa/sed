@@ -931,6 +931,13 @@ fieldset {
       & sed-input { flex: 1; min-width: 0; }
     }
   }
+
+  /* Width/Height/Depth labels stack above their fields. */
+  & .dimension-fields label {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+  }
 }
 
 @media (max-width: 900px) {
