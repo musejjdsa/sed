@@ -42,7 +42,7 @@ export const buildMenus = (state) => [
         shortcut: 'Ctrl+G', disabled: state.selectionCount < 2,
       }),
       item('ungroup', 'Ungroup', {
-        shortcut: 'Ctrl+Shift+G', disabled: !state.singleGroup,
+        shortcut: 'Ctrl+Shift+G', disabled: !(state.canUngroup ?? state.singleGroup),
       }),
       item('merge-weld', 'Merge & Weld', { disabled: !state.canMergeWeld }),
     ],
@@ -148,8 +148,11 @@ export const menuStateFromStore = (store) => {
     canUndo: store.undoStack.length > 0,
     canRedo: store.redoStack.length > 0,
     hasSelection: selection.nodes.length > 0,
-    selectionCount: selection.nodes.length,
+    selectionCount: store.selectedRootIds().length,
     singleGroup: single?.kind === 'group',
+    canUngroup: selection.nodes.some(
+      (id) => store.scene.nodes[id]?.kind === 'group',
+    ),
     canMergeWeld: store.mode === 'object' && store.mergeableObjectCount() > 0,
     deleteLabel: DELETE_LABELS[store.mode] ?? 'Delete',
     cleaveArmed: store.cleaveArmed,

@@ -20,7 +20,7 @@ import {
   targetsBoundsWorld,
   bakeMask, bakeAllMasks, isMask, mergeAndWeld, activeVertexObjectIds,
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
-  planeCrossesObjects, worldMatrix,
+  planeCrossesObjects, worldMatrix, normalizeNodeSelection,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
@@ -319,10 +319,7 @@ export class Store extends EventTarget {
   // Selected node ids with descendants of other selected nodes
   // dropped (a group plus its child would transform twice).
   selectedRootIds() {
-    const ids = this.selection.nodes.filter((id) => this.scene.nodes[id]);
-    return ids.filter((id) => !ids.some(
-      (other) => other !== id && descendantsOf(this.scene, other).includes(id),
-    ));
+    return normalizeNodeSelection(this.scene, this.selection.nodes);
   }
 
   // Apply one incremental gizmo drag step transiently (history is
@@ -421,9 +418,13 @@ export class Store extends EventTarget {
   // --- selection --------------------------------------------------------------
   selectNodes(ids, { additive = false } = {}) {
     const nodes = additive
-      ? [...new Set([...this.selection.nodes, ...ids])]
+      ? [...this.selection.nodes, ...ids]
       : [...ids];
-    this.selection = makeSelection(nodes);
+    // An ancestor covers its subtree: never keep both, or move /
+    // delete / duplicate would act on the descendant twice.
+    this.selection = makeSelection(
+      normalizeNodeSelection(this.scene, nodes),
+    );
     this.emit('selection');
   }
 
@@ -449,10 +450,28 @@ export class Store extends EventTarget {
   }
 
   toggleNode(id) {
-    const nodes = this.selection.nodes.includes(id)
-      ? this.selection.nodes.filter((n) => n !== id)
-      : [...this.selection.nodes, id];
-    this.selection = makeSelection(nodes);
+    if (!this.scene.nodes[id]) return;
+    let nodes;
+    if (this.selection.nodes.includes(id)) {
+      nodes = this.selection.nodes.filter((n) => n !== id);
+    } else if (this.selection.nodes.some(
+      (selected) => descendantsOf(this.scene, selected).includes(id),
+    )) {
+      // Shift-clicking a child of a selected group drills into it:
+      // the group selection is replaced by the child, so siblings
+      // inside the group can then be shift-selected and subgrouped.
+      nodes = [
+        ...this.selection.nodes.filter(
+          (selected) => !descendantsOf(this.scene, selected).includes(id),
+        ),
+        id,
+      ];
+    } else {
+      nodes = [...this.selection.nodes, id];
+    }
+    this.selection = makeSelection(
+      normalizeNodeSelection(this.scene, nodes),
+    );
     this.emit('selection');
   }
 
@@ -528,7 +547,12 @@ export class Store extends EventTarget {
     // Element owners stay in `nodes` (active-vertex rule reads it);
     // a vertex whose owner was deleted is already filtered above.
     const owners = elements.map((el) => el.nodeId);
-    this.selection = makeSelection([...nodes, ...owners], elements);
+    this.selection = makeSelection(
+      elements.length
+        ? [...nodes, ...owners]
+        : normalizeNodeSelection(this.scene, nodes),
+      elements,
+    );
   }
 
   // --- history ------------------------------------------------------------------
@@ -570,10 +594,25 @@ export class Store extends EventTarget {
       `${this.redoStack.length} redo step(s) left`);
   }
 
-  // Run a scene mutation as one undoable step.
+  // Run a scene mutation as one undoable step. Transactional: a
+  // throwing mutation restores the exact pre-mutation scene and
+  // history, so a refused action (e.g. grouping one item) never
+  // leaves a phantom undo step or a half-applied scene.
   mutate(fn) {
+    const snapshot = JSON.parse(JSON.stringify(this.scene));
+    const redoStack = this.redoStack;
     this.beginHistory();
-    const result = fn(this.scene);
+    let result;
+    try {
+      result = fn(this.scene);
+    } catch (error) {
+      this.scene = snapshot;
+      this.undoStack.pop();
+      this.redoStack = redoStack;
+      this.pruneMaterialSelection();
+      this.pruneSelection();
+      throw error;
+    }
     this.pruneSelection();
     this.emit('scene');
     this.emit('selection');
@@ -705,11 +744,15 @@ export class Store extends EventTarget {
   }
 
   duplicateSelected() {
-    const [first] = this.selection.nodes;
-    if (!first) return;
-    const id = this.mutate((scene) => duplicateNode(scene, first));
-    this.selectNodes([id]);
-    this.setStatus(`Duplicated to ${this.scene.nodes[id].name}`);
+    const ids = this.selectedRootIds();
+    if (!ids.length) return;
+    const copies = this.mutate((scene) => ids.map(
+      (id) => duplicateNode(scene, id),
+    ));
+    this.selectNodes(copies);
+    this.setStatus(copies.length === 1
+      ? `Duplicated to ${this.scene.nodes[copies[0]].name}`
+      : `Duplicated ${copies.length} items`);
   }
 
   // Delete acts on what the mode selects: Object mode deletes
@@ -731,7 +774,7 @@ export class Store extends EventTarget {
       return this.deleteSelectedElements();
     }
     if (!this.selection.nodes.length) return null;
-    const ids = [...this.selection.nodes];
+    const ids = this.selectedRootIds();
     const names = ids.map((id) => this.scene.nodes[id]?.name ?? id);
     this.mutate((scene) => ids.forEach((id) => {
       if (scene.nodes[id]) deleteNode(scene, id);
@@ -810,20 +853,47 @@ export class Store extends EventTarget {
       const id = this.mutate((scene) => groupNodes(scene, this.selection.nodes));
       this.selectNodes([id]);
       this.setStatus(`Grouped into ${this.scene.nodes[id].name}`);
+      this.recordDiagnostic('Group', 'success',
+        `${this.scene.nodes[id].children.length} item(s) into `
+        + this.scene.nodes[id].name);
     } catch (error) {
       this.setStatus(error.message);
+      this.recordDiagnostic('Group', 'refused', error.message);
     }
   }
 
+  // Dissolve every selected group (outer + inner both go, leaving
+  // the innermost children in place); selection lands on the
+  // resulting children. One undo step.
   ungroupSelected() {
-    const [first] = this.selection.nodes;
-    if (!first || this.scene.nodes[first]?.kind !== 'group') {
+    const groupIds = this.selection.nodes.filter(
+      (id) => this.scene.nodes[id]?.kind === 'group',
+    );
+    if (!groupIds.length) {
       this.setStatus('Select a group to ungroup');
+      this.recordDiagnostic('Ungroup', 'refused', 'no group selected');
       return;
     }
-    const children = this.mutate((scene) => ungroupNode(scene, first));
+    const names = groupIds.map((id) => this.scene.nodes[id].name);
+    const children = this.mutate((scene) => {
+      // Start from the selection so non-group selections survive;
+      // each dissolved group is replaced by its children in place.
+      let result = [...this.selection.nodes];
+      for (const groupId of groupIds) {
+        if (scene.nodes[groupId]?.kind !== 'group') continue;
+        const dissolved = ungroupNode(scene, groupId);
+        result = result.flatMap(
+          (id) => (id === groupId ? dissolved : [id]),
+        );
+      }
+      return result;
+    });
     this.selectNodes(children);
-    this.setStatus('Ungrouped');
+    this.setStatus(groupIds.length === 1
+      ? 'Ungrouped'
+      : `Ungrouped ${groupIds.length} groups`);
+    this.recordDiagnostic('Ungroup', 'success',
+      `dissolved ${names.join(', ')}`);
   }
 
   // Objects a Merge & Weld would join (groups expanded,
@@ -1807,7 +1877,7 @@ export class Store extends EventTarget {
     }
     // Locked reference planes don't move, even when selected via the
     // outliner (a group containing one still moves as a unit).
-    const ids = this.selection.nodes.filter((id) => {
+    const ids = this.selectedRootIds().filter((id) => {
       const node = this.scene.nodes[id];
       return node && !(node.kind === 'reference' && node.locked);
     });
