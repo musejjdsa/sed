@@ -108,13 +108,22 @@ export const gizmoHandles = (mode) => {
 // Parameter along the axis line (axisPoint + t·axisDir) of the
 // point closest to the picking ray, or null when ray and axis are
 // (near-)parallel — an ortho view looking straight down the axis,
-// where dragging along it has no screen direction anyway.
+// where dragging along it has no screen direction anyway. Inputs
+// must be plain [x, y, z] arrays: a Three.js Vector3 here once
+// produced NaN (its components aren't indexed), which silently
+// killed every face-arrow drag, so non-finite input now refuses
+// loudly as null instead of propagating NaN into the drag.
+const isVec3 = (v) => Array.isArray(v) && v.length === 3
+  && v.every((c) => Number.isFinite(c));
+
 export const rayAxisParam = (rayOrigin, rayDir, axisPoint, axisDir) => {
+  if (![rayOrigin, rayDir, axisPoint, axisDir].every(isVec3)) return null;
   const da = dot(rayDir, axisDir);
   const denom = 1 - da * da;
   if (Math.abs(denom) < 1e-9) return null;
   const rel = sub(rayOrigin, axisPoint);
-  return (dot(rel, axisDir) - da * dot(rel, rayDir)) / denom;
+  const param = (dot(rel, axisDir) - da * dot(rel, rayDir)) / denom;
+  return Number.isFinite(param) ? param : null;
 };
 
 // Ray ∩ plane (planePoint, planeNormal), or null when parallel.
@@ -159,17 +168,17 @@ export const snapValue = (value, increment) => (
   increment > 0 ? Math.round(value / increment) * increment : value
 );
 
-// Extrude-arrow snap increment: a tenth of the grid cell. Snapping
-// the drag distance to whole cells made post-extrude adjustment
-// drags under half a cell register as exactly zero (the arrow felt
-// dead in every pane); tenth-cell steps stay grid-aligned while
-// remaining responsive at the default 1m cell.
-export const extrudeArrowSnapIncrement = (cell) => (
+// Face-arrow snap increment: a tenth of the grid cell. Snapping
+// the drag distance to whole cells made adjustment drags under
+// half a cell register as exactly zero (the arrow felt dead in
+// every pane); tenth-cell steps stay grid-aligned while remaining
+// responsive at the default 1m cell.
+export const faceArrowSnapIncrement = (cell) => (
   cell > 0 ? cell / 10 : 0
 );
 
-export const snapExtrudeArrowDistance = (distance, cell, snap) => (
-  snap ? snapValue(distance, extrudeArrowSnapIncrement(cell)) : distance
+export const snapFaceArrowDistance = (distance, cell, snap) => (
+  snap ? snapValue(distance, faceArrowSnapIncrement(cell)) : distance
 );
 
 // --- screen-space picking -----------------------------------------------------
@@ -182,6 +191,38 @@ export const pointSegmentDistance2D = (px, py, a, b) => {
     ? Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / lenSq))
     : 0;
   return Math.hypot(px - (a.x + dx * t), py - (a.y + dy * t));
+};
+
+// Face-normal arrow under a pane pixel: within 14px of the shaft
+// or hub, or 18px of the tip. A normal pointing at the camera
+// projects to a dot — the tip/hub circles still pick it, and the
+// drag falls back to vertical screen travel (below).
+export const pickFaceArrow = (screenCentre, screenBase, screenTip, px, py) => {
+  if (![screenCentre, screenBase, screenTip].every((p) => p
+    && Number.isFinite(p.x) && Number.isFinite(p.y))) return false;
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return false;
+  const shaftDistance = pointSegmentDistance2D(px, py, screenBase, screenTip);
+  const tipDistance = Math.hypot(px - screenTip.x, py - screenTip.y);
+  const hubDistance = Math.hypot(px - screenCentre.x, py - screenCentre.y);
+  return shaftDistance <= 14 || tipDistance <= 18 || hubDistance <= 14;
+};
+
+// Face-arrow drag distance in metres. Normally the ray/axis
+// parameter delta; when the normal points at the camera the axis
+// has no screen direction, so vertical travel drives it instead
+// (drag up = along the normal, down = against it), scaled by the
+// pane's metres-per-pixel at the arrow. Null when neither works.
+export const faceArrowDragDistance = ({
+  startParam, param, startY, currentY, metresPerPixel,
+}) => {
+  if (Number.isFinite(startParam) && Number.isFinite(param)) {
+    return param - startParam;
+  }
+  if (startParam === null && Number.isFinite(startY)
+    && Number.isFinite(currentY) && metresPerPixel > 0) {
+    return (startY - currentY) * metresPerPixel;
+  }
+  return null;
 };
 
 export const pointInPolygon2D = (px, py, points) => {

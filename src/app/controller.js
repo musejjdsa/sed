@@ -25,8 +25,8 @@ import { ClickCycle, mergeHoverCandidate } from '../view/picking.js';
 import { hideCleaveOverlay, showCleaveOverlay } from '../view/cleave-overlay.js';
 import {
   axisVector, rayAxisParam, rayPlanePoint, rotationAngleDelta,
-  scaleFactorFromDistances, snapValue, snapExtrudeArrowDistance,
-  extrudeArrowSnapIncrement,
+  scaleFactorFromDistances, snapValue, snapFaceArrowDistance,
+  faceArrowSnapIncrement, faceArrowDragDistance,
 } from '../view/gizmo.js';
 import { elementKey, MODE_HINTS } from './store.js';
 import { navigationCursor, navigationDragType } from '../view/navigation.js';
@@ -170,7 +170,7 @@ export class Controller {
           : store.insetArmed ? 'ew-resize' : 'default';
       }
       if (this.drag?.type === 'gizmo') this.cancelGizmoDrag();
-      if (this.drag?.type === 'extrude') store.cancelExtrudeDrag();
+      if (this.drag?.type === 'face-arrow') store.cancelFaceArrowDrag();
       if (this.drag?.type === 'cleave') store.setCleaveObjectDrag(null);
       this.clearDragSnapMarker();
       this.drag = null;
@@ -186,7 +186,7 @@ export class Controller {
       this.hoverCandidate = null;
       this.view.setHover(null);
       this.view.setGizmoHover(null);
-      this.view.setExtrudeHover(false);
+      this.view.setFaceArrowHover(false);
       if (store.cleaveArmed && store.mode === 'face' && this.cleavePointer) {
         // This pane owned the ghost: withdraw it everywhere;
         // the placed marker stays in all panes.
@@ -1183,43 +1183,49 @@ export class Controller {
       return;
     }
 
-    // Extrude arrow: drag along the face normal to push/pull a
-    // live extrusion (Face mode, faces selected, no other tool).
-    if (!this.store.gizmoMode && !this.store.cleaveArmed) {
+    // Face arrow: drag along the face normal to translate the
+    // selected face(s) (Face mode, no other tool). It takes
+    // precedence over element picking/marquee at the centroid,
+    // but Shift bypasses it so shift-click/marquee selection
+    // still works through the arrow. Navigation above wins first;
+    // the gizmo hides the arrow while a gizmo tool is active.
+    if (!this.store.gizmoMode && !this.store.cleaveArmed
+      && !event.shiftKey) {
       const { px, py } = this.view.ndcFromEvent(event);
-      const arrow = this.view.pickExtrudeArrow(px, py);
+      const arrow = this.view.pickFaceArrow(px, py);
       if (arrow) {
         const ray = this.rayFromEvent(event);
+        // arrow.normal is a plain [x, y, z] array (three-view
+        // keeps its Vector3 copy separate for drawing). Null
+        // startParam = normal pointing at the camera: the drag
+        // then runs on vertical screen travel instead of refusing.
         const startParam = rayAxisParam(
           ray.origin, ray.dir, arrow.centroid, arrow.normal,
         );
-        if (startParam === null) {
-          this.store.setStatus(
-            'Face normal points at the camera — drag the arrow in another pane',
-          );
-          this.store.recordDiagnostic('Extrude (arrow)', 'refused',
-            'face normal points at the camera in this pane');
-          return;
-        }
-        if (!this.store.beginExtrudeDrag()) {
-          this.store.setStatus('Extrude arrow unavailable for this selection');
-          this.store.recordDiagnostic('Extrude (arrow)', 'refused',
+        if (!this.store.beginFaceArrowDrag()) {
+          this.store.setStatus('Face arrow unavailable for this selection');
+          this.store.recordDiagnostic('Face arrow', 'refused',
             'arrow drag could not begin for the current selection/tool state');
           return;
         }
         this.drag = {
-          type: 'extrude',
+          type: 'face-arrow',
           centroid: arrow.centroid,
           normal: arrow.normal,
           startParam,
+          metresPerPixel: arrow.metresPerPixel,
           startX: event.clientX,
           startY: event.clientY,
           moved: false,
           rawDistance: 0,
         };
-        this.view.setExtrudeHover(true);
+        this.view.setFaceArrowHover(true);
         this.view.setHover(null);
-        this.store.setStatus('Extrude — drag along the arrow');
+        this.hoverCandidate = null;
+        this.el.style.cursor = 'grabbing';
+        this.store.setStatus(startParam === null
+          ? 'Move face — drag up/down along the normal'
+          : 'Move face — drag along the arrow');
         return;
       }
     }
@@ -1510,18 +1516,25 @@ export class Controller {
       this.onGizmoDragMove(event);
       return;
     }
-    if (drag?.type === 'extrude') {
+    if (drag?.type === 'face-arrow') {
       const ray = this.rayFromEvent(event);
-      const param = rayAxisParam(
+      const param = drag.startParam === null ? null : rayAxisParam(
         ray.origin, ray.dir, drag.centroid, drag.normal,
       );
-      if (param === null) return;
-      drag.rawDistance = param - drag.startParam;
-      const distance = snapExtrudeArrowDistance(
+      const rawDistance = faceArrowDragDistance({
+        startParam: drag.startParam,
+        param,
+        startY: drag.startY,
+        currentY: event.clientY,
+        metresPerPixel: drag.metresPerPixel,
+      });
+      if (rawDistance === null) return;
+      drag.rawDistance = rawDistance;
+      const distance = snapFaceArrowDistance(
         drag.rawDistance, store.grid.cell, store.grid.snap,
       );
       if (Math.abs(distance) > 1e-9) drag.moved = true;
-      store.setExtrudeDragDistance(distance);
+      store.setFaceArrowDragDistance(distance);
       return;
     }
     if (!drag) {
@@ -1543,19 +1556,20 @@ export class Controller {
         );
         return;
       }
-      if (!store.gizmoMode && !store.cleaveArmed && !store.insetArmed) {
+      if (!store.gizmoMode && !store.cleaveArmed && !store.insetArmed
+        && !event.shiftKey) {
         const { px, py } = this.view.ndcFromEvent(event);
-        const arrow = this.view.pickExtrudeArrow(px, py);
-        this.view.setExtrudeHover(Boolean(arrow));
+        const arrow = this.view.pickFaceArrow(px, py);
+        this.view.setFaceArrowHover(Boolean(arrow));
         if (arrow) {
           this.view.setHover(null);
           this.hoverCandidate = null;
           this.el.style.cursor = 'grab';
-          const label = 'Extrude — drag the arrow to push/pull';
+          const label = 'Move face — drag the arrow along the normal';
           if (store.status !== label) store.setStatus(label);
           return;
         }
-      } else this.view.setExtrudeHover(false);
+      } else this.view.setFaceArrowHover(false);
       if (store.gizmoMode && !store.cleaveArmed) {
         const { px, py } = this.view.ndcFromEvent(event);
         const handle = this.view.pickGizmoHandle(px, py);
@@ -1712,19 +1726,20 @@ export class Controller {
       this.drag = null;
       return;
     }
-    if (drag?.type === 'extrude') {
-      this.view.setExtrudeHover(false);
-      if (drag.moved) store.commitExtrudeDrag();
+    if (drag?.type === 'face-arrow') {
+      this.view.setFaceArrowHover(false);
+      this.el.style.cursor = 'default';
+      if (drag.moved) store.commitFaceArrowDrag();
       else {
-        store.cancelExtrudeDrag();
-        const increment = extrudeArrowSnapIncrement(store.grid.cell);
+        store.cancelFaceArrowDrag();
+        const increment = faceArrowSnapIncrement(store.grid.cell);
         const snappedToZero = store.grid.snap
           && Math.abs(drag.rawDistance ?? 0) > 1e-9;
         store.setStatus(snappedToZero
-          ? `Extrude arrow: drag further (snap ${increment}m) or turn Snap off`
-          : 'Extrude — drag the arrow to push/pull');
+          ? `Face arrow: drag further (snap ${increment}m) or turn Snap off`
+          : 'Move face — drag the arrow along the normal');
         if (snappedToZero) {
-          store.recordDiagnostic('Extrude (arrow)', 'refused',
+          store.recordDiagnostic('Face arrow', 'refused',
             `drag ${(drag.rawDistance).toFixed(3)}m snapped to zero `
             + `at ${increment}m increment`);
         }
@@ -1918,11 +1933,12 @@ export class Controller {
       case 'delete':
       case 'backspace': store.deleteSelected(); break;
       case 'escape':
-        if (this.drag?.type === 'extrude') {
-          store.cancelExtrudeDrag();
-          this.view.setExtrudeHover(false);
+        if (this.drag?.type === 'face-arrow') {
+          store.cancelFaceArrowDrag();
+          this.view.setFaceArrowHover(false);
+          this.el.style.cursor = 'default';
           this.drag = null;
-          store.setStatus('Extrude cancelled');
+          store.setStatus('Move face cancelled');
         } else if (store.insetArmed) {
           store.cancelInset();
           store.setStatus('Inset cancelled');
