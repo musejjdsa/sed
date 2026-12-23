@@ -122,13 +122,32 @@ export const addReference = (scene, {
 };
 
 export const parentOf = (scene, id) => Object.values(scene.nodes)
-  .find((node) => node.kind === 'group' && node.children.includes(id))?.id ?? null;
+  .find((node) => node.kind === 'group'
+    && Array.isArray(node.children) && node.children.includes(id))?.id ?? null;
 
-// All descendant ids of a node (not including itself).
-export const descendantsOf = (scene, id) => {
+// All descendant ids of a node (not including itself). The visited
+// set keeps a corrupt cyclic hierarchy (hand-edited import) from
+// recursing forever; deserializeScene also normalizes cycles away.
+export const descendantsOf = (scene, id, visited = new Set([id])) => {
   const node = scene.nodes[id];
-  if (!node || node.kind !== 'group') return [];
-  return node.children.flatMap((child) => [child, ...descendantsOf(scene, child)]);
+  if (!node || node.kind !== 'group' || !Array.isArray(node.children)) return [];
+  const out = [];
+  for (const child of node.children) {
+    if (!scene.nodes[child] || visited.has(child)) continue;
+    visited.add(child);
+    out.push(child, ...descendantsOf(scene, child, visited));
+  }
+  return out;
+};
+
+// Selection ids with duplicates, stale ids and descendants of other
+// selected nodes removed (an ancestor already covers its subtree,
+// so keeping both would double-transform/delete/count it).
+export const normalizeNodeSelection = (scene, ids) => {
+  const unique = [...new Set(ids ?? [])].filter((id) => scene.nodes[id]);
+  return unique.filter((id) => !unique.some(
+    (other) => other !== id && descendantsOf(scene, other).includes(id),
+  ));
 };
 
 // Object ids whose vertices are editable in Vertex mode: the
@@ -163,9 +182,11 @@ export const activeVertexObjectIds = (scene, selection) => {
 
 export const ancestorsOf = (scene, id) => {
   const ancestors = [];
+  const seen = new Set([id]);
   let parent = parentOf(scene, id);
-  while (parent) {
+  while (parent && !seen.has(parent)) {
     ancestors.push(parent);
+    seen.add(parent);
     parent = parentOf(scene, parent);
   }
   return ancestors;
@@ -201,8 +222,10 @@ export const localMatrix = (node) => compose(node.position, node.rotationDeg);
 
 export const worldMatrix = (scene, id) => {
   const chain = [];
+  const seen = new Set();
   let current = id;
-  while (current) {
+  while (current && scene.nodes[current] && !seen.has(current)) {
+    seen.add(current);
     chain.unshift(scene.nodes[current]);
     current = parentOf(scene, current);
   }
@@ -771,42 +794,113 @@ export const scaleNodeWorld = (scene, id, axis, factor) => scaleTargetsWorld(
   factor,
 );
 
-// Group two or more root-level nodes under a new group placed at their
-// centroid. Children keep their exact world transforms. Returns group id.
+// Group two or more nodes under a new group placed at their
+// centroid. The nodes may live anywhere: siblings inside a group
+// form a subgroup in place, two root groups form a nested parent
+// group, and nodes from different parents are pulled together
+// under their lowest common ancestor (the root when there is
+// none). A selected descendant of another selected node is
+// redundant (the ancestor covers it) and dropped. Children keep
+// their exact world transforms; parents left empty by the move
+// are removed (masks pointing at them clear). Returns group id.
 export const groupNodes = (scene, ids) => {
-  const unique = [...new Set(ids)].filter((id) => scene.roots.includes(id));
-  if (unique.length < 2) throw new Error('Select at least two top-level items to group');
+  const unique = normalizeNodeSelection(scene, ids);
+  if (unique.length < 2) throw new Error('Select at least two items to group');
   const worldMatrices = new Map(unique.map((id) => [id, worldMatrix(scene, id)]));
   const centroid = unique
     .map((id) => worldPosition(scene, id))
     .reduce((acc, p) => acc.map((c, axis) => c + p[axis] / unique.length), [0, 0, 0]);
+  // Destination: the lowest common ancestor group, or the root.
+  // Ancestor chains are nearest-first, so the first entry of the
+  // first chain present in every other chain is the lowest.
+  const chains = unique.map((id) => ancestorsOf(scene, id));
+  const destinationId = chains[0].find(
+    (ancestor) => chains.every((chain) => chain.includes(ancestor)),
+  ) ?? null;
+  const destinationChildren = destinationId
+    ? scene.nodes[destinationId].children
+    : scene.roots;
+  // Insert where the earliest selected direct child sat, so the
+  // outliner order stays put; append when none was a direct child.
+  const directIndices = unique
+    .map((id) => destinationChildren.indexOf(id))
+    .filter((index) => index >= 0);
+  const insertIndex = directIndices.length
+    ? Math.min(...directIndices)
+    : destinationChildren.length;
+  const oldParents = new Set(unique.map((id) => parentOf(scene, id)));
+  for (const id of unique) {
+    const parentId = parentOf(scene, id);
+    const siblings = parentId ? scene.nodes[parentId].children : scene.roots;
+    const index = siblings.indexOf(id);
+    if (index >= 0) siblings.splice(index, 1);
+  }
   const groupId = allocId(scene);
-  const groupCount = Object.values(scene.nodes).filter((n) => n.kind === 'group').length;
+  const usedNames = new Set(Object.values(scene.nodes).map((n) => n.name));
+  let groupNumber = Object.values(scene.nodes)
+    .filter((n) => n.kind === 'group').length + 1;
+  while (usedNames.has(`Group ${groupNumber}`)) groupNumber += 1;
   scene.nodes[groupId] = {
     id: groupId,
     kind: 'group',
-    name: `Group ${groupCount + 1}`,
+    name: `Group ${groupNumber}`,
     children: [...unique],
-    position: centroid,
+    position: [...centroid],
     rotationDeg: [0, 0, 0],
   };
-  scene.roots = scene.roots.filter((id) => !unique.includes(id));
-  scene.roots.push(groupId);
+  // The destination list may have shrunk when direct children were
+  // removed from it; the insert index was in pre-removal terms, and
+  // every removed direct child at/after it shifts the slot left by
+  // the number removed before it — which is none, since it is the
+  // earliest. Clamp for safety.
+  const siblingsNow = destinationId
+    ? scene.nodes[destinationId].children
+    : scene.roots;
+  siblingsNow.splice(Math.min(insertIndex, siblingsNow.length), 0, groupId);
+  // Place the group at the world centroid with no world rotation,
+  // whatever the destination parent's transform, then restore each
+  // child's exact world transform under it.
+  setFromWorldMatrix(scene, groupId, compose(centroid, [0, 0, 0]));
   for (const id of unique) setFromWorldMatrix(scene, id, worldMatrices.get(id));
+  // Prune groups this move emptied, up the chain (never the
+  // destination, which now holds the new group).
+  for (const parentId of oldParents) {
+    let current = parentId;
+    while (current && current !== destinationId
+      && scene.nodes[current]?.kind === 'group'
+      && !scene.nodes[current].children.length) {
+      const grandparentId = parentOf(scene, current);
+      const siblings = grandparentId
+        ? scene.nodes[grandparentId].children
+        : scene.roots;
+      const index = siblings.indexOf(current);
+      if (index >= 0) siblings.splice(index, 1);
+      delete scene.nodes[current];
+      clearMasksPointingAt(scene, [current]);
+      current = grandparentId;
+    }
+  }
   return groupId;
 };
 
-// Dissolve a group; children return to the root with world transforms kept.
+// Dissolve a group; its children take its place in the same parent
+// (or the root), in order, with world transforms kept. Ungrouping
+// an inner group therefore leaves the outer group intact.
 export const ungroupNode = (scene, groupId) => {
   const group = scene.nodes[groupId];
   if (!group || group.kind !== 'group') throw new Error('Select a group to ungroup');
-  const worldMatrices = new Map(group.children.map((id) => [id, worldMatrix(scene, id)]));
+  const children = [...(group.children ?? [])]
+    .filter((id) => scene.nodes[id]);
+  const worldMatrices = new Map(children.map((id) => [id, worldMatrix(scene, id)]));
   clearMasksPointingAt(scene, [groupId]);
-  const rootIndex = scene.roots.indexOf(groupId);
-  scene.roots.splice(rootIndex, 1, ...group.children);
+  const parentId = parentOf(scene, groupId);
+  const siblings = parentId ? scene.nodes[parentId].children : scene.roots;
+  const index = siblings.indexOf(groupId);
+  if (index >= 0) siblings.splice(index, 1, ...children);
+  else siblings.push(...children);
   delete scene.nodes[groupId];
   for (const [id, matrix] of worldMatrices) setFromWorldMatrix(scene, id, matrix);
-  return [...worldMatrices.keys()];
+  return children;
 };
 
 // Deep-copy a node (and descendants for groups) offset in world space.
@@ -817,7 +911,14 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
     const copyId = allocId(scene);
     copiedIds.set(sourceId, copyId);
     if (source.kind === 'group') {
-      scene.nodes[copyId] = { ...source, id: copyId, name: `${source.name} copy`, children: [] };
+      scene.nodes[copyId] = {
+        ...source,
+        id: copyId,
+        name: `${source.name} copy`,
+        children: [],
+        position: [...source.position],
+        rotationDeg: [...source.rotationDeg],
+      };
       scene.nodes[copyId].children = source.children.map(copySubtree);
     } else if (source.kind === 'reference') {
       // Plain data only (image data URL shared by reference — strings
@@ -858,6 +959,7 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
 };
 
 export const deleteNode = (scene, id) => {
+  if (!scene.nodes[id]) return;
   const parentId = parentOf(scene, id);
   if (parentId) {
     const siblings = scene.nodes[parentId].children;
@@ -1692,6 +1794,78 @@ const convertSpaceScene = (data) => {
   return scene;
 };
 
+// Repair the node hierarchy of a native import: ids match their
+// keys, transforms are finite vec3s, every node has exactly one
+// parent (first claim wins, in root order then node order), cycles
+// and duplicate/missing child references are dropped, orphans are
+// appended to the roots instead of vanishing, and nextId advances
+// past preserved n<number> ids so a later add cannot overwrite a
+// node. Valid scenes pass through unchanged.
+const normalizeHierarchy = (scene) => {
+  const nodes = {};
+  for (const [id, node] of Object.entries(scene.nodes ?? {})) {
+    if (!node || typeof node !== 'object') continue;
+    if (!['object', 'group', 'reference'].includes(node.kind)) continue;
+    node.id = id;
+    node.name = typeof node.name === 'string' && node.name ? node.name : id;
+    node.position = vec3From(node.position);
+    node.rotationDeg = vec3From(node.rotationDeg);
+    if (node.kind === 'group' && !Array.isArray(node.children)) {
+      node.children = [];
+    }
+    if (node.kind === 'object') {
+      // A mesh-less object is a valid empty object (delete-all-faces
+      // leaves one); junk mesh data normalizes to that, not a crash
+      // in bounds/vertex-target code.
+      const vertices = Array.isArray(node.mesh?.vertices)
+        ? node.mesh.vertices.map((v) => vec3From(v))
+        : [];
+      const faces = Array.isArray(node.mesh?.faces)
+        ? node.mesh.faces.filter((face) => Array.isArray(face)
+          && face.length >= 3
+          && face.every((index) => Number.isInteger(index)
+            && index >= 0 && index < vertices.length))
+          .map((face) => [...face])
+        : [];
+      node.mesh = {
+        vertices,
+        faces,
+        faceMaterials: faces.map(
+          (_, index) => node.mesh?.faceMaterials?.[index] ?? null,
+        ),
+      };
+    }
+    nodes[id] = node;
+  }
+  // A scene whose every node is junk is corrupt, not repairable:
+  // throw so autosave falls back to the starter scene instead of
+  // silently opening empty.
+  if (Object.keys(scene.nodes ?? {}).length && !Object.keys(nodes).length) {
+    throw new Error('Not a SED scene (no valid nodes)');
+  }
+  scene.nodes = nodes;
+  const claimed = new Set();
+  const claim = (id) => {
+    if (!nodes[id] || claimed.has(id)) return false;
+    claimed.add(id);
+    const node = nodes[id];
+    if (node.kind === 'group') {
+      node.children = node.children.filter((child) => claim(child));
+    }
+    return true;
+  };
+  scene.roots = (Array.isArray(scene.roots) ? scene.roots : [])
+    .filter((id) => claim(id));
+  for (const id of Object.keys(nodes)) {
+    if (claim(id)) scene.roots.push(id);
+  }
+  if (!Number.isInteger(scene.nextId) || scene.nextId < 1) scene.nextId = 1;
+  for (const id of Object.keys(nodes)) {
+    const match = /^n(\d+)$/.exec(id);
+    if (match) scene.nextId = Math.max(scene.nextId, Number(match[1]) + 1);
+  }
+};
+
 export const deserializeScene = (json) => {
   const data = typeof json === 'string' ? JSON.parse(json) : json;
   const isSpaceExport = Array.isArray(data?.objects);
@@ -1708,6 +1882,7 @@ export const deserializeScene = (json) => {
       materials: data.materials ?? {},
       nextMaterialId: data.nextMaterialId ?? 1,
     };
+  normalizeHierarchy(scene);
   for (const node of Object.values(scene.nodes)) {
     if (node.kind === 'reference') normalizeReference(node);
     if (node.kind !== 'object') continue;
