@@ -88,8 +88,8 @@ src/components/             custom web elements (light DOM panels)
     register-controls.js      registers the control set
   register.js               registers all elements (children before app)
   modeler-app.js            4-pane layout, separators, persistence, wiring
-  view-pane.js              one pane: header icon toggles, viewport
-  icons.js                  inline SVG icons (views, render styles, modes)
+  view-pane.js              one pane: view drop-down, header toggles, viewport
+  icons.js                  inline SVG icons (render styles, modes)
   view-toolbar.js           top bar: menus, mode/gizmo icons, grid toggles
   grid-settings-form.js     shared grid form (popover + preferences modal)
   preferences-dialog.js     All Preferences modal (category sidebar)
@@ -113,12 +113,13 @@ makes undo snapshots and Export/Import trivial.
 
 Layout: four panes — Front, Top and Right stacked on the left (top to
 bottom) and a large Perspective pane on the right by default. Each pane
-has icon toggle buttons in its header: view options first on the left
-(Front, Right, Rear, Left, Top, Perspective; duplicates allowed, e.g.
-two Front panes at different zooms), a separator, then rendering-style
-buttons. The selected button in each group is bright/accent, the
-unselected ones dimmed; hovering (or keyboard-focusing) an icon shows
-a themed tooltip naming it. Zoom-in, zoom-out and frame buttons sit
+has a view drop-down at the top-left of its header showing only the
+active view (Front, Right, Rear, Left, Top or Perspective; duplicates
+allowed, e.g. two Front panes at different zooms) — click it to reveal
+the others and choose one. Then a separator, then rendering-style icon
+toggle buttons. The selected rendering-style button is bright/accent,
+the unselected ones dimmed; hovering (or keyboard-focusing) an icon
+shows a themed tooltip naming it. Zoom-in, zoom-out and frame buttons sit
 at the header's top-right (they drop out on very narrow panes — wheel
 zoom and `F` still work). Rendering styles:
 

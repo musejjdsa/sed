@@ -1,8 +1,7 @@
 // Inline SVG icons (24×24 viewBox, currentColor) for the pane-header
 // toggle buttons and the edit-mode buttons. Kept in one place so the
-// icon language stays consistent: view icons are a plan-view square
-// with a filled marker on the side the camera looks from, render-style
-// icons are one cube drawn three ways, mode icons are a cube / dotted
+// icon language stays consistent: render-style icons are one cube
+// drawn three ways, mode icons are a cube / dotted
 // box / highlighted edge / filled face.
 
 const svg = (body) => `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${body}</svg>`;
@@ -22,20 +21,6 @@ const cubeFaces = (opacities) => Object.entries(CUBE_FACES)
 const cubeEdges = (width = 1.6) => `
   <polygon points="${CUBE_OUTLINE}" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linejoin="round"/>
   <path d="M4 7.5 12 12 20 7.5M12 12v9" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linejoin="round"/>`;
-
-// Plan-view square with the camera marker on the viewing side.
-const planIcon = (marker) => svg(`
-  <rect x="8" y="8" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.8"/>
-  ${marker}`);
-
-export const VIEW_ICONS = {
-  front: planIcon('<polygon points="8.5,22 15.5,22 12,17.2" fill="currentColor"/>'),
-  right: planIcon('<polygon points="22,8.5 22,15.5 17.2,12" fill="currentColor"/>'),
-  rear: planIcon('<polygon points="8.5,2 15.5,2 12,6.8" fill="currentColor"/>'),
-  left: planIcon('<polygon points="2,8.5 2,15.5 6.8,12" fill="currentColor"/>'),
-  top: planIcon('<rect x="10" y="10" width="4" height="4" fill="currentColor"/>'),
-  perspective: svg(`${cubeFaces({ top: 0.35, left: 0.65, right: 0.15 })}${cubeEdges()}`),
-};
 
 export const RENDER_MODE_ICONS = {
   // Lit cube: three face tones.

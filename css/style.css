@@ -486,9 +486,9 @@ view-pane {
   min-width: 0;
   min-height: 0;
   position: relative;
-  /* Header icon buttons shrink with the pane (container queries
-     below) so the minimum-width pane still fits all ten toggles
-     (6 views + 3 render styles + grid). */
+  /* Header controls shrink with the pane (container queries below)
+     so the minimum-width pane still fits the view drop-down, the
+     3 render styles and the grid toggle. */
   container-type: inline-size;
 
   /* Active pane: accent frame + lit header dot. */
@@ -537,6 +537,15 @@ view-pane {
       & svg { width: 16px; height: 16px; }
     }
 
+    /* View drop-down: only the active view shows until clicked.
+       Fixed compact width (fits "Perspective") so the header does
+       not jump as the view changes. */
+    & .pane-view-select {
+      flex: none;
+      height: 24px;
+      --sed-select-min-width: 104px;
+    }
+
     /* Toggle groups: selected full-bright (accent face from
        <sed-button pressed>), unselected dimmed, hover/focus
        brightens. Zoom/frame actions stay at normal brightness. */
@@ -556,7 +565,7 @@ view-pane {
 
   /* Narrow panes: shrink the icon buttons; below 320px the
      zoom/frame group drops out (wheel zoom, F and the toolbar
-     Frame still work) so the ten toggles always fit. */
+     Frame still work) so the header controls always fit. */
   @container (max-width: 360px) {
     & .pane-header sed-button[variant="icon"] {
       width: 20px;
@@ -580,6 +589,11 @@ view-pane {
         width: 16px;
         height: 16px;
         & svg { width: 11px; height: 11px; }
+      }
+      & .pane-view-select {
+        height: 20px;
+        font-size: 11.5px;
+        --sed-select-min-width: 92px;
       }
     }
   }
