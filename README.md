@@ -232,18 +232,20 @@ bar icons). Hover highlights; click selects; drag pulls:
   midpoints of two opposite edges — midpoints propagate into neighbouring
   faces so the mesh stays watertight — or Extrude (`X`) pushes it along
   its normal by the distance in the tool panel (negative = inward).
-  An accent **extrude arrow** also appears at the selected face(s)'
-  centroid along the (average) face normal: drag it to push/pull a
-  live extrusion (tenth-cell grid snap, negative pushes inward,
-  release commits as one undo step, Escape cancels). After an
-  extrusion, dragging the arrow on the selected cap moves that cap
-  face along its normal, adjusting the existing extrusion instead
-  of stacking another layer. **Inset** (`I`, or the
+  An accent **face arrow** also appears at the selected face(s)'
+  centroid along the (average) face normal: drag it to translate
+  the face(s) along the normal — shared vertices move once (on
+  the bisector for adjacent faces), neighbouring faces stretch,
+  and no topology is created (tenth-cell grid snap, negative moves
+  inward, release commits as one undo step, Escape cancels; when
+  the normal points at the camera, drag up/down instead). That
+  includes an extrusion cap: the arrow moves the cap face, while
+  Extrude (`X`) remains the topology-creating push/pull. **Inset** (`I`, or the
   Face operations button) creates a coplanar frame ring inside the
   selected face(s) without extruding: drag horizontally to adjust the
   inset amount (or set the exact distance in the tool panel), click/
   Enter commits, Escape cancels; the inner face stays selected, ready
-  to extrude — inset a rectangle, then pull the inner face in for a
+  to move/extrude — inset a rectangle, then pull the inner face in for a
   window frame and glass recess. Amounts clamp below the collapse
   point; non-planar faces refuse. Dragging in Face mode moves the
   object; Shift-dragging moves the whole selection (adding the face's

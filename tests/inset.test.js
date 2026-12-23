@@ -12,7 +12,7 @@ import {
 } from '../src/model/operations.js';
 import { Store } from '../src/app/store.js';
 import {
-  extrudeArrowSnapIncrement, snapExtrudeArrowDistance,
+  faceArrowSnapIncrement, snapFaceArrowDistance,
 } from '../src/view/gizmo.js';
 
 const close = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
@@ -204,116 +204,141 @@ test('store: inset refuses without a face selection', () => {
   assert.match(store.status, /Select a face/);
 });
 
-test('extrude arrow: info, drag preview, commit one undo, caps selected', async () => {
+test('face arrow: translates face along normal, no new topology', async () => {
   const { store, box } = faceStore();
-  const info = store.extrudeArrowInfo();
+  const info = store.faceArrowInfo();
   assert.ok(info);
-  // Starter Box A front face: centroid z=1, normal +z.
+  // Starter Box A front face: centroid z=1, normal +z, plain array
+  // (a Vector3 here once NaN'd the drag math — see gizmo tests).
+  assert.ok(Array.isArray(info.normal));
   assert.ok(close(info.normal[2], 1));
   assert.ok(close(info.centroid[2], 1));
   const before = JSON.stringify(store.scene.nodes[box.id].mesh);
-  assert.ok(store.beginExtrudeDrag());
-  store.setExtrudeDragDistance(0.5);
-  assert.equal(store.scene.nodes[box.id].mesh.faces.length, 10);
-  assert.ok(close(signedVolume(store.scene.nodes[box.id].mesh), 8 + 4 * 0.5));
-  // Arrow rides the cap during the drag.
-  assert.ok(close(store.extrudeArrowInfo().centroid[2], 1.5));
-  const result = store.commitExtrudeDrag();
+  const extrudeDistanceBefore = store.extrudeDistance;
+  assert.equal(store.beginFaceArrowDrag().mode, 'translate-face');
+  store.setFaceArrowDragDistance(0.5);
+  const mesh = store.scene.nodes[box.id].mesh;
+  // Same 8 vertices / 6 faces: the front ring moved, adjacent
+  // side faces stretched. Volume 4 (area) x 2.5 (depth) = 10.
+  assert.equal(mesh.vertices.length, 8);
+  assert.equal(mesh.faces.length, 6);
+  for (const vi of mesh.faces[0]) assert.ok(close(mesh.vertices[vi][2], 1.5));
+  for (const vi of mesh.faces[1]) assert.ok(close(mesh.vertices[vi][2], -1));
+  assert.ok(close(signedVolume(mesh), 10));
+  assert.ok(isWatertight(mesh));
+  // Arrow rides the moving face during the drag.
+  assert.ok(close(store.faceArrowInfo().centroid[2], 1.5));
+  const result = store.commitFaceArrowDrag();
   assert.equal(result.distance, 0.5);
-  assert.equal(store.extrudeDistance, 0.5);
+  assert.equal(result.mode, 'translate-face');
+  // Arrow drags don't touch the Extrude (X) distance setting.
+  assert.equal(store.extrudeDistance, extrudeDistanceBefore);
   assert.equal(store.undoStack.length, 1);
   assert.equal(store.selection.elements.length, 1);
+  assert.match(store.diagnosticsText(),
+    /Face arrow: success — translated 1 face\(s\) by 0\.500m/);
   store.undo();
   assert.equal(JSON.stringify(store.scene.nodes[box.id].mesh), before);
 });
 
-test('extrude arrow: negative drag pushes inward, Escape-cancel restores', () => {
+test('face arrow: negative drag moves inward, Escape-cancel restores', () => {
   const { store, box } = faceStore();
   const before = JSON.stringify(store.scene);
-  assert.ok(store.beginExtrudeDrag());
-  store.setExtrudeDragDistance(-0.5);
-  assert.ok(close(signedVolume(store.scene.nodes[box.id].mesh), 8 - 2));
-  store.cancelExtrudeDrag();
+  assert.ok(store.beginFaceArrowDrag());
+  store.setFaceArrowDragDistance(-0.5);
+  assert.equal(store.scene.nodes[box.id].mesh.faces.length, 6);
+  assert.ok(close(signedVolume(store.scene.nodes[box.id].mesh), 6));
+  store.cancelFaceArrowDrag();
   assert.equal(JSON.stringify(store.scene), before);
   assert.equal(store.undoStack.length, 0);
 });
 
-test('extrude arrow: multi-face average normal, X extrudes all', () => {
+test('face arrow: multi-face shared vertices move once on the bisector', () => {
   const store = new Store();
   const [box] = Object.values(store.scene.nodes);
   store.setMode('face');
   store.selectElements([
-    { kind: 'face', nodeId: box.id, index: 0 }, // front +z
-    { kind: 'face', nodeId: box.id, index: 4 }, // top +y
+    { kind: 'face', nodeId: box.id, index: 0 }, // front +z, ring 4,5,6,7
+    { kind: 'face', nodeId: box.id, index: 4 }, // top +y, ring 7,6,2,3
   ]);
-  const info = store.extrudeArrowInfo();
+  const info = store.faceArrowInfo();
   assert.ok(close(info.normal[1], Math.SQRT1_2, 1e-9));
   assert.ok(close(info.normal[2], Math.SQRT1_2, 1e-9));
+  assert.ok(store.beginFaceArrowDrag());
+  store.setFaceArrowDragDistance(0.5);
+  const { vertices, faces } = store.scene.nodes[box.id].mesh;
+  assert.equal(faces.length, 6); // translation, not extrusion
+  // Front-only vertices move +z; top-only move +y.
+  assert.ok(close(vertices[4][2], 1.5) && close(vertices[4][1], -1));
+  assert.ok(close(vertices[2][1], 1.5) && close(vertices[2][2], -1));
+  // Shared edge vertices 6,7 move once along the normalized
+  // bisector: 0.5 * (0, 1/sqrt2, 1/sqrt2), not twice.
+  for (const vi of [6, 7]) {
+    assert.ok(close(vertices[vi][1], 1 + 0.5 * Math.SQRT1_2));
+    assert.ok(close(vertices[vi][2], 1 + 0.5 * Math.SQRT1_2));
+  }
+  // Untouched back-bottom vertices stay put.
+  assert.deepEqual(vertices[0], [-1, -1, -1]);
+  assert.deepEqual(vertices[1], [1, -1, -1]);
+  assert.ok(isWatertight(store.scene.nodes[box.id].mesh));
+  store.commitFaceArrowDrag();
+  assert.equal(store.undoStack.length, 1);
+  // X still extrudes every selected face (topology-creating path).
   store.setExtrudeDistance(0.5);
   store.extrudeSelectedFace();
   assert.equal(store.selection.elements.length, 2);
   assert.ok(isWatertight(store.scene.nodes[box.id].mesh));
 });
 
-test('inset then extrude arrow ready on inner face (window)', () => {
+test('inset then face arrow translates inner face (window recess)', () => {
   const { store, box } = faceStore();
   store.insetSelectedFaces(0.25);
-  const info = store.extrudeArrowInfo();
+  const info = store.faceArrowInfo();
   assert.ok(info);
   assert.ok(close(info.normal[2], 1));
-  assert.ok(store.beginExtrudeDrag());
-  store.setExtrudeDragDistance(-0.5);
-  store.commitExtrudeDrag();
-  assert.ok(close(signedVolume(store.scene.nodes[box.id].mesh), 8 - 2.25 * 0.5));
-  assert.ok(isWatertight(store.scene.nodes[box.id].mesh));
+  assert.ok(store.beginFaceArrowDrag());
+  store.setFaceArrowDragDistance(-0.5);
+  store.commitFaceArrowDrag();
+  const mesh = store.scene.nodes[box.id].mesh;
+  assert.equal(mesh.faces.length, 10); // inset topology only
+  // Recess is a frustum (inner 1.5x1.5 -> outer 2x2 over 0.5m):
+  // removed volume 0.5/3 * (2.25 + 4 + 3) = 1.541667.
+  assert.ok(close(signedVolume(mesh), 8 - 0.5 / 3 * 9.25, 1e-9));
+  assert.ok(isWatertight(mesh));
 });
 
-test('extrude arrow after X moves cap repeatedly without new layers', () => {
+test('face arrow after X moves cap repeatedly without new layers', () => {
   const { store, box } = faceStore();
   store.setExtrudeDistance(1);
   store.extrudeSelectedFace();
   const mesh = () => store.scene.nodes[box.id].mesh;
   assert.equal(mesh().faces.length, 10);
-  assert.ok(close(store.extrudeArrowInfo().centroid[2], 2));
+  assert.ok(close(store.faceArrowInfo().centroid[2], 2));
 
-  // First adjustment drag: cap moves +0.5, topology unchanged.
-  assert.equal(store.beginExtrudeDrag().mode, 'move-cap');
-  store.setExtrudeDragDistance(0.5);
+  // Cap face translates like any other face; topology unchanged.
+  assert.equal(store.beginFaceArrowDrag().mode, 'translate-face');
+  store.setFaceArrowDragDistance(0.5);
   assert.equal(mesh().faces.length, 10);
-  assert.ok(close(store.extrudeArrowInfo().centroid[2], 2.5));
-  assert.equal(store.commitExtrudeDrag().mode, 'move-cap');
+  assert.ok(close(store.faceArrowInfo().centroid[2], 2.5));
+  assert.equal(store.commitFaceArrowDrag().mode, 'translate-face');
   assert.equal(mesh().faces.length, 10);
   assert.ok(close(signedVolume(mesh()), 8 + 4 * 1.5));
-  assert.match(store.diagnosticsText(), /moved cap 1 face\(s\) by 0\.500m/);
+  assert.match(store.diagnosticsText(),
+    /translated 1 face\(s\) by 0\.500m/);
 
-  // Second adjustment drag inward still adjusts the same extrusion.
-  assert.equal(store.beginExtrudeDrag().mode, 'move-cap');
-  store.setExtrudeDragDistance(-0.25);
-  store.commitExtrudeDrag();
+  assert.equal(store.beginFaceArrowDrag().mode, 'translate-face');
+  store.setFaceArrowDragDistance(-0.25);
+  store.commitFaceArrowDrag();
   assert.equal(mesh().faces.length, 10);
-  assert.ok(close(store.extrudeArrowInfo().centroid[2], 2.25));
+  assert.ok(close(store.faceArrowInfo().centroid[2], 2.25));
   assert.ok(close(signedVolume(mesh()), 8 + 4 * 1.25));
   assert.ok(isWatertight(mesh()));
 });
 
-test('extrude arrow created extrusion can be pulled back by arrow', () => {
-  const { store, box } = faceStore();
-  assert.equal(store.beginExtrudeDrag().mode, 'extrude');
-  store.setExtrudeDragDistance(1);
-  store.commitExtrudeDrag();
-  assert.equal(store.scene.nodes[box.id].mesh.faces.length, 10);
-  assert.equal(store.beginExtrudeDrag().mode, 'move-cap');
-  store.setExtrudeDragDistance(-0.4);
-  store.commitExtrudeDrag();
-  assert.equal(store.scene.nodes[box.id].mesh.faces.length, 10);
-  assert.ok(close(store.extrudeArrowInfo().centroid[2], 1.6));
-  assert.ok(close(signedVolume(store.scene.nodes[box.id].mesh), 8 + 4 * 0.6));
-});
-
-test('extrude arrow snap is tenth-cell, not whole-cell dead zone', () => {
-  assert.ok(close(extrudeArrowSnapIncrement(1), 0.1));
-  assert.ok(close(snapExtrudeArrowDistance(0.2, 1, true), 0.2));
-  assert.ok(close(snapExtrudeArrowDistance(0.24, 1, true), 0.2));
-  assert.ok(close(snapExtrudeArrowDistance(-0.26, 1, true), -0.3));
-  assert.ok(close(snapExtrudeArrowDistance(0.24, 1, false), 0.24));
+test('face arrow snap is tenth-cell, not whole-cell dead zone', () => {
+  assert.ok(close(faceArrowSnapIncrement(1), 0.1));
+  assert.ok(close(snapFaceArrowDistance(0.2, 1, true), 0.2));
+  assert.ok(close(snapFaceArrowDistance(0.24, 1, true), 0.2));
+  assert.ok(close(snapFaceArrowDistance(-0.26, 1, true), -0.3));
+  assert.ok(close(snapFaceArrowDistance(0.24, 1, false), 0.24));
 });
