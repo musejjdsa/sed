@@ -1896,7 +1896,12 @@ export class Controller {
       case 'w': store.setGizmoMode('move'); break;
       case 'r': store.setGizmoMode('rotate'); break;
       case 't': store.setGizmoMode('scale'); break;
-      case 'f': this.frame(); break;
+      // F frames; Shift+F creates a face from the selected
+      // vertices / edge loop (Blender's F is taken by Frame here).
+      case 'f':
+        if (event.shiftKey) store.createFaceFromSelection();
+        else this.frame();
+        break;
       case 'b': store.addBox(); break;
       case 'p': store.addSphere(); break;
       case 'y': store.addCylinder(); break;

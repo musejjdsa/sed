@@ -1026,6 +1026,240 @@ export const insetFaces = (mesh, faceIndices, amount) => {
   };
 };
 
+// --- Create face / fill -------------------------------------------------------
+// Create a surface between selected vertices (ordered around their
+// centroid in the best-fit plane, so click/marquee order does not
+// matter) or between selected edges forming a closed loop (ordered
+// by walking the loop). Winding is auto-oriented: shared edges with
+// existing faces force the opposite direction (consistent normals
+// when closing a hole); a free face faces the camera direction the
+// caller supplies (mesh-local, pointing from the face toward the
+// camera). Returns { mesh, faceIndex, ring, nonPlanar, sharedEdges }
+// or { error } with a human-readable refusal reason.
+
+const fillSub = (a, b) => a.map((c, axis) => c - b[axis]);
+const fillDot = (a, b) => a.reduce((sum, c, axis) => sum + c * b[axis], 0);
+const fillCross = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const fillUnit = (a) => {
+  const length = Math.hypot(...a);
+  return length > 0 ? a.map((c) => c / length) : null;
+};
+
+// Eigen-decomposition of a symmetric 3x3 matrix by Jacobi
+// rotations. Returns [{ value, vector }] sorted descending; the
+// smallest vector is the best-fit plane normal of a point set.
+const symmetricEigen3 = (input) => {
+  const a = input.map((row) => [...row]);
+  const v = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  for (let sweep = 0; sweep < 50; sweep += 1) {
+    const off = Math.hypot(a[0][1], a[0][2], a[1][2]);
+    if (off <= 1e-14) break;
+    for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {
+      if (Math.abs(a[p][q]) <= 1e-16) continue;
+      const theta = 0.5 * Math.atan2(2 * a[p][q], a[q][q] - a[p][p]);
+      const c = Math.cos(theta);
+      const s = Math.sin(theta);
+      for (let k = 0; k < 3; k += 1) {
+        const akp = a[k][p];
+        const akq = a[k][q];
+        a[k][p] = c * akp - s * akq;
+        a[k][q] = s * akp + c * akq;
+      }
+      for (let k = 0; k < 3; k += 1) {
+        const apk = a[p][k];
+        const aqk = a[q][k];
+        a[p][k] = c * apk - s * aqk;
+        a[q][k] = s * apk + c * aqk;
+      }
+      for (let k = 0; k < 3; k += 1) {
+        const vkp = v[k][p];
+        const vkq = v[k][q];
+        v[k][p] = c * vkp - s * vkq;
+        v[k][q] = s * vkp + c * vkq;
+      }
+    }
+  }
+  return [0, 1, 2]
+    .map((i) => ({ value: a[i][i], vector: [v[0][i], v[1][i], v[2][i]] }))
+    .sort((x, y) => y.value - x.value);
+};
+
+// Order vertex indices around their centroid in the best-fit
+// plane. Null when the points are collinear/coincident (the
+// second principal extent vanishes).
+const orderVerticesAroundCentroid = (mesh, indices) => {
+  const points = indices.map((vi) => mesh.vertices[vi]);
+  const centroid = [0, 1, 2].map((axis) => (
+    points.reduce((sum, p) => sum + p[axis], 0) / points.length
+  ));
+  const covariance = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  for (const p of points) {
+    const rel = fillSub(p, centroid);
+    for (let i = 0; i < 3; i += 1) {
+      for (let j = 0; j < 3; j += 1) covariance[i][j] += rel[i] * rel[j];
+    }
+  }
+  const [first, second, third] = symmetricEigen3(covariance);
+  const extent = Math.max(
+    ...points.map((p) => Math.hypot(...fillSub(p, centroid))),
+  );
+  if (!(extent > 0)
+    || second.value <= 1e-12 * Math.max(1, extent * extent)) return null;
+  const normal = fillUnit(third.vector);
+  const u = fillUnit(first.vector);
+  if (!normal || !u) return null;
+  const vAxis = fillCross(normal, u);
+  const ring = [...indices].sort((a, b) => {
+    const angle = (vi) => {
+      const rel = fillSub(mesh.vertices[vi], centroid);
+      return Math.atan2(fillDot(rel, vAxis), fillDot(rel, u));
+    };
+    return angle(a) - angle(b);
+  });
+  const nonPlanar = points.some((p) => (
+    Math.abs(fillDot(fillSub(p, centroid), normal))
+      > 1e-6 * Math.max(1, extent)
+  ));
+  return { ring, nonPlanar };
+};
+
+// Order selected edges ([a, b] pairs) into a ring by walking the
+// loop. Null unless every vertex has degree 2 within the set and
+// the set is one connected loop (an open chain, a branch, or two
+// separate loops all refuse).
+const orderEdgeLoop = (edges) => {
+  const adjacency = new Map();
+  const seen = new Set();
+  for (const [a, b] of edges) {
+    if (a === b) return null;
+    const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!adjacency.has(a)) adjacency.set(a, []);
+    if (!adjacency.has(b)) adjacency.set(b, []);
+    adjacency.get(a).push(b);
+    adjacency.get(b).push(a);
+  }
+  if (adjacency.size < 3) return null;
+  if ([...adjacency.values()].some((neighbours) => neighbours.length !== 2)) {
+    return null;
+  }
+  const start = adjacency.keys().next().value;
+  const ring = [start];
+  let previous = null;
+  let current = start;
+  for (let step = 0; step < adjacency.size; step += 1) {
+    const next = adjacency.get(current).find((vi) => vi !== previous);
+    if (next === undefined) return null;
+    if (next === start) {
+      return ring.length === adjacency.size ? ring : null;
+    }
+    ring.push(next);
+    previous = current;
+    current = next;
+  }
+  return null;
+};
+
+export const createFace = (mesh, {
+  vertexIndices = null, edges = null, cameraDirection = null,
+} = {}) => {
+  let ring = null;
+  let nonPlanar = false;
+  if (edges) {
+    const unique = [...new Map(edges.map(([a, b]) => [
+      a < b ? `${a}:${b}` : `${b}:${a}`, [a, b],
+    ])).values()];
+    if (unique.length < 3) {
+      return { error: 'select at least 3 edges forming a closed loop' };
+    }
+    if (unique.some(([a, b]) => !mesh.vertices[a] || !mesh.vertices[b])) {
+      return { error: 'selected edges no longer exist' };
+    }
+    ring = orderEdgeLoop(unique);
+    if (!ring) return { error: 'selected edges do not form one closed loop' };
+    // Planarity from the same best-fit check as the vertex path.
+    nonPlanar = orderVerticesAroundCentroid(mesh, ring)?.nonPlanar ?? false;
+  } else {
+    const indices = [...new Set(vertexIndices ?? [])];
+    if (indices.length < 3) {
+      return { error: 'select at least 3 vertices' };
+    }
+    if (indices.some((vi) => !mesh.vertices[vi])) {
+      return { error: 'selected vertices no longer exist' };
+    }
+    const ordered = orderVerticesAroundCentroid(mesh, indices);
+    if (!ordered) return { error: 'selected vertices are collinear' };
+    ({ ring, nonPlanar } = ordered);
+  }
+  // Coincident selected vertices would make a zero-length edge.
+  const points = ring.map((vi) => mesh.vertices[vi]);
+  const extent = Math.max(...points.flatMap((p, i) => (i
+    ? [Math.hypot(...fillSub(p, points[0]))] : [])));
+  for (let i = 0; i < ring.length; i += 1) {
+    const a = points[i];
+    const b = points[(i + 1) % ring.length];
+    if (Math.hypot(...fillSub(b, a)) <= 1e-9 * Math.max(1, extent)) {
+      return { error: 'selected vertices include coincident points' };
+    }
+  }
+  if (!isValidRing(mesh, ring)) {
+    return { error: 'selected vertices form a degenerate or self-intersecting loop' };
+  }
+  const vertexSet = [...ring].sort((a, b) => a - b).join(',');
+  const duplicate = mesh.faces.some((face) => (
+    [...face].sort((a, b) => a - b).join(',') === vertexSet
+  ));
+  if (duplicate) return { error: 'a face already exists between those vertices' };
+
+  // Auto-orient. Each ring edge shared with an existing face
+  // votes: the neighbour running b->a means this ring's a->b is
+  // already consistent (keep); a neighbour also running a->b
+  // means flip. Majority wins (a hole's boundary is unanimous);
+  // no shared edges (or a tie) falls back to facing the camera.
+  let keepVotes = 0;
+  let flipVotes = 0;
+  let sharedEdges = 0;
+  ring.forEach((a, i) => {
+    const b = ring[(i + 1) % ring.length];
+    let shared = false;
+    for (const face of mesh.faces) {
+      face.forEach((from, j) => {
+        const to = face[(j + 1) % face.length];
+        if (from === b && to === a) { keepVotes += 1; shared = true; }
+        if (from === a && to === b) { flipVotes += 1; shared = true; }
+      });
+    }
+    if (shared) sharedEdges += 1;
+  });
+  let flip = flipVotes > keepVotes;
+  if (keepVotes === flipVotes && cameraDirection) {
+    const normal = [0, 0, 0];
+    points.forEach((p, i) => {
+      const q = points[(i + 1) % points.length];
+      normal[0] += (p[1] - q[1]) * (p[2] + q[2]);
+      normal[1] += (p[2] - q[2]) * (p[0] + q[0]);
+      normal[2] += (p[0] - q[0]) * (p[1] + q[1]);
+    });
+    flip = fillDot(normal, cameraDirection) < 0;
+  }
+  const oriented = flip ? [...ring].reverse() : ring;
+  const next = cloneMesh(mesh);
+  next.faces.push(oriented);
+  next.faceMaterials.push(null); // object default material
+  return {
+    mesh: next,
+    faceIndex: next.faces.length - 1,
+    ring: oriented,
+    nonPlanar,
+    sharedEdges,
+  };
+};
+
 // --- Extrude face -------------------------------------------------------------
 
 // Extrude a face along its outward normal by `distance` (negative pushes

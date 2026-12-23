@@ -91,6 +91,15 @@ export class CameraRig {
     }
   }
 
+  // World direction from the scene toward this pane's camera
+  // (out of the screen), for orienting a free-standing new face
+  // toward the viewer.
+  towardCameraDirection() {
+    if (this.isOrtho) return outOfScreen(this.def).normalize().toArray();
+    return this.perspCamera.position.clone()
+      .sub(this.orbitTarget).normalize().toArray();
+  }
+
   // Metres per screen pixel vertically (ortho) — the drag scale factor.
   metresPerPixel(viewportHeightPx) {
     return this.frustumHeight / viewportHeightPx;
