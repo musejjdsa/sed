@@ -125,6 +125,161 @@ export const parentOf = (scene, id) => Object.values(scene.nodes)
   .find((node) => node.kind === 'group'
     && Array.isArray(node.children) && node.children.includes(id))?.id ?? null;
 
+// Hierarchy invariant: every root/child id exists, every node is
+// reachable exactly once (one parent, or the root list), there are
+// no cycles, mask targets exist, and nextId cannot reuse a live id.
+// Corruption here (e.g. an older ungroup splicing roots at index -1)
+// once persisted through autosave and made refresh restore fail or
+// silently lose nodes, so repair is explicit and reported rather
+// than silent. A group that only becomes empty because repair
+// dropped all its (missing/duplicate/cyclic) children is pruned;
+// a genuinely empty group (children: []) is kept.
+const emptyHierarchyReport = () => ({
+  missingRoots: [],
+  missingChildren: [],
+  duplicateClaims: [],
+  cycles: [],
+  orphansRecovered: [],
+  emptyGroupsRemoved: [],
+  danglingMasksCleared: [],
+  nextIdAdvanced: false,
+});
+
+export const hierarchyRepairSummary = (report) => {
+  if (!report) return null;
+  const parts = [];
+  const add = (count, label) => { if (count) parts.push(`${count} ${label}`); };
+  add(report.missingRoots.length, 'missing root(s) dropped');
+  add(report.missingChildren.length,
+    `missing child reference(s) dropped (${report.missingChildren
+      .map(({ parent, child }) => `${parent}→${child}`).join(', ')})`);
+  add(report.duplicateClaims.length, 'duplicate parent claim(s) dropped');
+  add(report.cycles.length, 'cycle reference(s) dropped');
+  add(report.orphansRecovered.length,
+    `orphan(s) recovered to roots (${report.orphansRecovered.join(', ')})`);
+  add(report.emptyGroupsRemoved.length,
+    `repair-emptied group(s) removed (${report.emptyGroupsRemoved.join(', ')})`);
+  add(report.danglingMasksCleared.length, 'dangling mask target(s) cleared');
+  if (report.nextIdAdvanced) parts.push('nextId advanced past live ids');
+  return parts.length ? parts.join('; ') : null;
+};
+
+export const validateSceneHierarchy = (scene) => {
+  const issues = [];
+  const nodes = scene?.nodes ?? {};
+  const claims = new Map();
+  const claim = (id, parent, stack) => {
+    if (!nodes[id]) {
+      issues.push(parent ? `missing child ${parent}→${id}` : `missing root ${id}`);
+      return;
+    }
+    if (stack.includes(id)) { issues.push(`cycle through ${id}`); return; }
+    if (claims.has(id)) {
+      issues.push(`node ${id} claimed by ${claims.get(id) ?? 'roots'} and ${parent ?? 'roots'}`);
+      return;
+    }
+    claims.set(id, parent);
+    const node = nodes[id];
+    if (node.kind === 'group') {
+      if (!Array.isArray(node.children)) issues.push(`group ${id} has no children array`);
+      else node.children.forEach((child) => claim(child, id, [...stack, id]));
+    }
+    if (node.kind === 'object' && node.maskFor
+      && (!nodes[node.maskFor] || node.maskFor === id
+        || nodes[node.maskFor].kind === 'reference')) {
+      issues.push(`dangling mask target ${id}→${node.maskFor}`);
+    }
+  };
+  if (!Array.isArray(scene?.roots)) issues.push('roots is not an array');
+  else scene.roots.forEach((id) => claim(id, null, []));
+  for (const id of Object.keys(nodes)) {
+    if (!claims.has(id)) issues.push(`orphan node ${id} is unreachable`);
+    const match = /^n(\d+)$/.exec(id);
+    if (match && (!Number.isInteger(scene.nextId)
+      || scene.nextId <= Number(match[1]))) {
+      issues.push(`nextId ${scene.nextId} would reuse live id ${id}`);
+    }
+  }
+  return issues;
+};
+
+export const repairSceneHierarchy = (scene) => {
+  const report = emptyHierarchyReport();
+  if (!scene || typeof scene !== 'object') return report;
+  if (!scene.nodes || typeof scene.nodes !== 'object') scene.nodes = {};
+  const nodes = scene.nodes;
+  const claimed = new Set();
+  const claim = (id, parent, stack) => {
+    if (!nodes[id]) {
+      if (parent) report.missingChildren.push({ parent, child: id });
+      else report.missingRoots.push(id);
+      return false;
+    }
+    if (stack.includes(id)) {
+      report.cycles.push({ parent, child: id });
+      return false;
+    }
+    if (claimed.has(id)) {
+      report.duplicateClaims.push({ parent, child: id });
+      return false;
+    }
+    claimed.add(id);
+    const node = nodes[id];
+    if (node.kind === 'group') {
+      const original = Array.isArray(node.children) ? node.children : [];
+      node.children = original.filter((child) => claim(child, id, [...stack, id]));
+      if (original.length && !node.children.length) {
+        report.emptyGroupsRemoved.push(id);
+        delete nodes[id];
+        return false;
+      }
+    }
+    return true;
+  };
+  scene.roots = (Array.isArray(scene.roots) ? scene.roots : [])
+    .filter((id) => claim(id, null, []));
+  // Orphans: claim groups before loose nodes, so a group whose
+  // root entry was lost recovers with its children instead of its
+  // children being claimed first and the group pruned as emptied.
+  const orphanIds = Object.keys(nodes).sort((a, b) => (
+    descendantsOf(scene, b).length - descendantsOf(scene, a).length
+  ));
+  for (const id of orphanIds) {
+    if (nodes[id] && !claimed.has(id) && claim(id, null, [])) {
+      scene.roots.push(id);
+      report.orphansRecovered.push(id);
+    }
+  }
+  for (const node of Object.values(nodes)) {
+    if (node.kind === 'object' && node.maskFor
+      && (!nodes[node.maskFor] || node.maskFor === node.id
+        || nodes[node.maskFor].kind === 'reference')) {
+      report.danglingMasksCleared.push(node.id);
+      node.maskFor = null;
+    }
+  }
+  const beforeNextId = scene.nextId;
+  if (!Number.isInteger(scene.nextId) || scene.nextId < 1) scene.nextId = 1;
+  for (const id of Object.keys(nodes)) {
+    const match = /^n(\d+)$/.exec(id);
+    if (match) scene.nextId = Math.max(scene.nextId, Number(match[1]) + 1);
+  }
+  report.nextIdAdvanced = scene.nextId !== beforeNextId;
+  return report;
+};
+
+// Remove every claim on a node (root list + all groups). Deleting
+// through only the first parent found left dangling references in
+// any second group claiming the same node.
+const detachNode = (scene, id) => {
+  scene.roots = (scene.roots ?? []).filter((root) => root !== id);
+  for (const node of Object.values(scene.nodes)) {
+    if (node.kind === 'group' && Array.isArray(node.children)) {
+      node.children = node.children.filter((child) => child !== id);
+    }
+  }
+};
+
 // All descendant ids of a node (not including itself). The visited
 // set keeps a corrupt cyclic hierarchy (hand-edited import) from
 // recursing forever; deserializeScene also normalizes cycles away.
@@ -160,13 +315,16 @@ export const normalizeNodeSelection = (scene, ids) => {
 export const activeVertexObjectIds = (scene, selection) => {
   const selected = Array.isArray(selection) ? selection : selection?.nodes ?? [];
   const ids = [];
+  const visited = new Set();
   const visit = (id) => {
+    if (visited.has(id)) return;
+    visited.add(id);
     const node = scene.nodes[id];
     if (!node) return;
     if (node.kind === 'object') {
       if (!ids.includes(id)) ids.push(id);
     } else if (node.kind === 'group') {
-      node.children.forEach(visit);
+      (node.children ?? []).forEach(visit);
     }
   };
   selected.forEach(visit);
@@ -804,6 +962,7 @@ export const scaleNodeWorld = (scene, id, axis, factor) => scaleTargetsWorld(
 // their exact world transforms; parents left empty by the move
 // are removed (masks pointing at them clear). Returns group id.
 export const groupNodes = (scene, ids) => {
+  repairSceneHierarchy(scene);
   const unique = normalizeNodeSelection(scene, ids);
   if (unique.length < 2) throw new Error('Select at least two items to group');
   const worldMatrices = new Map(unique.map((id) => [id, worldMatrix(scene, id)]));
@@ -887,6 +1046,7 @@ export const groupNodes = (scene, ids) => {
 // (or the root), in order, with world transforms kept. Ungrouping
 // an inner group therefore leaves the outer group intact.
 export const ungroupNode = (scene, groupId) => {
+  repairSceneHierarchy(scene);
   const group = scene.nodes[groupId];
   if (!group || group.kind !== 'group') throw new Error('Select a group to ungroup');
   const children = [...(group.children ?? [])]
@@ -905,9 +1065,14 @@ export const ungroupNode = (scene, groupId) => {
 
 // Deep-copy a node (and descendants for groups) offset in world space.
 export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
+  repairSceneHierarchy(scene);
+  if (!scene.nodes[id]) return null;
   const copiedIds = new Map(); // source id -> copy id
+  const copying = new Set();
   const copySubtree = (sourceId) => {
     const source = scene.nodes[sourceId];
+    if (!source || copying.has(sourceId)) return null;
+    copying.add(sourceId);
     const copyId = allocId(scene);
     copiedIds.set(sourceId, copyId);
     if (source.kind === 'group') {
@@ -919,7 +1084,8 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
         position: [...source.position],
         rotationDeg: [...source.rotationDeg],
       };
-      scene.nodes[copyId].children = source.children.map(copySubtree);
+      scene.nodes[copyId].children = (source.children ?? [])
+        .map(copySubtree).filter(Boolean);
     } else if (source.kind === 'reference') {
       // Plain data only (image data URL shared by reference — strings
       // are immutable, so the copy can diverge safely).
@@ -959,15 +1125,10 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
 };
 
 export const deleteNode = (scene, id) => {
+  repairSceneHierarchy(scene);
   if (!scene.nodes[id]) return;
-  const parentId = parentOf(scene, id);
-  if (parentId) {
-    const siblings = scene.nodes[parentId].children;
-    siblings.splice(siblings.indexOf(id), 1);
-  } else {
-    scene.roots = scene.roots.filter((root) => root !== id);
-  }
   const gone = [id, ...descendantsOf(scene, id)];
+  for (const descendant of gone) detachNode(scene, descendant);
   for (const descendant of gone) delete scene.nodes[descendant];
   clearMasksPointingAt(scene, gone);
 };
@@ -1114,6 +1275,7 @@ export const bakeAllMasks = (scene, targetId) => {
 // selection holds no object (scene untouched). `changed` is false
 // for a single object with nothing to weld or remove.
 export const mergeAndWeld = (scene, ids, epsilon = WELD_EPSILON) => {
+  repairSceneHierarchy(scene);
   const objectIds = activeVertexObjectIds(scene, ids ?? []);
   if (!objectIds.length) return null;
   ensureSceneMaterials(scene);
@@ -1182,13 +1344,7 @@ export const mergeAndWeld = (scene, ids, epsilon = WELD_EPSILON) => {
   // Remove merged-away nodes by hand rather than deleteNode: its
   // mask clearing would lose assignments this merge retargets.
   const removeNodeOnly = (id) => {
-    const parentId = parentOf(scene, id);
-    if (parentId) {
-      const siblings = scene.nodes[parentId].children;
-      siblings.splice(siblings.indexOf(id), 1);
-    } else {
-      scene.roots = scene.roots.filter((root) => root !== id);
-    }
+    detachNode(scene, id);
     delete scene.nodes[id];
   };
   // Only groups this merge could empty are candidates for removal
@@ -1359,6 +1515,7 @@ export const planeCrossesObjects = (scene, ids, plane) => {
 // (scene untouched).
 export const cleaveObjects = (scene, ids, plane) => {
   if (!plane?.normal) return null;
+  repairSceneHierarchy(scene);
   const objectIds = cleavableObjectIds(scene, ids);
   if (!objectIds.length) return null;
 
@@ -1464,7 +1621,9 @@ export const cleaveObjects = (scene, ids, plane) => {
     scene.nodes[newId] = sibling;
     const parentId = parentOf(scene, plan.id);
     const siblings = parentId ? scene.nodes[parentId].children : scene.roots;
-    siblings.splice(siblings.indexOf(plan.id) + 1, 0, newId);
+    const at = siblings.indexOf(plan.id);
+    if (at >= 0) siblings.splice(at + 1, 0, newId);
+    else siblings.push(newId); // orphan original: half joins it at root
     cleaved.push({ id: plan.id, newId, name: node.name });
   }
 
@@ -1583,6 +1742,9 @@ const roundedNode = (node) => {
 };
 
 export const serializeScene = (scene) => {
+  // Never persist a corrupt hierarchy: autosave/export/undo
+  // snapshots all pass through here, so repair in place first.
+  repairSceneHierarchy(scene);
   ensureSceneMaterials(scene);
   return JSON.stringify({
     version: 1,
@@ -1844,29 +2006,10 @@ const normalizeHierarchy = (scene) => {
     throw new Error('Not a SED scene (no valid nodes)');
   }
   scene.nodes = nodes;
-  const claimed = new Set();
-  const claim = (id) => {
-    if (!nodes[id] || claimed.has(id)) return false;
-    claimed.add(id);
-    const node = nodes[id];
-    if (node.kind === 'group') {
-      node.children = node.children.filter((child) => claim(child));
-    }
-    return true;
-  };
-  scene.roots = (Array.isArray(scene.roots) ? scene.roots : [])
-    .filter((id) => claim(id));
-  for (const id of Object.keys(nodes)) {
-    if (claim(id)) scene.roots.push(id);
-  }
-  if (!Number.isInteger(scene.nextId) || scene.nextId < 1) scene.nextId = 1;
-  for (const id of Object.keys(nodes)) {
-    const match = /^n(\d+)$/.exec(id);
-    if (match) scene.nextId = Math.max(scene.nextId, Number(match[1]) + 1);
-  }
+  return repairSceneHierarchy(scene);
 };
 
-export const deserializeScene = (json) => {
+export const deserializeSceneWithReport = (json) => {
   const data = typeof json === 'string' ? JSON.parse(json) : json;
   const isSpaceExport = Array.isArray(data?.objects);
   if (!isSpaceExport
@@ -1882,7 +2025,7 @@ export const deserializeScene = (json) => {
       materials: data.materials ?? {},
       nextMaterialId: data.nextMaterialId ?? 1,
     };
-  normalizeHierarchy(scene);
+  const repairReport = normalizeHierarchy(scene);
   for (const node of Object.values(scene.nodes)) {
     if (node.kind === 'reference') normalizeReference(node);
     if (node.kind !== 'object') continue;
@@ -1926,8 +2069,10 @@ export const deserializeScene = (json) => {
       });
     }
   }
-  return scene;
+  return { scene, repairReport };
 };
+
+export const deserializeScene = (json) => deserializeSceneWithReport(json).scene;
 
 // The starter scene: two boxes, so grouping/moving is demonstrable at once.
 export const createStarterScene = () => {
