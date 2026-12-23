@@ -490,6 +490,38 @@ export const snapCandidatesForSelection = (scene, selection, centroid = null) =>
   return snapCandidatesForNodes(scene, ids, centroid);
 };
 
+// Shift alignment sources for a Move-gizmo drag: every vertex of
+// every object in `objectIds` (the caller passes the pane's
+// pickable objects — all scene objects, pure masks excluded in
+// Rendered panes), minus the dragged vertices themselves, minus
+// whatever `isVisible(candidate)` rejects (the caller applies
+// the pane's occlusion rules: Solids/Rendered only directly
+// visible vertices, Wireframe through). Same-object vertices
+// that aren't being dragged are valid sources — aligning a
+// pulled corner with its own object's far corner is the point.
+export const alignmentSourceCandidates = (
+  scene, objectIds, draggedCandidates, isVisible = () => true,
+) => {
+  const draggedKeys = new Set((draggedCandidates ?? [])
+    .filter((c) => c?.kind === 'vertex' && c.nodeId != null)
+    .map((c) => `${c.nodeId}:${c.index}`));
+  const candidates = [];
+  for (const nodeId of objectIds ?? []) {
+    const node = scene.nodes[nodeId];
+    if (node?.kind !== 'object') continue;
+    const targets = [{
+      nodeId,
+      indices: (node.mesh?.vertices ?? []).map((_, index) => index),
+    }];
+    for (const candidate of vertexSnapCandidates(scene, targets)) {
+      if (draggedKeys.has(`${candidate.nodeId}:${candidate.index}`)) continue;
+      if (!isVisible(candidate)) continue;
+      candidates.push(candidate);
+    }
+  }
+  return candidates;
+};
+
 // --- World-space bounds (Frame) ----------------------------------------------
 // Bounds are plain { min:[x,y,z], max:[x,y,z] } so the model layer
 // stays Three-free and unit-testable; ThreeView converts to Box3.

@@ -153,3 +153,190 @@ test('candidate builders: nodes, group, elements, selection', () => {
     selectionCandidates.find((c) => c.fallback).point, [9, 9, 9],
   ));
 });
+
+// --- Shift alignment snapping (Move gizmo) ------------------------------------
+import {
+  ALIGNMENT_SNAP_THRESHOLD_PX, solveAlignmentSnap, alignmentSnapStatus,
+} from '../src/model/drag-snap.js';
+import { alignmentSourceCandidates } from '../src/model/scene-model.js';
+
+const srcVertex = (point, index = 0, nodeId = 'n2', name = 'Box B') => ({
+  point, kind: 'vertex', label: `vertex ${index} of ${name}`, nodeId, index,
+});
+
+test('alignment: Z axis drag snaps exact to a visible vertex Z', () => {
+  // Dragged vertex z=0, raw drag +1.3 -> z=1.3; source z=1.25 is
+  // 0.05 away = 5px at 100px/m, inside the 18px threshold.
+  const { delta, alignments } = solveAlignmentSnap({
+    dragged: [vertex([0, 1, 0], 3)],
+    sources: [srcVertex([5, 2, 1.25], 7)],
+    axes: [2],
+    delta: [0, 0, 1.3],
+    pixelsPerMetre: [100, 100, 100],
+  });
+  assert.ok(close(delta[2], 1.25));
+  assert.equal(alignments.length, 1);
+  assert.equal(alignments[0].axis, 2);
+  assert.ok(close(alignments[0].value, 1.25));
+  // Dragged vertex lands exactly on the source coordinate.
+  assert.ok(close(alignments[0].dragged.point[2], 1.25));
+  assert.equal(
+    alignmentSnapStatus(alignments),
+    ' · Snap Z = 1.25 (vertex 7 of Box B)',
+  );
+  assert.equal(ALIGNMENT_SNAP_THRESHOLD_PX, 18);
+});
+
+test('alignment: beyond screen threshold no snap, raw delta kept', () => {
+  // 0.3m correction at 100px/m = 30px > 18px: no alignment, the
+  // caller falls back to grid/free with the raw delta.
+  const far = solveAlignmentSnap({
+    dragged: [vertex([0, 0, 0], 0)],
+    sources: [srcVertex([0, 0, 1.6], 1)],
+    axes: [2],
+    delta: [0, 0, 1.3],
+    pixelsPerMetre: [100, 100, 100],
+  });
+  assert.equal(far.alignments.length, 0);
+  assert.ok(closeVec(far.delta, [0, 0, 1.3]));
+  // Same geometry zoomed out (50px/m): 15px, snaps. Threshold
+  // is screen-space, not world-space.
+  const zoomedOut = solveAlignmentSnap({
+    dragged: [vertex([0, 0, 0], 0)],
+    sources: [srcVertex([0, 0, 1.6], 1)],
+    axes: [2],
+    delta: [0, 0, 1.3],
+    pixelsPerMetre: [50, 50, 50],
+  });
+  assert.ok(close(zoomedOut.delta[2], 1.6));
+  // Axis pointing at the camera (projects to ~0px/m) never snaps.
+  const edgeOn = solveAlignmentSnap({
+    dragged: [vertex([0, 0, 0], 0)],
+    sources: [srcVertex([0, 0, 1.31], 1)],
+    axes: [2],
+    delta: [0, 0, 1.3],
+    pixelsPerMetre: [100, 100, 0],
+  });
+  assert.equal(edgeOn.alignments.length, 0);
+});
+
+test('alignment: dragged vertices excluded, same-object others allowed', () => {
+  const dragged = [vertex([0, 0, 0], 3)]; // n1 vertex 3
+  const { alignments } = solveAlignmentSnap({
+    dragged,
+    sources: [
+      // The dragged vertex itself (pre-drag position) must not
+      // source its own alignment.
+      { ...vertex([0, 0, 1.28], 3) },
+      // Another vertex of the SAME object is a valid source.
+      srcVertex([2, 0, 1.25], 5, 'n1', 'Box A'),
+    ],
+    axes: [2],
+    delta: [0, 0, 1.3],
+    pixelsPerMetre: [100, 100, 100],
+  });
+  assert.equal(alignments.length, 1);
+  assert.equal(alignments[0].source.index, 5);
+  assert.ok(close(alignments[0].value, 1.25));
+});
+
+test('alignment sources: occlusion predicate per render mode', () => {
+  const scene = createScene();
+  const a = addBox(scene, { name: 'Box A', position: [0, 1, 0] });
+  const b = addBox(scene, { name: 'Box B', position: [4, 1, 0] });
+  const dragged = snapCandidatesForTargets(
+    scene, [{ nodeId: a, indices: [0] }],
+  ).filter((c) => c.kind === 'vertex');
+  // Solids/Rendered predicate (view.isPointVisible): back
+  // vertices (z=-1 side of each box) are occluded.
+  const solids = alignmentSourceCandidates(
+    scene, [a, b], dragged, (c) => c.point[2] > 0,
+  );
+  assert.ok(solids.length > 0);
+  assert.ok(solids.every((c) => c.point[2] > 0));
+  // All scene objects contribute, same object included.
+  assert.ok(solids.some((c) => c.nodeId === a));
+  assert.ok(solids.some((c) => c.nodeId === b));
+  // Dragged vertex itself never a source.
+  assert.ok(!solids.some((c) => c.nodeId === a && c.index === 0));
+  // Wireframe predicate: through-selection, everything visible.
+  const wireframe = alignmentSourceCandidates(
+    scene, [a, b], dragged, () => true,
+  );
+  assert.equal(wireframe.length, 15); // 16 vertices - 1 dragged
+  assert.ok(wireframe.some((c) => c.point[2] < 0));
+  // Pure-mask exclusion is the caller's pickable list: omitting
+  // an object omits its vertices entirely.
+  const noB = alignmentSourceCandidates(scene, [a], dragged, () => true);
+  assert.ok(noB.every((c) => c.nodeId === a));
+});
+
+test('alignment: multi-vertex set aligns by any selected vertex', () => {
+  // Two dragged vertices z=0 and z=2; raw +0.4. Source z=2.45 is
+  // 0.05 from the second vertex's dragged position (2.4) — the
+  // set shifts by that vertex, not the centroid (z=1 -> 1.4,
+  // nowhere near an alignment).
+  const { delta, alignments } = solveAlignmentSnap({
+    dragged: [vertex([0, 0, 0], 0), vertex([0, 0, 2], 1)],
+    sources: [srcVertex([9, 9, 2.45], 4)],
+    axes: [2],
+    delta: [0, 0, 0.4],
+    pixelsPerMetre: [100, 100, 100],
+  });
+  assert.ok(close(delta[2], 0.45));
+  assert.equal(alignments[0].dragged.index, 1);
+  assert.ok(close(alignments[0].dragged.point[2], 2.45));
+});
+
+test('alignment: plane drag aligns each axis independently', () => {
+  // XY plane handle: X aligns to one vertex, Y to another;
+  // Z untouched.
+  const { delta, alignments } = solveAlignmentSnap({
+    dragged: [vertex([0, 0, 3], 0)],
+    sources: [
+      srcVertex([1.05, 9, 9], 1),
+      srcVertex([9, -0.95, 9], 2),
+    ],
+    axes: [0, 1],
+    delta: [1.0, -1.0, 0],
+    pixelsPerMetre: [100, 100, 100],
+  });
+  assert.ok(closeVec(delta, [1.05, -0.95, 0]));
+  assert.equal(alignments.length, 2);
+  assert.equal(
+    alignmentSnapStatus(alignments),
+    ' · Snap X = 1.05 (vertex 1 of Box B); Snap Y = -0.95 (vertex 2 of Box B)',
+  );
+  // One axis in range, the other not: only the aligned axis
+  // moves; the other keeps the raw delta for grid fallback.
+  const partial = solveAlignmentSnap({
+    dragged: [vertex([0, 0, 0], 0)],
+    sources: [srcVertex([1.05, 5, 0], 1)],
+    axes: [0, 1],
+    delta: [1.0, 0.3, 0],
+    pixelsPerMetre: [100, 100, 100],
+  });
+  assert.ok(closeVec(partial.delta, [1.05, 0.3, 0]));
+  assert.equal(partial.alignments.length, 1);
+});
+
+test('alignment: Shift release returns to grid/free fallback', () => {
+  // The controller only calls the solver while Shift is held;
+  // releasing Shift re-runs the total from the raw delta, so
+  // the same raw drag grid-snaps (or passes free) instead.
+  const raw = [0, 0, 1.3];
+  const aligned = solveAlignmentSnap({
+    dragged: [vertex([0, 0, 0], 0)],
+    sources: [srcVertex([0, 0, 1.25], 1)],
+    axes: [2],
+    delta: raw,
+    pixelsPerMetre: [100, 100, 100],
+  });
+  assert.ok(close(aligned.delta[2], 1.25)); // Shift held
+  const grid = solveDragSnap({
+    candidates: [vertex([0, 0, 0], 0), centroid([0, 0, 0])],
+    delta: raw, axes: [2], cell: 1,
+  });
+  assert.ok(close(grid.delta[2], 1)); // Shift released: grid plane
+  assert.ok(close(raw[2], 1.3)); // snap off: free, raw untouched
+});

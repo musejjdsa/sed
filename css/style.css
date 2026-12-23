@@ -646,6 +646,36 @@ view-pane {
       stroke-width: 1.5;
       filter: drop-shadow(0 0 2px rgb(0 0 0 / 90%));
     }
+
+    /* Shift alignment (Move gizmo): cyan dotted guide from the
+       dragged vertex to the source vertex it aligns with, ring
+       on the source, larger ring on the dragged vertex. Same
+       cyan as cleave alignment. */
+    & .alignment-guide {
+      stroke: #35d3f4;
+      stroke-width: 1.5;
+      stroke-dasharray: 2 4;
+      stroke-linecap: round;
+      filter: drop-shadow(0 0 2px rgb(0 0 0 / 90%));
+    }
+
+    & .alignment-source {
+      fill: none;
+      stroke: #35d3f4;
+      stroke-width: 1.5;
+      filter: drop-shadow(0 0 2px rgb(0 0 0 / 90%));
+    }
+
+    & .alignment-target {
+      fill: none;
+      stroke: #35d3f4;
+      stroke-width: 2.5;
+      filter: drop-shadow(0 0 2px rgb(0 0 0 / 90%));
+    }
+
+    & .alignment-occluded {
+      opacity: 0.45;
+    }
   }
 
   & .cleave-overlay {

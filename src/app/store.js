@@ -127,6 +127,11 @@ export class Store extends EventTarget {
     // 'rotate' | 'scale'. Handles draw at the selection centroid
     // in every pane and take picking precedence (controller).
     this.gizmoMode = null;
+    // Active Shift alignment snap during a Move-gizmo drag:
+    // [{ axis, value, dragged:{point,label}, source:{point,
+    // label,nodeId,index} }] or null. Shared so every pane draws
+    // the guide + source ring, not just the dragged pane.
+    this.gizmoAlignmentSnap = null;
     // Material library selection (UI state, not serialized): the
     // material the Materials panel edits / Apply assigns.
     ensureSceneMaterials(this.scene);
@@ -281,6 +286,7 @@ export class Store extends EventTarget {
     if (value === this.gizmoMode) return;
     if (value) { this.disarmCleave(); this.cancelInset(); this.cancelFaceArrowDrag(); }
     this.gizmoMode = value;
+    if (!value) this.setGizmoAlignmentSnap(null);
     this.emit('gizmo');
     this.setStatus(value
       ? `${{ move: 'Move', rotate: 'Rotate', scale: 'Scale' }[value]} gizmo`
@@ -392,6 +398,17 @@ export class Store extends EventTarget {
   // already debounced away.
   commitGizmoDrag() {
     this.emit('scene');
+  }
+
+  // Publish/clear the Shift alignment snap markers (deduped so
+  // pointermove streams don't re-render every pane per pixel).
+  setGizmoAlignmentSnap(alignments) {
+    const value = alignments?.length ? alignments : null;
+    if (JSON.stringify(value) === JSON.stringify(this.gizmoAlignmentSnap)) {
+      return;
+    }
+    this.gizmoAlignmentSnap = value;
+    this.emit('gizmo-snap');
   }
 
   setExtrudeDistance(distance) {
