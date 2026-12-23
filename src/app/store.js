@@ -28,6 +28,10 @@ import {
   fitReference, normalizeReference, referenceRotationForView,
 } from '../model/reference.js';
 import {
+  VISIBILITY_LABELS, effectiveVisibility, nextVisibility,
+  nodeVisibility, setNodeVisibility,
+} from '../model/visibility.js';
+import {
   splitFace, extrudeFace, dissolveEdges, deleteFaces,
   insetFaces, maxInsetAmount, extrudeFaces, createFace,
 } from '../model/operations.js';
@@ -43,6 +47,9 @@ import {
 import {
   DEFAULT_GRID_SETTINGS, normalizeGridSettings,
 } from '../view/grid-settings.js';
+import {
+  DEFAULT_GHOST_SETTINGS, normalizeGhostSettings,
+} from '../view/ghost-settings.js';
 import {
   appendDiagnostic, describeCleaveEndpoint, describeCleavePlane,
   formatDiagnosticsText, normalizeDiagnosticSettings, trimDiagnostics,
@@ -100,6 +107,9 @@ export class Store extends EventTarget {
     // Grid presentation (colours/opacity/major-every/axes),
     // edited in the toolbar popover, persisted with the layout.
     this.gridSettings = normalizeGridSettings(null);
+    // Ghost-visibility presentation (All Preferences >
+    // Appearance), persisted with the layout.
+    this.ghostSettings = normalizeGhostSettings(null);
     this.extrudeDistance = 1;
     this.insetDistance = 0.25; // last inset amount (m), exact field
     // Armed inset preview: { targets, amount, maxAmount, snapshot,
@@ -270,6 +280,48 @@ export class Store extends EventTarget {
 
   resetGridSettings() {
     this.setGridSettings({ ...DEFAULT_GRID_SETTINGS });
+  }
+
+  setGhostSettings(patch) {
+    const next = normalizeGhostSettings({ ...this.ghostSettings, ...patch });
+    if (JSON.stringify(next) === JSON.stringify(this.ghostSettings)) return;
+    this.ghostSettings = next;
+    this.emit('appearance'); // panes rebuild; app persists; prefs sync
+  }
+
+  resetGhostSettings() {
+    this.setGhostSettings({ ...DEFAULT_GHOST_SETTINGS });
+  }
+
+  // --- tri-state visibility (outliner eye) ----------------------------------
+  // Own state cycles on -> ghost -> off -> on. Effective state
+  // (ancestor groups combined, most restrictive wins) drives
+  // rendering/picking; see model/visibility.js. One undo step,
+  // selection untouched — a Ghost/Off node stays selected and
+  // editable via outliner/inspector, viewport clicks pass through.
+  cycleVisibility(id) {
+    const node = this.scene.nodes[id];
+    if (!node) return null;
+    return this.setVisibility(id, nextVisibility(nodeVisibility(node)));
+  }
+
+  setVisibility(id, state) {
+    const node = this.scene.nodes[id];
+    if (!node) return null;
+    const before = nodeVisibility(node);
+    const after = this.mutate((scene) => (
+      setNodeVisibility(scene.nodes[id], state)
+    ));
+    if (after === before) return after;
+    const effective = effectiveVisibility(this.scene, id);
+    this.setStatus(`${node.name}: visibility ${VISIBILITY_LABELS[after]}`
+      + (effective !== after
+        ? ` (effective ${VISIBILITY_LABELS[effective]} via group)`
+        : ''));
+    this.recordDiagnostic('Visibility', 'success',
+      `${node.name} (${node.kind}) ${before} -> ${after}`
+      + (effective !== after ? `, effective ${effective}` : ''));
+    return after;
   }
 
   setSpotlightGrid(enabled) {
@@ -1109,7 +1161,8 @@ export class Store extends EventTarget {
     for (const el of faces) {
       const node = this.scene.nodes[el.nodeId];
       const ring = node?.kind === 'object' ? node.mesh.faces[el.index] : null;
-      if (!ring?.length) return null;
+      // Ghost/Off faces pass viewport clicks through; no arrow.
+      if (!ring?.length || effectiveVisibility(this.scene, el.nodeId) !== 'on') return null;
       const matrix = worldMatrix(this.scene, el.nodeId);
       const dir = transformDirection(matrix, faceNormal(node.mesh, el.index));
       const length = Math.hypot(...dir);
@@ -2033,8 +2086,14 @@ export class Store extends EventTarget {
   // at drag start and streams transient updates.
   updateReference(id, patch, { transient = false } = {}) {
     if (this.scene.nodes[id]?.kind !== 'reference') return;
+    // Legacy boolean patch maps onto the tri-state (and vice
+    // versa normalizeReference keeps the mirror synced).
+    const fields = { ...patch };
+    if (fields.visibility === undefined && fields.visible !== undefined) {
+      fields.visibility = fields.visible === false ? 'off' : 'on';
+    }
     const apply = (scene) => normalizeReference(
-      Object.assign(scene.nodes[id], patch),
+      Object.assign(scene.nodes[id], fields),
     );
     if (transient) {
       this.mutateTransient(apply);

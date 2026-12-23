@@ -19,6 +19,7 @@ import {
 import {
   gridSettingsFormHtml, wireGridSettingsForm,
 } from './grid-settings-form.js';
+import { escapeHtml } from './escape-html.js';
 
 const FOCUSABLE = [
   'sed-button:not([disabled])',
@@ -45,7 +46,7 @@ export class PreferencesDialog extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (!['grid', 'diagnostics'].includes(detail.kind) || !this._open) return;
+      if (!['grid', 'diagnostics', 'appearance'].includes(detail.kind) || !this._open) return;
       // Don't clobber the control being edited (the form updates
       // its own readouts); external changes (popover/menu) sync
       // when focus is elsewhere.
@@ -113,6 +114,34 @@ export class PreferencesDialog extends HTMLElement {
           <span class="prefs-theme-check" aria-hidden="true"></span> Light
           <span class="prefs-theme-note">not yet available</span>
         </div>`;
+    }
+    if (this._category === 'appearance') {
+      const cfg = store.ghostSettings;
+      const pct = (v) => `${Math.round(v * 100)}%`;
+      return `
+        <div class="grid-pop-subtitle">Ghost visibility</div>
+        <label class="grid-pop-row">
+          <span>Ghost fill opacity <span data-ghost-out="opacity">${pct(cfg.opacity)}</span></span>
+          <sed-slider min="0" max="1" step="0.01" data-ghost-range="opacity"
+            aria-label="Ghost fill opacity" value="${cfg.opacity}"></sed-slider>
+        </label>
+        <label class="grid-pop-row">
+          <span>Ghost colour</span>
+          <span class="material-color-row">
+            <input type="color" data-ghost-color aria-label="Ghost colour"
+              value="${escapeHtml(cfg.color)}">
+            <span class="material-color-value">${escapeHtml(cfg.color)}</span>
+          </span>
+        </label>
+        <sed-checkbox data-ghost-outline-only ${cfg.outlineOnly ? 'checked' : ''}>
+          Outline only (no fill)
+        </sed-checkbox>
+        <label class="grid-pop-row">
+          <span>Ghost edge opacity <span data-ghost-out="edgeOpacity">${pct(cfg.edgeOpacity)}</span></span>
+          <sed-slider min="0" max="1" step="0.01" data-ghost-range="edgeOpacity"
+            aria-label="Ghost edge opacity" value="${cfg.edgeOpacity}"></sed-slider>
+        </label>
+        <sed-button data-ghost-reset>Reset ghost defaults</sed-button>`;
     }
     if (this._category === 'diagnostics') {
       const cfg = store.diagnosticSettings;
@@ -199,6 +228,32 @@ export class PreferencesDialog extends HTMLElement {
           store.clearDiagnostics();
           this.render();
           this.querySelector('[data-prefs-category="diagnostics"]')?.focus();
+        });
+    }
+    if (this._category === 'appearance') {
+      this.querySelectorAll('[data-ghost-range]').forEach((slider) => {
+        slider.addEventListener('input', () => {
+          const field = slider.dataset.ghostRange;
+          const value = Number.parseFloat(slider.value);
+          const out = this.querySelector(`[data-ghost-out="${field}"]`);
+          if (out) out.textContent = `${Math.round(value * 100)}%`;
+          store.setGhostSettings({ [field]: value });
+        });
+      });
+      this.querySelector('[data-ghost-color]')
+        ?.addEventListener('input', (event) => {
+          event.target.nextElementSibling.textContent = event.target.value;
+          store.setGhostSettings({ color: event.target.value });
+        });
+      this.querySelector('[data-ghost-outline-only]')
+        ?.addEventListener('change', (event) => {
+          store.setGhostSettings({ outlineOnly: event.target.checked });
+        });
+      this.querySelector('[data-ghost-reset]')
+        ?.addEventListener('click', () => {
+          store.resetGhostSettings();
+          this.render();
+          this.querySelector('[data-ghost-reset]')?.focus();
         });
     }
     if (this._category === 'grid') {

@@ -109,6 +109,7 @@ export class ModelerApp extends HTMLElement {
     this.store.showNormals = this.layout.showNormals;
     this.store.spotlightGrid = this.layout.spotlightGrid;
     this.store.gridSettings = this.layout.gridSettings;
+    this.store.ghostSettings = this.layout.ghostSettings;
     this.store.diagnosticSettings = this.layout.diagnosticSettings;
     if (autosave.status === 'ok' && autosave.repairSummary) {
       this.store.recordDiagnostic('Autosave restore', 'success',
@@ -514,6 +515,15 @@ export class ModelerApp extends HTMLElement {
         this.saveLayout();
       }
       for (const pane of this.panes) pane.view.rebuildGrid();
+    } else if (kind === 'appearance') {
+      // Ghost presentation persists with the layout and live-
+      // applies: every pane rebuilds its model materials.
+      if (JSON.stringify(this.layout.ghostSettings)
+        !== JSON.stringify(this.store.ghostSettings)) {
+        this.layout.ghostSettings = this.store.ghostSettings;
+        this.saveLayout();
+      }
+      for (const pane of this.panes) pane.view.rebuild();
     } else if (kind === 'gizmo') {
       for (const pane of this.panes) {
         pane.view.rebuildOverlay();

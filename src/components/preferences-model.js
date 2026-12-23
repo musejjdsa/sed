@@ -1,11 +1,13 @@
 // Pure model for Preferences > All Preferences…: the sidebar
 // categories the modal enumerates. preferences-dialog.js renders
 // this; keeping the list here makes it unit-testable without a
-// DOM. Grid is the first real category; General holds the theme
+// DOM. Appearance holds ghost-visibility presentation, Grid the
+// grid form; General holds the theme
 // placeholder (Dark active, Light disabled — not implemented).
 
 export const PREFERENCE_CATEGORIES = Object.freeze([
   Object.freeze({ id: 'general', label: 'General' }),
+  Object.freeze({ id: 'appearance', label: 'Appearance' }),
   Object.freeze({ id: 'grid', label: 'Grid' }),
   Object.freeze({ id: 'diagnostics', label: 'Diagnostics' }),
 ]);
