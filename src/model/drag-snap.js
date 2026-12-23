@@ -136,3 +136,103 @@ export const solveAxisDragSnap = ({
     },
   };
 };
+
+// --- Shift alignment snapping (Move gizmo) ------------------------------------
+// Holding Shift during a Move-gizmo drag alignment-snaps instead
+// of grid-snapping: on each drag axis, the whole dragged set
+// shifts so that ANY dragged vertex's coordinate on that axis
+// exactly matches a visible source vertex's coordinate (e.g.
+// dragging Z, Shift clicks the vertex into Z-alignment with
+// another vertex). Multi-vertex selections therefore align by
+// whichever selected vertex is nearest an alignment — not by
+// centroid — mirroring how grid snap lands by the nearest vertex.
+
+// A dragged vertex alignment-snaps when the correction that
+// would align it projects to at most this many screen pixels
+// along the drag axis (same feel as face-cleave alignment).
+export const ALIGNMENT_SNAP_THRESHOLD_PX = 18;
+
+const sameVertex = (a, b) => a.nodeId != null
+  && a.nodeId === b.nodeId && a.index === b.index;
+
+// Solve Shift alignment for one Move drag: `dragged` the dragged
+// selection's vertex candidates at drag start, `sources` the
+// visible source vertices (all scene objects; the dragged
+// vertices themselves are excluded here as well as by the
+// caller), `axes` the drag axes (one for an axis handle, two for
+// a plane handle, the view axes for centre), `delta` the raw
+// drag delta, `pixelsPerMetre` the screen length of one metre
+// along each world axis in the dragged pane (array indexed by
+// axis). Each axis resolves independently — plane/centre drags
+// can align X to one vertex and Y to another — and axes with no
+// candidate in range keep the raw delta for the caller to
+// grid-snap or pass through. Returns { delta, alignments } with
+// one entry per aligned axis: { axis, value, correction,
+// distancePx, dragged, source }, where `value` is the exact
+// shared coordinate and dragged.point is that vertex's final
+// world position (marker spot).
+export const solveAlignmentSnap = ({
+  dragged, sources, axes, delta, pixelsPerMetre,
+  thresholdPx = ALIGNMENT_SNAP_THRESHOLD_PX,
+} = {}) => {
+  const result = { delta: delta ? [...delta] : delta, alignments: [] };
+  if (!delta?.every(Number.isFinite) || !axes?.length) return result;
+  const draggedVertices = (dragged ?? []).filter(
+    (c) => c?.kind === 'vertex' && usable(c),
+  );
+  const sourceVertices = (sources ?? []).filter(
+    (c) => c?.kind === 'vertex' && usable(c)
+      && !draggedVertices.some((d) => sameVertex(d, c)),
+  );
+  if (!draggedVertices.length || !sourceVertices.length) return result;
+  for (const axis of axes) {
+    const scale = pixelsPerMetre?.[axis];
+    // An axis projecting to almost nothing (pointing at the
+    // camera) has no meaningful screen threshold — its
+    // coordinate differences are invisible, so never snap it.
+    if (!(scale > 1)) continue;
+    let best = null;
+    for (const source of sourceVertices) {
+      for (const vertex of draggedVertices) {
+        const correction = source.point[axis]
+          - (vertex.point[axis] + delta[axis]);
+        const distancePx = Math.abs(correction) * scale;
+        if (distancePx > thresholdPx + EPS) continue;
+        // Smallest screen correction wins; ties keep the earlier
+        // source (callers order sources nearest-camera first, so
+        // the visible one of a coincident pair gets named).
+        if (!best || distancePx < best.distancePx - EPS) {
+          best = { axis, correction, distancePx, dragged: vertex, source };
+        }
+      }
+    }
+    if (best) {
+      result.delta[axis] = delta[axis] + best.correction;
+      result.alignments.push(best);
+    }
+  }
+  // Final marker spots need every axis's correction applied.
+  for (const alignment of result.alignments) {
+    alignment.value = alignment.source.point[alignment.axis];
+    alignment.dragged = {
+      ...alignment.dragged,
+      point: alignment.dragged.point.map(
+        (c, axis) => c + result.delta[axis],
+      ),
+    };
+    alignment.source = {
+      ...alignment.source, point: [...alignment.source.point],
+    };
+  }
+  return result;
+};
+
+// Status suffix naming the alignment(s): " · Snap Z = 1.25
+// (vertex 3 of Box B)", several axes joined with "; ".
+export const alignmentSnapStatus = (alignments) => {
+  if (!alignments?.length) return '';
+  const parts = alignments.map(({ axis, value, source }) => (
+    `Snap ${'XYZ'[axis]} = ${Number(value.toFixed(6))} (${source.label})`
+  ));
+  return ` · ${parts.join('; ')}`;
+};

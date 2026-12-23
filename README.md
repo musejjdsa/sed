@@ -261,7 +261,16 @@ Scale has axis cube tips, plane squares and a centre uniform
 handle (drag up/down). Applies to objects, groups, element sets
 and single elements about their combined centroid; reference
 planes move/rotate but size by Width. Grid snap on Move is
-vertex-based (below); rotate snaps 15°, scale 0.1. Hover
+vertex-based (below); rotate snaps 15°, scale 0.1. Holding
+**Shift** during a Move drag alignment-snaps instead: per drag
+axis (axis, plane and centre handles), any dragged vertex clicks
+into exact coordinate alignment with a visible vertex of any
+object (occlusion per pane render mode; dragged vertices
+excluded), within 18 screen pixels along the axis — e.g. drag Z
+with Shift to match another vertex's Z. A cyan guide/ring marks
+the source in every pane, the status bar names it, axes with no
+alignment in range fall back to grid/free, and pressing or
+releasing Shift mid-drag re-snaps live. Hover
 highlights the handle, the status bar reads the axis and amount
 while dragging, Escape cancels the drag restoring the scene, and
 each drag is one undo step. Clicking elsewhere still selects
