@@ -14,6 +14,7 @@ import { referenceHeight } from '../model/reference.js';
 import { elementsCentroidWorld, elementKindPlural } from '../model/scene-model.js';
 import { selectionMaterialIds } from '../model/materials.js';
 import { escapeHtml } from './escape-html.js';
+import { formatMetres, parseLengthToMetres } from '../model/units.js';
 
 const ALIGN_VIEWS = [
   ['front', 'Front'], ['right', 'Right'], ['rear', 'Rear'],
@@ -65,6 +66,60 @@ export class InspectorPanel extends HTMLElement {
     const scaleFields = () => vectorFields(
       'Scale (factor)', [1, 1, 1], 0.1, 'data-scale-axis', 'min="0.01"',
     );
+    // Length fields are text so units parse (23.75ft, 23'9", 6in,
+    // 250cm); plain numbers are metres. Displayed in metres.
+    const lengthFields = (label, values, dataAttr) => `
+      <fieldset>
+        <legend>${label}</legend>
+        <div class="vector-fields">
+          ${values.map((value, axis) => `
+            <label><span>${AXES[axis]}</span>
+              <sed-input type="text" ${dataAttr}="${axis}"
+                aria-label="${label} ${AXES[axis]}"
+                value="${formatMetres(value)}"></sed-input>
+            </label>`).join('')}
+        </div>
+      </fieldset>`;
+    // Explicit Width/Height/Depth: world bbox size per axis, edit
+    // scales about the bbox centre. Zero-size axes (flat face
+    // normal, single vertex) show 0 and refuse on edit.
+    const DIM_LABELS = ['Width', 'Height', 'Depth'];
+    const dimensionFields = () => {
+      const dims = store.selectionDimensionsWorld();
+      if (!dims) return '';
+      return `
+      <fieldset>
+        <legend>Dimensions (m)</legend>
+        <div class="vector-fields dimension-fields">
+          ${dims.size.map((value, axis) => `
+            <label><span>${DIM_LABELS[axis]}</span>
+              <sed-input type="text" data-dimension-axis="${axis}"
+                aria-label="${DIM_LABELS[axis]} (${AXES[axis]}, metres or ft/in/cm)"
+                title="${DIM_LABELS[axis]} — metres, or 23.75ft / 23'9&quot; / 6in / 250cm"
+                value="${formatMetres(value)}"></sed-input>
+            </label>`).join('')}
+        </div>
+      </fieldset>`;
+    };
+    const bindDimensions = () => {
+      this.querySelectorAll('[data-dimension-axis]').forEach((input) => {
+        input.addEventListener('change', () => {
+          const axis = Number(input.dataset.dimensionAxis);
+          // Store validates + reports. Success shows the converted
+          // metres; refusal reverts to the current size. In place,
+          // so keyboard focus stays in the field either way.
+          if (store.setSelectionDimensionAxis(axis, input.value)) {
+            input.value = formatMetres(
+              store.selectionDimensionsWorld()?.size[axis],
+            );
+          } else {
+            input.value = formatMetres(
+              store.selectionDimensionsWorld()?.size[axis] ?? 0,
+            );
+          }
+        });
+      });
+    };
     const moveButtons = `
       <div class="button-grid">
         <sed-button data-move-y="1" title="Move up one grid cell (PageUp)">
@@ -130,9 +185,9 @@ export class InspectorPanel extends HTMLElement {
     const bindCentroidPosition = () => {
       this.querySelectorAll('[data-element-position-axis]').forEach((input) => {
         input.addEventListener('change', () => {
-          const value = Number.parseFloat(input.value);
+          const value = parseLengthToMetres(input.value);
           const axis = Number(input.dataset.elementPositionAxis);
-          if (!Number.isFinite(value)
+          if (value === null
             || !store.setSelectionPositionAxis(axis, value)) {
             this.render();
           }
@@ -169,11 +224,13 @@ export class InspectorPanel extends HTMLElement {
         <p class="inspector-name">${title}
           <span class="kind">${escapeHtml(kindLabel)}</span></p>
         ${materialLine()}
-        ${vectorFields('Position (m, world)', centroid, 0.25, 'data-element-position-axis')}
+        ${lengthFields('Position (m, world)', centroid, 'data-element-position-axis')}
+        ${dimensionFields()}
         ${scaleFields()}
         ${rotationFields()}
         ${moveButtons}`;
       bindCentroidPosition();
+      bindDimensions();
       bindScale();
       bindRotation();
       bindMoveButtons();
@@ -196,12 +253,14 @@ export class InspectorPanel extends HTMLElement {
         <p class="inspector-name">${selection.nodes.length} items
           <span class="kind">selection</span></p>
         ${materialLine()}
-        ${vectorFields('Position (m, world)', multiCentroid, 0.25, 'data-element-position-axis')}
+        ${lengthFields('Position (m, world)', multiCentroid, 'data-element-position-axis')}
+        ${hasMesh ? dimensionFields() : ''}
         ${hasMesh ? scaleFields() : ''}
         ${moveButtons}` : `
         <p class="hint">Nothing selected.</p>`}`;
       if (multiCentroid) {
         bindCentroidPosition();
+        bindDimensions();
         bindScale();
         bindMoveButtons();
       }
@@ -251,8 +310,8 @@ export class InspectorPanel extends HTMLElement {
           Replace image…</sed-file-button>
         <label class="field">
           <span>Width (m) <span>height ${round(referenceHeight(node))} m</span></span>
-          <sed-input type="number" min="0.01" step="0.25" data-ref-width
-            aria-label="Reference width (m)" value="${round(node.width)}"></sed-input>
+          <sed-input type="text" data-ref-width
+            aria-label="Reference width (m, or ft/in/cm)" value="${formatMetres(node.width)}"></sed-input>
         </label>
         <label class="field">
           <span>Opacity <span data-ref-opacity-out>${Math.round(node.opacity * 100)}%</span></span>
@@ -299,7 +358,8 @@ export class InspectorPanel extends HTMLElement {
       ${maskedBy.length
         ? `<p class="hint">Masked by: ${maskedBy.map(escapeHtml).join(', ')}</p>` : ''}
       ${bakeButtons}
-      ${vectorFields('Position (m)', node.position, 0.25, 'data-position-axis')}
+      ${lengthFields('Position (m)', node.position, 'data-position-axis')}
+      ${node.kind === 'reference' ? '' : dimensionFields()}
       ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
       ${node.kind === 'reference' ? '' : scaleFields()}
       ${moveButtons}`;
@@ -311,15 +371,19 @@ export class InspectorPanel extends HTMLElement {
             this.render();
             return;
           }
-          const axis = Number(input.dataset.positionAxis ?? input.dataset.rotationAxis);
+          const axis = Number(input.dataset.rotationAxis);
           apply(axis, value);
         });
       });
     };
-    bindVector('[data-position-axis]', (axis, value) => {
-      const position = [...node.position];
-      position[axis] = value;
-      store.setNodeTransform(node.id, { position });
+    this.querySelectorAll('[data-position-axis]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const value = parseLengthToMetres(input.value);
+        if (value === null) { this.render(); return; }
+        const position = [...node.position];
+        position[Number(input.dataset.positionAxis)] = value;
+        store.setNodeTransform(node.id, { position });
+      });
     });
     bindVector('[data-rotation-axis]', (axis, value) => {
       const rotationDeg = [...node.rotationDeg];
@@ -336,6 +400,7 @@ export class InspectorPanel extends HTMLElement {
     this.querySelector('[data-bake-all-masks]')?.addEventListener('click', () => {
       store.bakeAllMasks(node.id);
     });
+    bindDimensions();
     bindScale();
     bindMoveButtons();
     if (node.kind === 'reference') this.wireReference(node);
@@ -356,10 +421,11 @@ export class InspectorPanel extends HTMLElement {
       }
     });
     this.querySelector('[data-ref-width]').addEventListener('change', (event) => {
-      const value = Number.parseFloat(event.target.value);
-      if (Number.isFinite(value) && value > 0) {
+      const value = parseLengthToMetres(event.target.value);
+      if (value !== null && value > 0) {
         store.updateReference(node.id, { width: value });
-      } else event.target.value = round(node.width);
+        event.target.value = formatMetres(value);
+      } else event.target.value = formatMetres(node.width);
     });
     // Opacity streams transiently during the drag; history is begun
     // once, on the first input, so the whole drag is one undo step.
