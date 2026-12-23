@@ -47,7 +47,9 @@ import {
   ACCENT, MASK_TINT, RENDER_ORDER, edgeOnHoverStyle, elementStyle,
   elementVisualState, objectEdgeColor, overlayDepthSettings,
 } from './highlight.js';
-import { gizmoHandles, pickGizmoHandle } from './gizmo.js';
+import {
+  gizmoHandles, pickGizmoHandle, pickFaceArrow as pickFaceArrowAt,
+} from './gizmo.js';
 
 const NORMAL_COLOR = '#2ee66b'; // face-normal arrows, distinct from both
 
@@ -124,7 +126,7 @@ export class ThreeView {
     this.hover = null; // {kind:'vertex'|'edge'|'face'|'object', ...} or null
     this.gizmoHover = null; // gizmo handle id under the cursor (this pane)
     this.gizmoActive = null; // gizmo handle id being dragged (this pane)
-    this.extrudeHover = false; // extrude arrow under cursor (this pane)
+    this.faceArrowHover = false; // face arrow under cursor (this pane)
     this.raycaster = new THREE.Raycaster();
     this.pickMeshes = []; // face meshes with userData.nodeId
     this.referencePickMeshes = []; // pickable reference planes only
@@ -660,65 +662,74 @@ export class ThreeView {
     this.requestRender();
   }
 
-  setExtrudeHover(hover) {
-    if (hover === this.extrudeHover) return;
-    this.extrudeHover = hover;
+  setFaceArrowHover(hover) {
+    if (hover === this.faceArrowHover) return;
+    this.faceArrowHover = hover;
     this.rebuildOverlay();
     this.requestRender();
   }
 
-  // Extrude arrow layout: centroid + average normal from the
-  // store, screen-constant length (~72px) in ortho/perspective.
-  extrudeArrowLayout() {
-    const info = this.store.extrudeArrowInfo();
+  // Face-arrow layout: centroid + average normal from the store,
+  // screen-constant length (~72px) in ortho/perspective. The
+  // returned `normal` stays the store's plain [x, y, z] array for
+  // the controller's drag math; `normalVector` is the Three.js
+  // copy for drawing. (Spreading info then overwriting `normal`
+  // with the Vector3 once fed a Vector3 into rayAxisParam, which
+  // produced NaN and made every arrow drag silently dead.)
+  faceArrowLayout() {
+    const info = this.store.faceArrowInfo();
     if (!info) return null;
     const centre = toVector3(info.centroid);
-    const normal = toVector3(info.normal).normalize();
+    const normalVector = toVector3(info.normal).normalize();
     const tipPx = 72;
     const size = this.rig.isOrtho
       ? this.rig.metresPerPixel(this.height) * tipPx
       : (2 * centre.distanceTo(this.rig.camera.position)
         * Math.tan(this.rig.perspCamera.fov * Math.PI / 360)
         * tipPx) / this.height;
-    const base = centre.clone().addScaledVector(normal, size * 0.12);
-    const tip = centre.clone().addScaledVector(normal, size);
+    if (!(size > 0) || !Number.isFinite(size)) return null;
+    const base = centre.clone().addScaledVector(normalVector, size * 0.12);
+    const tip = centre.clone().addScaledVector(normalVector, size);
+    const screenCentre = this.project(centre);
     const screenBase = this.project(base);
     const screenTip = this.project(tip);
-    if (screenBase.behind || screenTip.behind) return null;
-    return { ...info, centre, normal, size, base, tip, screenBase, screenTip };
+    if (screenCentre.behind || screenBase.behind || screenTip.behind) {
+      return null;
+    }
+    return {
+      ...info,
+      centre,
+      normal: [...info.normal],
+      normalVector,
+      size,
+      metresPerPixel: size / tipPx,
+      base,
+      tip,
+      screenCentre,
+      screenBase,
+      screenTip,
+    };
   }
 
-  // Arrow under a pane pixel: within 14px of the shaft/hub or
-  // 18px of the tip. A normal pointing at the camera projects to a
-  // dot — the tip circle still picks it, and the controller's
-  // axis math refuses the drag with a status note.
-  pickExtrudeArrow(px, py) {
-    const layout = this.extrudeArrowLayout();
+  // Arrow under a pane pixel (gizmo.js pickFaceArrow: shaft/hub
+  // 14px, tip 18px). A normal pointing at the camera projects to
+  // a dot — the hub/tip circles still pick it, and the controller
+  // drives that drag from vertical screen travel.
+  pickFaceArrow(px, py) {
+    const layout = this.faceArrowLayout();
     if (!layout) return null;
-    const { screenBase: a, screenTip: b } = layout;
-    const ab = [b.x - a.x, b.y - a.y];
-    const lengthSq = ab[0] * ab[0] + ab[1] * ab[1];
-    const t = lengthSq > 0
-      ? Math.min(1, Math.max(0,
-        ((px - a.x) * ab[0] + (py - a.y) * ab[1]) / lengthSq))
-      : 0;
-    const shaftDistance = Math.hypot(
-      px - (a.x + ab[0] * t), py - (a.y + ab[1] * t),
-    );
-    const tipDistance = Math.hypot(px - b.x, py - b.y);
-    const hubDistance = Math.hypot(
-      px - layout.screenBase.x, py - layout.screenBase.y,
-    );
-    return shaftDistance <= 14 || tipDistance <= 18 || hubDistance <= 14
-      ? layout : null;
+    return pickFaceArrowAt(
+      layout.screenCentre, layout.screenBase, layout.screenTip, px, py,
+    ) ? layout : null;
   }
 
   // Accent arrow along the face normal (average for multi-face),
-  // depth-test off like the gizmo; yellow on hover/drag.
-  drawExtrudeArrow() {
-    const layout = this.extrudeArrowLayout();
+  // depth-test off like the gizmo; yellow on hover/drag. Dragging
+  // it translates the selected face(s) along the normal.
+  drawFaceArrow() {
+    const layout = this.faceArrowLayout();
     if (!layout) return;
-    const hot = this.extrudeHover || Boolean(this.store.extrudeDrag);
+    const hot = this.faceArrowHover || Boolean(this.store.faceArrowDrag);
     const color = hot ? '#ffd94d' : '#ffb454';
     const shaft = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([layout.base, layout.tip]),
@@ -737,7 +748,7 @@ export class ThreeView {
     );
     cone.position.copy(layout.tip);
     cone.quaternion.setFromUnitVectors(
-      new THREE.Vector3(0, 1, 0), layout.normal,
+      new THREE.Vector3(0, 1, 0), layout.normalVector,
     );
     cone.renderOrder = RENDER_ORDER.gizmo;
     const hub = new THREE.Mesh(
@@ -1079,7 +1090,7 @@ export class ThreeView {
     }
 
     this.drawGizmo();
-    this.drawExtrudeArrow();
+    this.drawFaceArrow();
   }
 
   // --- picking ------------------------------------------------------------------

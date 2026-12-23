@@ -1292,7 +1292,7 @@ export const extrudeFace = (mesh, faceIndex, distance) => {
 };
 
 // Extrude several faces of one mesh by the same distance, each
-// along its own normal (marquee selection / extrude arrow).
+// along its own normal (marquee selection / X extrude).
 // Applied highest-index-first so earlier indices stay valid.
 // Returns { mesh, capFaceIndices } in input order, or null for a
 // zero distance / empty set. Adjacent faces extrude independently

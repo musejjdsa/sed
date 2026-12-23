@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   gizmoHandles, pickGizmoHandle, rayAxisParam, rayPlanePoint,
   rotationAngleDelta, scaleFactorFromDistances, snapValue,
+  pickFaceArrow, faceArrowDragDistance,
 } from '../src/view/gizmo.js';
 import { Store } from '../src/app/store.js';
 import {
@@ -23,6 +24,49 @@ test('ray-axis projection: closest param along the axis line', () => {
   assert.ok(close(rayAxisParam([2, 3, 10], [0, 0, -1], [1, 0, 0], [1, 0, 0]), 1));
   // Ray parallel to the axis: no usable parameter.
   assert.equal(rayAxisParam([0, 3, 10], [1, 0, 0], [0, 0, 0], [1, 0, 0]), null);
+  // Regression: a Three.js-Vector3-shaped axis ({x,y,z}, not an
+  // indexed array) must refuse as null, never return NaN — NaN
+  // here once made every face-arrow drag silently dead.
+  assert.equal(
+    rayAxisParam([0, 0, 10], [0, 0, -1], [0, 0, 1], { x: 0, y: 0, z: 1 }),
+    null,
+  );
+  assert.equal(rayAxisParam([0, 0, 10], [0, 0, -1], [0, 0, 1], [0, 0, NaN]), null);
+});
+
+test('face arrow picking: shaft, hub, tip, and camera-facing dot', () => {
+  const centre = { x: 100, y: 100 };
+  const base = { x: 109, y: 100 };
+  const tip = { x: 172, y: 100 };
+  assert.ok(pickFaceArrow(centre, base, tip, 140, 108)); // shaft
+  assert.ok(pickFaceArrow(centre, base, tip, 100, 112)); // hub
+  assert.ok(pickFaceArrow(centre, base, tip, 186, 100)); // tip cone
+  assert.equal(pickFaceArrow(centre, base, tip, 140, 130), false);
+  // Normal at the camera: base/tip project onto the centre dot,
+  // which still picks within the hub radius.
+  assert.ok(pickFaceArrow(centre, centre, centre, 110, 100));
+  assert.equal(pickFaceArrow(centre, centre, centre, 130, 100), false);
+});
+
+test('face arrow drag distance: axis param, screen fallback, refusal', () => {
+  assert.ok(close(faceArrowDragDistance({
+    startParam: 1, param: 1.5, startY: 100, currentY: 90,
+    metresPerPixel: 0.01,
+  }), 0.5));
+  // Normal at the camera (startParam null): drag up = along the
+  // normal, down = against it, scaled by metres-per-pixel.
+  assert.ok(close(faceArrowDragDistance({
+    startParam: null, param: null, startY: 100, currentY: 50,
+    metresPerPixel: 0.01,
+  }), 0.5));
+  assert.ok(close(faceArrowDragDistance({
+    startParam: null, param: null, startY: 100, currentY: 130,
+    metresPerPixel: 0.01,
+  }), -0.3));
+  assert.equal(faceArrowDragDistance({
+    startParam: 1, param: null, startY: 100, currentY: 50,
+    metresPerPixel: 0.01,
+  }), null);
 });
 
 test('ray-plane point and rotation angle from drag plane', () => {
