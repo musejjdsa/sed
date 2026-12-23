@@ -2,14 +2,22 @@
 // selects, Shift-click toggles (for grouping). Selecting a group
 // selects its whole subtree for moving/rotating; selecting a child
 // inside a group is allowed here even though viewport clicks pick the
-// top-level ancestor. Reference rows carry eye (visible) and lock
-// toggles — a locked plane is selectable here (to unlock) even though
-// viewport clicks pass through it.
+// top-level ancestor. Every row carries the tri-state eye
+// (On -> Ghost -> Off -> On; model/visibility.js): Ghost/Off rows
+// stay selectable here while viewport clicks pass through them.
+// Reference rows also carry the lock toggle.
 
 import {
-  EYE_ICON, EYE_OFF_ICON, LOCK_ICON, REFERENCE_ICON, UNLOCK_ICON,
+  EYE_GHOST_ICON, EYE_ICON, EYE_OFF_ICON, LOCK_ICON, REFERENCE_ICON,
+  UNLOCK_ICON,
 } from './icons.js';
+import {
+  VISIBILITY_LABELS, effectiveVisibility, nextVisibility, nodeVisibility,
+} from '../model/visibility.js';
+
 import { escapeHtml } from './escape-html.js';
+
+const EYE_ICONS = { on: EYE_ICON, ghost: EYE_GHOST_ICON, off: EYE_OFF_ICON };
 
 export class SceneOutliner extends HTMLElement {
   set store(store) {
@@ -48,24 +56,41 @@ export class SceneOutliner extends HTMLElement {
           ? `Reference plane${node.locked ? ' (locked — viewport clicks pass through)' : ''}`
             + ' — Shift-click to add to selection'
           : `${node.kind === 'group' ? 'Group' : 'Object'} — Shift-click to add to selection`;
-      const toggles = node.kind === 'reference' ? `
-          <sed-tooltip text="${node.visible ? 'Hide reference plane' : 'Show reference plane'}">
-            <sed-button variant="icon" toggle data-ref-visible="${escapeHtml(id)}"
-              data-focus-key="eye-${escapeHtml(id)}" ${node.visible ? 'pressed' : ''}
-              aria-label="${node.visible ? 'Hide' : 'Show'} ${escapeHtml(node.name)}">
-              ${node.visible ? EYE_ICON : EYE_OFF_ICON}</sed-button>
-          </sed-tooltip>
+      const ownVisibility = nodeVisibility(node);
+      const effective = effectiveVisibility(store.scene, id);
+      const next = nextVisibility(ownVisibility);
+      const eyeTitle = `Visibility: ${VISIBILITY_LABELS[ownVisibility]}`
+        + (effective !== ownVisibility
+          ? ` (effective ${VISIBILITY_LABELS[effective]} via group)`
+          : '')
+        + ` — click for ${VISIBILITY_LABELS[next]}`;
+      const eye = `
+          <sed-tooltip text="${escapeHtml(eyeTitle)}">
+            <sed-button variant="icon" data-visibility="${escapeHtml(id)}"
+              data-visibility-state="${ownVisibility}"
+              data-effective-visibility="${effective}"
+              class="visibility-eye visibility-${ownVisibility}"
+              data-focus-key="eye-${escapeHtml(id)}"
+              aria-label="${escapeHtml(`${node.name} visibility ${VISIBILITY_LABELS[ownVisibility]}`
+                + (effective !== ownVisibility
+                  ? `, effective ${VISIBILITY_LABELS[effective]} via group`
+                  : '')
+                + `; activate for ${VISIBILITY_LABELS[next]}`)}">
+              ${EYE_ICONS[ownVisibility]}</sed-button>
+          </sed-tooltip>`;
+      const lock = node.kind === 'reference' ? `
           <sed-tooltip text="${node.locked ? 'Unlock (viewport clicks select it)' : 'Lock (viewport clicks pass through)'}">
             <sed-button variant="icon" toggle data-ref-locked="${escapeHtml(id)}"
               data-focus-key="lock-${escapeHtml(id)}" ${node.locked ? 'pressed' : ''}
               aria-label="${node.locked ? 'Unlock' : 'Lock'} ${escapeHtml(node.name)}">
               ${node.locked ? LOCK_ICON : UNLOCK_ICON}</sed-button>
           </sed-tooltip>` : '';
+      const toggles = eye + lock;
       return `
         <li>
           <div class="outliner-row-wrap">
             <sed-button variant="row" toggle data-node="${escapeHtml(id)}"
-              class="outliner-row" ${selected ? 'pressed' : ''}
+              class="outliner-row${effective !== 'on' ? ` outliner-${effective}` : ''}" ${selected ? 'pressed' : ''}
               style="--depth:${depth}" title="${escapeHtml(title)}">
               ${swatch}<span>${escapeHtml(label)}</span>
               <span class="kind">${escapeHtml(node.kind)}</span>
@@ -86,18 +111,19 @@ export class SceneOutliner extends HTMLElement {
         else store.selectNodes([button.dataset.node]);
       });
     });
-    const wireToggle = (selector, field, label) => {
-      this.querySelectorAll(selector).forEach((button) => {
-        button.addEventListener('click', () => {
-          const id = button.dataset.refVisible ?? button.dataset.refLocked;
-          const node = store.scene.nodes[id];
-          store.updateReference(id, { [field]: !node[field] });
-          store.setStatus(`${node.name}: ${label} ${node[field] ? 'on' : 'off'}`);
-        });
+    this.querySelectorAll('[data-visibility]').forEach((button) => {
+      button.addEventListener('click', () => {
+        store.cycleVisibility(button.dataset.visibility);
       });
-    };
-    wireToggle('[data-ref-visible]', 'visible', 'visible');
-    wireToggle('[data-ref-locked]', 'locked', 'locked');
+    });
+    this.querySelectorAll('[data-ref-locked]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const id = button.dataset.refLocked;
+        const node = store.scene.nodes[id];
+        store.updateReference(id, { locked: !node.locked });
+        store.setStatus(`${node.name}: locked ${node.locked ? 'on' : 'off'}`);
+      });
+    });
     if (focusKey) this.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
   }
 }

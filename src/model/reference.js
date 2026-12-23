@@ -16,6 +16,10 @@
 // For Top, image-up therefore points toward the rear (-Z), matching
 // the top view's screen-up (see VIEW_DEFS in src/view/cameras.js).
 
+import {
+  normalizeNodeVisibility, nodeVisibility,
+} from './visibility.js';
+
 export const REFERENCE_DEPTHS = ['behind', 'normal', 'front'];
 export const REFERENCE_SIDES = ['front', 'both'];
 export const REFERENCE_VIEWS = ['front', 'right', 'rear', 'left', 'top'];
@@ -40,6 +44,7 @@ export const REFERENCE_DEFAULTS = {
   side: 'front',
   showInPerspective: true,
   locked: false,
+  visibility: 'on',
   visible: true,
   flipH: false,
   flipV: false,
@@ -60,7 +65,9 @@ export const normalizeReference = (node) => {
   if (!REFERENCE_SIDES.includes(node.side)) node.side = REFERENCE_DEFAULTS.side;
   node.showInPerspective = node.showInPerspective !== false;
   node.locked = node.locked === true;
-  node.visible = node.visible !== false;
+  // Tri-state visibility unifies with every other node kind;
+  // legacy visible:false migrates to 'off' (visibility.js).
+  normalizeNodeVisibility(node);
   node.flipH = node.flipH === true;
   node.flipV = node.flipV === true;
   if (typeof node.image !== 'string') node.image = '';
@@ -97,10 +104,15 @@ export const fitReference = ({ view, viewHeight, center, aspect } = {}) => {
 // only (Vertex/Edge/Face clicks pass through to the model), never
 // when locked (clicks pass through; unlock via the outliner) or
 // hidden, and not in perspective panes it opts out of.
-export const isReferencePickable = (node, { mode = 'object', perspective = false } = {}) => (
+export const isReferencePickable = (node, {
+  mode = 'object', perspective = false, visibility = null,
+} = {}) => (
   node?.kind === 'reference'
   && mode === 'object'
-  && node.visible !== false
+  // Ghost/Off planes pass viewport clicks through (like locked);
+  // `visibility` lets the caller pass the effective (ancestor-
+  // combined) state, defaulting to the node's own.
+  && (visibility ?? nodeVisibility(node)) === 'on'
   && node.locked !== true
   && !(perspective && node.showInPerspective === false)
 );

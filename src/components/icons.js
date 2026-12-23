@@ -50,8 +50,8 @@ export const GRID_ICON = svg(`
     fill="none" stroke="currentColor" stroke-width="1.5"
     stroke-linecap="round" stroke-linejoin="round"/>`);
 
-// Reference-plane icons: image frame (outliner), eye / eye-off
-// (visible toggle), padlock closed / open (locked toggle).
+// Outliner icons: image frame (reference rows), eye / ghost-eye /
+// eye-off (tri-state visibility), padlock closed / open (locked).
 export const REFERENCE_ICON = svg(`
   <rect x="3" y="5" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.8"/>
   <circle cx="8.5" cy="10" r="1.8" fill="currentColor"/>
@@ -62,6 +62,14 @@ export const EYE_ICON = svg(`
   <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"
     fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
   <circle cx="12" cy="12" r="3" fill="currentColor"/>`);
+
+// Ghost visibility: dashed eye outline, half pupil — present but
+// faint, distinct from both On (solid) and Off (slashed).
+export const EYE_GHOST_ICON = svg(`
+  <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"
+    fill="none" stroke="currentColor" stroke-width="1.8"
+    stroke-dasharray="3 2.4" stroke-linejoin="round"/>
+  <path d="M12 9a3 3 0 0 1 0 6Z" fill="currentColor" fill-opacity="0.55"/>`);
 
 export const EYE_OFF_ICON = svg(`
   <path d="M4 5l16 14M9.9 6.2A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3.2 3.6M6.1 8A16.4 16.4 0 0 0 2.5 12S6 18 12 18c1.2 0 2.3-.3 3.3-.7"

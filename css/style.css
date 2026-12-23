@@ -869,6 +869,14 @@ diagnostics-panel {
     & sed-button[variant="icon"] svg { width: 15px; height: 15px; }
   }
 
+  /* Tri-state eye: On full, Ghost muted, Off faintest; rows
+     whose effective state is Ghost/Off dim their label too. */
+  & .visibility-eye { flex: none; }
+  & .visibility-ghost { opacity: 0.65; }
+  & .visibility-off { opacity: 0.4; }
+  & .outliner-ghost { opacity: 0.72; }
+  & .outliner-off { opacity: 0.45; }
+
   & .outliner-row {
     width: 100%;
     --sed-row-indent: calc(8px + var(--depth) * 18px);
