@@ -1,8 +1,9 @@
-// <view-pane> — one of the four view panes: a header of icon toggle
-// buttons (view options Front/Right/Rear/Left/Top/Perspective,
-// duplicates allowed, then a separator, then rendering style
-// Rendered/Solids/Wireframe — selected bright, unselected dimmed),
-// zoom/frame buttons at the top-right, over the Three.js viewport.
+// <view-pane> — one of the four view panes: a header with a view
+// drop-down showing only the active view (Front/Right/Rear/Left/Top/
+// Perspective, duplicates allowed), then a separator, then rendering
+// style icon toggles (Rendered/Solids/Wireframe — selected bright,
+// unselected dimmed), zoom/frame buttons at the top-right, over the
+// Three.js viewport.
 // Reference images are scene planes now, drawn by ThreeView. The pane
 // itself owns no camera/renderer — modeler-app creates a CameraRig +
 // ThreeView + Controller per pane and wires them to the elements
@@ -17,7 +18,7 @@ import { VIEW_DEFS } from '../view/cameras.js';
 import { RENDER_MODES, RENDER_MODE_DEFS } from '../view/render-modes.js';
 import { VIEWS } from '../app/store.js';
 import {
-  VIEW_ICONS, RENDER_MODE_ICONS, PANE_ACTION_ICONS, GRID_ICON,
+  RENDER_MODE_ICONS, PANE_ACTION_ICONS, GRID_ICON,
 } from './icons.js';
 
 const RENDER_MODE_HINTS = {
@@ -29,14 +30,10 @@ const RENDER_MODE_HINTS = {
 export class ViewPane extends HTMLElement {
   connectedCallback() {
     if (this.viewport) return; // already built
-    const viewButtons = VIEWS.map((view) => {
-      const label = `${VIEW_DEFS[view].label} view (${VIEW_DEFS[view].key})`;
-      return `
-        <sed-tooltip text="${label}">
-          <sed-button variant="icon" toggle data-view-button="${view}"
-            aria-label="${label}">${VIEW_ICONS[view]}</sed-button>
-        </sed-tooltip>`;
-    }).join('');
+    // <sed-select> options are text-only, so the active view reads
+    // as its label in the closed drop-down; clicking reveals the rest.
+    const viewOptions = VIEWS.map((view) => `
+          <sed-option value="${view}">${VIEW_DEFS[view].label}</sed-option>`).join('');
     const renderButtons = RENDER_MODES.map((mode) => `
         <sed-tooltip text="${RENDER_MODE_HINTS[mode]}">
           <sed-button variant="icon" toggle data-render-button="${mode}"
@@ -53,7 +50,12 @@ export class ViewPane extends HTMLElement {
         </sed-tooltip>`).join('');
     this.innerHTML = `
       <div class="pane-header">
-        <div class="pane-header-group" role="group" aria-label="View">${viewButtons}</div>
+        <div class="pane-header-group">
+          <sed-tooltip text="View (keys 1–6)">
+            <sed-select class="pane-view-select" data-view-select aria-label="View">${viewOptions}
+            </sed-select>
+          </sed-tooltip>
+        </div>
         <span class="pane-header-separator" aria-hidden="true"></span>
         <div class="pane-header-group" role="group" aria-label="Rendering style">${renderButtons}</div>
         <span class="pane-header-separator" aria-hidden="true"></span>
@@ -77,13 +79,12 @@ export class ViewPane extends HTMLElement {
     // Any pointer press in the pane makes it the active pane (capture, so
     // it happens before the controller starts a drag / a button clicks).
     this.addEventListener('pointerdown', () => this.emit('pane-activate'), true);
-    this.querySelectorAll('[data-view-button]').forEach((button) => {
-      button.addEventListener('click', () => {
-        this.emit('pane-view-change', { view: button.dataset.viewButton });
-        // Hand keyboard focus back to the app so 1–6 / mode keys work
-        // immediately instead of being swallowed by the button.
-        button.blur();
-      });
+    const viewSelect = this.querySelector('[data-view-select]');
+    viewSelect.addEventListener('change', (event) => {
+      this.emit('pane-view-change', { view: event.detail.value });
+      // Hand keyboard focus back to the app so 1–6 / mode keys work
+      // immediately instead of being swallowed by the drop-down.
+      viewSelect.blur();
     });
     this.querySelectorAll('[data-render-button]').forEach((button) => {
       button.addEventListener('click', () => {
@@ -117,13 +118,12 @@ export class ViewPane extends HTMLElement {
     }));
   }
 
-  // Reflect the pane's view type in the toggle buttons. Does not
-  // emit — modeler-app calls this when it changes the view itself.
+  // Reflect the pane's view type in the drop-down. Does not emit —
+  // modeler-app calls this when it changes the view itself.
   setViewType(view) {
     this.viewType = view;
-    this.querySelectorAll?.('[data-view-button]').forEach((button) => {
-      button.pressed = button.dataset.viewButton === view;
-    });
+    const viewSelect = this.querySelector?.('[data-view-select]');
+    if (viewSelect) viewSelect.value = view;
   }
 
   // Reflect the pane's rendering mode in the toggle buttons. Does
