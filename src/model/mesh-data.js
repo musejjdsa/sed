@@ -101,6 +101,49 @@ export const createCylinderMesh = (radius = 1, height = 2, segments = 20) => {
   return createMesh(vertices, faces);
 };
 
+// Flat ground plane in XZ (y = 0), centred on the origin, normal
+// +Y: a (widthSegments+1) x (depthSegments+1) shared-vertex grid
+// of quad cells. One segment each way is a single quad (4 edges);
+// more segments give terrain-style vertices to pull up/down.
+export const createPlaneMesh = (
+  width = 2, depth = 2, widthSegments = 1, depthSegments = 1,
+) => {
+  const vertices = [];
+  for (let row = 0; row <= depthSegments; row += 1) {
+    const z = -depth / 2 + (row / depthSegments) * depth;
+    for (let col = 0; col <= widthSegments; col += 1) {
+      vertices.push([-width / 2 + (col / widthSegments) * width, 0, z]);
+    }
+  }
+  const at = (col, row) => row * (widthSegments + 1) + col;
+  const faces = [];
+  for (let row = 0; row < depthSegments; row += 1) {
+    for (let col = 0; col < widthSegments; col += 1) {
+      // [a, d, c, b] winds counter-clockwise seen from +Y.
+      faces.push([
+        at(col, row), at(col, row + 1),
+        at(col + 1, row + 1), at(col + 1, row),
+      ]);
+    }
+  }
+  return createMesh(vertices, faces);
+};
+
+// Flat disc in XZ (y = 0), centred on the origin, normal +Y:
+// centre vertex plus a ring, one triangle fan face per segment.
+export const createCircleMesh = (radius = 1, segments = 24) => {
+  const vertices = [[0, 0, 0]];
+  for (let seg = 0; seg < segments; seg += 1) {
+    const theta = (seg / segments) * Math.PI * 2;
+    vertices.push([radius * Math.sin(theta), 0, radius * Math.cos(theta)]);
+  }
+  const faces = [];
+  for (let seg = 0; seg < segments; seg += 1) {
+    faces.push([0, seg + 1, ((seg + 1) % segments) + 1]);
+  }
+  return createMesh(vertices, faces);
+};
+
 // Unique undirected edges of the mesh as [a, b] pairs with a < b.
 export const edgesOf = (mesh) => {
   const seen = new Set();

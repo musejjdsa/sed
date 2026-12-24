@@ -2135,6 +2135,8 @@ export class Controller {
       case 'b': store.addBox(); break;
       case 'p': store.addSphere(); break;
       case 'y': store.addCylinder(); break;
+      case 'l': store.addPlane(); break;
+      case 'k': store.addCircle(); break;
       case 'c': store.toggleCleave(); break;
       // N recalculates normals outside; Shift+N flips faces.
       case 'n':

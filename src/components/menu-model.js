@@ -54,6 +54,8 @@ export const buildMenus = (state) => [
       item('add-box', 'Add Box', { shortcut: 'B' }),
       item('add-sphere', 'Add Sphere', { shortcut: 'P' }),
       item('add-cylinder', 'Add Cylinder', { shortcut: 'Y' }),
+      item('add-plane', 'Add Plane', { shortcut: 'L' }),
+      item('add-circle', 'Add Circle', { shortcut: 'K' }),
       item('add-reference', 'Add Reference Image…'),
       sep(),
       item('cleave', 'Cleave', {
