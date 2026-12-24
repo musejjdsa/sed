@@ -28,9 +28,11 @@ const styles = `
     background: transparent;
     text-align: left;
   }
-  :host([variant="row"]) .face:hover {
-    background: var(--sed-surface, #232b38);
+  :host([variant="row"]) .face:hover,
+  :host([variant="row"]:focus-visible) .face {
+    background: var(--sed-surface-hover, #2b3547);
     border-color: transparent;
+    color: var(--sed-text, #dbe4f5);
   }
   :host([variant="icon"]) .face {
     padding: var(--sed-icon-button-padding, 3px);
@@ -42,6 +44,15 @@ const styles = `
     border-color: var(--sed-accent, #ffb454);
     color: var(--sed-accent-ink, #241a08);
     font-weight: 600;
+  }
+  /* Selected row hover/focus must keep a light background with
+     the dark accent ink — the generic row-hover surface would
+     otherwise pair dark text with a dark background. */
+  :host([pressed]) .face:hover,
+  :host([pressed]:focus-visible) .face {
+    background: var(--sed-accent-hover, #ffc478);
+    border-color: var(--sed-accent-hover, #ffc478);
+    color: var(--sed-accent-ink, #241a08);
   }
 `;
 
