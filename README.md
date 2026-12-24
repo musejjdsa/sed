@@ -172,7 +172,7 @@ selection — the whole scene when nothing is selected) act on the
 active pane / its view type. The top bar holds the
 menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/delete/
 group/Merge & Weld; Model: add primitives/reference, cleave/inset/
-extrude/split/bake; View: frame, Normals/Grid/Snap toggles, Diagnostics, Reset
+extrude/split/bake, Apply Transforms, Flip Faces/Recalculate Outside; View: frame, Normals/Grid/Snap toggles, Diagnostics, Reset
 Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
 Grid, All Preferences… `Ctrl+,`), edit-mode and transform-gizmo icons, and grid show (active
 pane)/snap/cell-size. The sidebar
@@ -305,6 +305,28 @@ highlights the handle, the status bar reads the axis and amount
 while dragging, Escape cancels the drag restoring the scene, and
 each drag is one undo step. Clicking elsewhere still selects
 normally; the gizmo follows.
+
+Apply Transforms (Model menu): **Apply Rotation**, **Apply
+Position** and **Apply All** bake the selection's local rotation
+and/or position into what it holds — object vertices, group
+children's local transforms, a reference plane's quad offset —
+and reset the baked component(s) to zero with the world
+appearance identical, descendants included (nested groups too).
+Scale has no item: it is already baked by the inspector/gizmo.
+Apply Position keeps rotation (the origin lands on the parent
+origin); Apply Rotation keeps position. One undo step; a
+selection already at zero is a no-op with no history entry.
+
+Normals: **Flip Faces** (`Shift+N`, Model menu) reverses the
+winding of the selected face(s), or every face of the selected
+objects/groups. **Recalculate Outside** (`N`) makes winding
+consistent across shared edges per connected component and
+orients each component outward — by signed volume when closed;
+open components are best-effort (normals away from the component
+centroid) and reported in the status/diagnostics, as are
+non-manifold conflicts. Already-outward is a no-op. Winding is
+saved exactly as-is in Export/Import JSON and autosave, so a
+flipped object stays flipped; View > Normals shows the arrows.
 
 Materials (sidebar, expand the swatch row): a scene library of named materials (colour,
 roughness, metalness, opacity, emissive). Select one, then **Apply to

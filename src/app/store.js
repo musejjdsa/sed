@@ -23,6 +23,8 @@ import {
   bakeMask, bakeAllMasks, isMask, mergeAndWeld, activeVertexObjectIds,
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
   planeCrossesObjects, worldMatrix, normalizeNodeSelection,
+  applyTransforms, applyTransformsWouldChange, flipSceneFaces,
+  recalculateSceneOutside,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
@@ -1125,6 +1127,160 @@ export class Store extends EventTarget {
     return result;
   }
 
+  // --- Apply Transforms + normals ---------------------------------------------
+  // Model menu: Apply Rotation / Position / All bake the selected
+  // nodes' (and descendants') local transform into geometry /
+  // children / reference quads, resetting the baked component(s)
+  // with the world appearance identical. Scale needs no item: it
+  // is already baked by the inspector/gizmo. A selection with
+  // nothing to bake is a no-op with no undo step.
+  applyTransformsSelected(mode) {
+    const labels = {
+      rotation: 'Apply Rotation',
+      position: 'Apply Position',
+      all: 'Apply All',
+    };
+    const label = labels[mode];
+    if (!label) return null;
+    if (!this.selection.nodes.length) {
+      this.setStatus(`Select an object or group first, then ${label}`);
+      this.recordDiagnostic(label, 'refused', 'nothing selected');
+      return null;
+    }
+    if (!applyTransformsWouldChange(this.scene, this.selection.nodes, mode)) {
+      this.setStatus(`${label}: nothing to bake — already zero`);
+      this.recordDiagnostic(label, 'info',
+        'selection already has zero '
+        + (mode === 'all' ? 'position and rotation' : mode));
+      return { nodes: 0, objects: 0, groups: 0, references: 0, vertices: 0 };
+    }
+    const result = this.mutate(
+      (scene) => applyTransforms(scene, this.selection.nodes, mode),
+    );
+    const parts = [
+      result.objects && `${result.objects} object(s)`,
+      result.groups && `${result.groups} group(s)`,
+      result.references && `${result.references} reference plane(s)`,
+    ].filter(Boolean);
+    this.setStatus(
+      `Applied ${mode === 'all' ? 'rotation + position' : mode} to `
+      + `${parts.join(', ')} — world appearance unchanged`
+      + (mode === 'all' ? ' (scale is already baked)' : ''),
+    );
+    this.recordDiagnostic(label, 'success',
+      `baked ${mode} into ${parts.join(', ')}; `
+      + `${result.vertices} vertices rewritten; world unchanged`);
+    return result;
+  }
+
+  // Object ids in the selection, groups expanded (visibility is
+  // display state — a Ghost/Off object selected in the outliner
+  // still flips/recalculates).
+  selectedObjectIds() {
+    const ids = [];
+    for (const id of this.selection.nodes) {
+      for (const candidate of [id, ...descendantsOf(this.scene, id)]) {
+        if (this.scene.nodes[candidate]?.kind === 'object'
+          && !ids.includes(candidate)) ids.push(candidate);
+      }
+    }
+    return ids;
+  }
+
+  canFlipFaces() {
+    const faceElements = this.selection.elements
+      .filter((el) => el.kind === 'face');
+    if (this.selection.elements.length) return faceElements.length > 0;
+    return this.selectedObjectIds()
+      .some((id) => this.scene.nodes[id].mesh?.faces?.length);
+  }
+
+  canRecalculateOutside() {
+    return this.selectedObjectIds()
+      .some((id) => this.scene.nodes[id].mesh?.faces?.length);
+  }
+
+  // Flip Faces (Shift+N): reverse winding of the selected
+  // face(s), or of every face of the selected objects/groups.
+  // One undo step.
+  flipFacesSelected() {
+    const faceElements = this.selection.elements
+      .filter((el) => el.kind === 'face');
+    if (this.selection.elements.length && !faceElements.length) {
+      this.setStatus('Flip Faces needs faces or objects selected');
+      this.recordDiagnostic('Flip faces', 'refused',
+        `${this.mode} elements selected, no faces`);
+      return null;
+    }
+    const targets = faceElements.length
+      ? faceElements.map((el) => ({ nodeId: el.nodeId, faceIndices: [el.index] }))
+      : this.selectedObjectIds()
+        .map((nodeId) => ({ nodeId, faceIndices: null }));
+    if (!targets.length) {
+      this.setStatus('Select faces or an object first, then Flip Faces');
+      this.recordDiagnostic('Flip faces', 'refused', 'nothing selected');
+      return null;
+    }
+    const result = this.mutate((scene) => flipSceneFaces(scene, targets));
+    if (!result.faces) {
+      this.setStatus('Flip Faces: no faces to flip');
+      this.recordDiagnostic('Flip faces', 'info', 'no usable faces');
+      return result;
+    }
+    this.setStatus(
+      `Flipped ${result.faces} face(s) on ${result.objects} object(s)`,
+    );
+    this.recordDiagnostic('Flip faces', 'success',
+      `${result.faces} face(s) on ${result.objects} object(s) reversed`);
+    return result;
+  }
+
+  // Recalculate Outside (N): consistent winding per connected
+  // component, oriented outward (signed volume when closed;
+  // open components are best-effort and reported). Already
+  // outward is a no-op with no undo step.
+  recalculateOutsideSelected() {
+    const faceElements = this.selection.elements
+      .filter((el) => el.kind === 'face');
+    const ids = faceElements.length
+      ? [...new Set(faceElements.map((el) => el.nodeId))]
+      : this.selection.nodes;
+    const plan = recalculateSceneOutside(this.scene, ids, { dryRun: true });
+    if (!plan.objects) {
+      this.setStatus('Select an object first, then Recalculate Outside');
+      this.recordDiagnostic('Recalculate outside', 'refused',
+        'no object selected');
+      return null;
+    }
+    const notes = [
+      plan.openComponents
+        && `${plan.openComponents} open component(s), best effort`,
+      plan.ambiguous && `${plan.ambiguous} ambiguous (flat/open)`,
+      plan.conflicts && `${plan.conflicts} non-manifold conflict(s)`,
+    ].filter(Boolean);
+    if (!plan.facesFlipped) {
+      this.setStatus('Normals already point outside'
+        + (notes.length ? ` (${notes.join('; ')})` : ''));
+      this.recordDiagnostic('Recalculate outside', 'info',
+        `already outward on ${plan.objects} object(s)`
+        + (notes.length ? `; ${notes.join('; ')}` : ''));
+      return plan;
+    }
+    const result = this.mutate(
+      (scene) => recalculateSceneOutside(scene, ids),
+    );
+    this.setStatus(
+      `Recalculated outside: flipped ${result.facesFlipped} face(s) `
+      + `on ${result.objects} object(s)`
+      + (notes.length ? ` (${notes.join('; ')})` : ''),
+    );
+    this.recordDiagnostic('Recalculate outside', 'success',
+      `flipped ${result.facesFlipped} of ${result.faces} face(s) on `
+      + `${result.objects} object(s), ${result.components} component(s)`
+      + (notes.length ? `; ${notes.join('; ')}` : ''));
+    return result;
+  }
+
   splitSelectedFace() {
     const face = this.selection.face;
     if (!face) {
@@ -2219,6 +2375,10 @@ export class Store extends EventTarget {
     if (node?.kind !== 'reference') return;
     this.mutate((scene) => {
       scene.nodes[id].rotationDeg = referenceRotationForView(view);
+      // Align names the quad's total orientation: a baked
+      // rotation from Apply Transforms would otherwise tilt it
+      // away from the view again. The baked offset stays.
+      scene.nodes[id].bakedRotationDeg = [0, 0, 0];
     });
     this.setStatus(`${node.name} aligned to the ${view} view`);
   }

@@ -15,7 +15,10 @@
 //   reference node = { id, kind:'reference', name, position, rotationDeg,
 //                      width, aspect, image (data URL), opacity, depth,
 //                      side, showInPerspective, locked, visibility,
-//                      visible, flipH, flipV } — a flat image plane
+//                      visible, flipH, flipV, bakedPosition,
+//                      bakedRotationDeg } — a flat image plane; the
+//                      baked pair is the quad's offset/orientation
+//                      inside the node (Apply Transforms)
 // visibility is the tri-state eye ('on'|'ghost'|'off', see
 // visibility.js); visible is its synced boolean mirror.
 // (see src/model/reference.js); height is width / aspect, derived.
@@ -29,11 +32,12 @@ import {
 } from './mat4.js';
 import {
   createBoxMesh, createSphereMesh, createCylinderMesh, cloneMesh,
-  signedVolume,
+  signedVolume, flipMeshFaces, planRecalculateOutside,
 } from './mesh-data.js';
 import {
   REFERENCE_DEFAULTS, REFERENCE_VIEWS, aspectFromDataUrl,
-  normalizeReference, referenceHeight, referenceRotationForView,
+  normalizeReference, referenceCorners,
+  referencePlaneMatrix, referenceRotationForView,
 } from './reference.js';
 import { subtractMeshes, meshFromTriangles } from './csg.js';
 import {
@@ -457,6 +461,160 @@ export const rotateNodeWorldAbout = (scene, id, centroid, axis, degrees) => {
   return true;
 };
 
+// --- Apply Transforms -----------------------------------------------------------
+// Bake a node's local position and/or rotation into what it holds
+// and reset the baked component(s) to zero, world appearance
+// identical (Blender Ctrl+A / Maya Freeze Transformations; scale
+// is already baked by the inspector/gizmo, nodes carry none).
+// Selection expands to descendants, processed parent-first: a
+// group's baked matrix premultiplies each child's local transform
+// (children keep their world transform, then their own apply
+// bakes that), an object's vertices take the baked matrix, and a
+// reference plane's quad offset/orientation (bakedPosition /
+// bakedRotationDeg) absorbs it. The baked matrix is
+// newLocal^-1 * oldLocal, which covers every mode uniformly:
+// rotation-only keeps position, position-only keeps rotation
+// (origin lands on the parent origin, geometry offset by
+// R^-1 * position), all resets both.
+
+export const APPLY_TRANSFORM_MODES = ['rotation', 'position', 'all'];
+
+const applyExpandedIds = (scene, ids) => normalizeNodeSelection(scene, ids)
+  .flatMap((id) => [id, ...descendantsOf(scene, id)]);
+
+const applyWouldChangeNode = (node, mode) => {
+  const nonzero = (vec) => (vec ?? []).some(
+    (component) => Math.abs(component) > 1e-9,
+  );
+  return ((mode === 'rotation' || mode === 'all') && nonzero(node.rotationDeg))
+    || ((mode === 'position' || mode === 'all') && nonzero(node.position));
+};
+
+// True when applying `mode` to the selection (descendants
+// included) would change anything — the store uses this to keep
+// a no-op apply out of the undo history.
+export const applyTransformsWouldChange = (scene, ids, mode) => (
+  APPLY_TRANSFORM_MODES.includes(mode)
+  && applyExpandedIds(scene, ids)
+    .some((id) => applyWouldChangeNode(scene.nodes[id], mode))
+);
+
+export const applyTransforms = (scene, ids, mode) => {
+  const result = {
+    nodes: 0, objects: 0, groups: 0, references: 0, vertices: 0,
+  };
+  if (!APPLY_TRANSFORM_MODES.includes(mode)) return result;
+  for (const id of applyExpandedIds(scene, ids)) {
+    const node = scene.nodes[id];
+    if (!node || !applyWouldChangeNode(node, mode)) continue;
+    const newPosition = mode === 'rotation' ? [...node.position] : [0, 0, 0];
+    const newRotation = mode === 'position'
+      ? [...node.rotationDeg] : [0, 0, 0];
+    const baked = multiply(
+      invert(compose(newPosition, newRotation)),
+      compose(node.position, node.rotationDeg),
+    );
+    if (node.kind === 'group') {
+      for (const childId of node.children ?? []) {
+        const child = scene.nodes[childId];
+        if (!child) continue;
+        const local = multiply(
+          baked, compose(child.position, child.rotationDeg),
+        );
+        const { position, rotationDeg } = decompose(local);
+        child.position = position;
+        child.rotationDeg = rotationDeg;
+      }
+      result.groups += 1;
+    } else if (node.kind === 'reference') {
+      normalizeReference(node);
+      const { position, rotationDeg } = decompose(
+        multiply(baked, referencePlaneMatrix(node)),
+      );
+      node.bakedPosition = position;
+      node.bakedRotationDeg = rotationDeg;
+      result.references += 1;
+    } else if (node.kind === 'object' && node.mesh) {
+      node.mesh.vertices = node.mesh.vertices
+        .map((vertex) => transformPoint(baked, vertex));
+      result.objects += 1;
+      result.vertices += node.mesh.vertices.length;
+    }
+    node.position = newPosition;
+    node.rotationDeg = newRotation;
+    result.nodes += 1;
+  }
+  return result;
+};
+
+// --- Normals (scene level) --------------------------------------------------------
+// Flip Faces / Recalculate Outside over the selection. Targets
+// for a flip are { nodeId, faceIndices } with faceIndices null =
+// every face of that object; a plain id list (objects/groups)
+// expands to descendant objects for recalculate.
+
+const expandedObjectIds = (scene, ids) => [...new Set(
+  applyExpandedIds(scene, ids)
+    .filter((id) => scene.nodes[id]?.kind === 'object'),
+)];
+
+export const flipSceneFaces = (scene, targets) => {
+  const result = { objects: 0, faces: 0 };
+  const byNode = new Map(); // nodeId -> Set of indices, or null = all
+  for (const target of targets ?? []) {
+    const node = scene.nodes[target?.nodeId];
+    if (node?.kind !== 'object' || !node.mesh) continue;
+    if (!target.faceIndices) {
+      byNode.set(target.nodeId, null);
+    } else if (byNode.get(target.nodeId) !== null
+      || !byNode.has(target.nodeId)) {
+      const indices = byNode.get(target.nodeId) ?? new Set();
+      target.faceIndices.forEach((index) => indices.add(index));
+      byNode.set(target.nodeId, indices);
+    }
+  }
+  for (const [nodeId, faceIndices] of byNode) {
+    const flipped = flipMeshFaces(
+      scene.nodes[nodeId].mesh,
+      faceIndices === null ? null : [...faceIndices],
+    );
+    if (flipped) {
+      result.objects += 1;
+      result.faces += flipped;
+    }
+  }
+  return result;
+};
+
+// Recalculate Outside for the selected objects/groups (descendants
+// included). dryRun plans without mutating, so the store can keep
+// an already-outward selection out of the undo history.
+export const recalculateSceneOutside = (scene, ids, { dryRun = false } = {}) => {
+  const result = {
+    objects: 0,
+    faces: 0,
+    facesFlipped: 0,
+    components: 0,
+    openComponents: 0,
+    conflicts: 0,
+    ambiguous: 0,
+  };
+  for (const id of expandedObjectIds(scene, ids)) {
+    const { mesh } = scene.nodes[id];
+    if (!mesh?.faces?.length) continue;
+    const plan = planRecalculateOutside(mesh);
+    if (!dryRun) flipMeshFaces(mesh, plan.flipIndices);
+    result.objects += 1;
+    result.faces += mesh.faces.length;
+    result.facesFlipped += plan.flipIndices.length;
+    result.components += plan.components;
+    result.openComponents += plan.openComponents;
+    result.conflicts += plan.conflicts;
+    result.ambiguous += plan.ambiguous;
+  }
+  return result;
+};
+
 // --- Element / vertex-set transforms -------------------------------------------
 // Inspector position/scale apply to whatever is selected: a vertex,
 // edge or face element, a whole object, or a group. Elements are
@@ -602,13 +760,8 @@ const referenceSnapCandidates = (scene, id) => {
   const node = scene.nodes[id];
   if (node?.kind !== 'reference') return [];
   const matrix = worldMatrix(scene, id);
-  const halfWidth = Math.abs(node.width ?? 0) / 2;
-  const halfHeight = Math.abs(referenceHeight(node) || 0) / 2;
-  return [
-    [-halfWidth, -halfHeight], [halfWidth, -halfHeight],
-    [halfWidth, halfHeight], [-halfWidth, halfHeight],
-  ].map(([x, y]) => ({
-    point: transformPoint(matrix, [x, y, 0]),
+  return referenceCorners(node).map((corner) => ({
+    point: transformPoint(matrix, corner),
     kind: 'corner',
     label: `corner of ${node.name}`,
     nodeId: id,
@@ -756,12 +909,9 @@ const expandNodeBounds = (scene, id, bounds, visited = new Set()) => {
   }
   if (node.kind === 'reference') {
     const matrix = worldMatrix(scene, id);
-    const halfWidth = Math.abs(node.width ?? 0) / 2;
-    const halfHeight = Math.abs(referenceHeight(node) || 0) / 2;
-    for (const [x, y] of [
-      [-halfWidth, -halfHeight], [halfWidth, -halfHeight],
-      [halfWidth, halfHeight], [-halfWidth, halfHeight],
-    ]) expandBounds(bounds, transformPoint(matrix, [x, y, 0]));
+    for (const corner of referenceCorners(node)) {
+      expandBounds(bounds, transformPoint(matrix, corner));
+    }
     return bounds;
   }
   if (node.kind === 'object') {
@@ -1111,6 +1261,8 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
         name: `${source.name} copy`,
         position: [...source.position],
         rotationDeg: [...source.rotationDeg],
+        bakedPosition: [...(source.bakedPosition ?? [0, 0, 0])],
+        bakedRotationDeg: [...(source.bakedRotationDeg ?? [0, 0, 0])],
       };
     } else {
       scene.nodes[copyId] = {
@@ -1756,6 +1908,8 @@ const roundedNode = (node) => {
     // aspect stays exact: it is the image's width/height ratio, and
     // rounding it would rescale the derived height on every cycle.
     copy.opacity = roundSerialized(node.opacity);
+    copy.bakedPosition = roundVec3(node.bakedPosition ?? [0, 0, 0]);
+    copy.bakedRotationDeg = roundVec3(node.bakedRotationDeg ?? [0, 0, 0]);
   }
   return copy;
 };
@@ -2055,15 +2209,15 @@ export const deserializeSceneWithReport = (json) => {
   for (const node of Object.values(scene.nodes)) {
     if (node.kind === 'reference') normalizeReference(node);
     if (node.kind !== 'object') continue;
-    // Imported meshes can wind inward (negative signed volume), which
-    // flips lighting normals and mask CSG inside/outside. A clearly
-    // negative volume means the mesh is inside-out — even when it
-    // isn't perfectly watertight (one inconsistently wound face is
-    // enough to fail that check while the solid is still plainly
-    // inverted) — so reverse every face to wind outward. Near-zero
-    // volume (open/flat surfaces) is left untouched: there the sign
-    // carries no inside/outside meaning.
-    if (node.mesh && signedVolume(node.mesh) < -1e-9) {
+    // Space-export meshes can wind inward (its old wedge/pyramid/
+    // cylinder primitives were inside-out), which flips lighting
+    // normals and mask CSG inside/outside — reverse those to wind
+    // outward. Native scenes preserve winding exactly: since Flip
+    // Faces exists, inward winding is user data, and undo/autosave/
+    // export must not silently flip it back (Recalculate Outside
+    // is the explicit repair; CSG orientation-normalizes masks
+    // internally either way).
+    if (isSpaceExport && node.mesh && signedVolume(node.mesh) < -1e-9) {
       node.mesh.faces = node.mesh.faces.map((face) => [...face].reverse());
     }
     // Masks target objects/groups only — never reference planes.

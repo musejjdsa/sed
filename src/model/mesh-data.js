@@ -182,3 +182,201 @@ export const isWatertight = (mesh) => {
     ([key, count]) => count === 1 && counts.get(key.split('>').reverse().join('>')) === 1,
   );
 };
+
+// --- Normals tooling -----------------------------------------------------------
+// Face winding IS the normal direction (Newell normal, above), so
+// Flip Faces reverses rings and Recalculate Outside makes winding
+// consistent across shared edges, then orients each connected
+// component outward. faceMaterials is parallel to faces and is
+// untouched by a flip (the material stays on the same surface).
+
+const isUsableFace = (mesh, face) => Array.isArray(face) && face.length >= 3
+  && face.every((vi) => Number.isInteger(vi)
+    && vi >= 0 && vi < mesh.vertices.length);
+
+// Reverse the winding of the given faces (all faces when indices
+// is null). Returns how many faces actually flipped.
+export const flipMeshFaces = (mesh, indices = null) => {
+  const wanted = indices === null
+    ? mesh.faces.map((_, index) => index)
+    : [...new Set(indices)];
+  let flipped = 0;
+  for (const index of wanted) {
+    const face = mesh.faces[index];
+    if (!isUsableFace(mesh, face)) continue;
+    mesh.faces[index] = [...face].reverse();
+    flipped += 1;
+  }
+  return flipped;
+};
+
+const faceSignedVolume = (mesh, face) => {
+  const [a, ...rest] = face.map((vi) => mesh.vertices[vi]);
+  let total = 0;
+  for (let i = 0; i + 1 < rest.length; i += 1) {
+    const b = rest[i];
+    const c = rest[i + 1];
+    total += (
+      a[0] * (b[1] * c[2] - b[2] * c[1])
+      - a[1] * (b[0] * c[2] - b[2] * c[0])
+      + a[2] * (b[0] * c[1] - b[1] * c[0])
+    ) / 6;
+  }
+  return total;
+};
+
+// Unnormalized Newell normal (magnitude = 2x face area), for
+// area-weighted orientation scoring of open components.
+const faceNewell = (mesh, faceIndex) => {
+  const face = mesh.faces[faceIndex];
+  const n = [0, 0, 0];
+  face.forEach((vi, i) => {
+    const p = mesh.vertices[vi];
+    const q = mesh.vertices[face[(i + 1) % face.length]];
+    n[0] += (p[1] - q[1]) * (p[2] + q[2]);
+    n[1] += (p[2] - q[2]) * (p[0] + q[0]);
+    n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+  });
+  return n;
+};
+
+// Plan a Recalculate Outside without mutating: which faces must
+// flip so every connected component winds consistently and faces
+// outward. Consistency: neighbours sharing an edge must traverse
+// it in opposite directions, so BFS assigns each face a flip
+// parity (same-direction shared edge => parities differ).
+// Orientation: a closed component's signed volume decides
+// (negative => flip the whole component). An open component has
+// no inside, so best effort: area-weighted normals should point
+// away from the component's vertex centroid — right for a
+// missing-face box, meaningless for a flat sheet (score ~0,
+// left as-is and reported ambiguous). Non-manifold edges (>2
+// faces) can make parity constraints unsatisfiable; those are
+// counted as conflicts and the BFS result stands.
+export const planRecalculateOutside = (mesh) => {
+  const usable = mesh.faces.map((face) => isUsableFace(mesh, face));
+  // Undirected edge -> incident { face, from, to } traversals.
+  const edgeIncidence = new Map();
+  mesh.faces.forEach((face, faceIndex) => {
+    if (!usable[faceIndex]) return;
+    face.forEach((from, i) => {
+      const to = face[(i + 1) % face.length];
+      if (from === to) return;
+      const key = from < to ? `${from}:${to}` : `${to}:${from}`;
+      if (!edgeIncidence.has(key)) edgeIncidence.set(key, []);
+      edgeIncidence.get(key).push({ face: faceIndex, from, to });
+    });
+  });
+  const adjacency = mesh.faces.map(() => []);
+  for (const incident of edgeIncidence.values()) {
+    for (const a of incident) {
+      for (const b of incident) {
+        if (a.face === b.face) continue;
+        adjacency[a.face].push({
+          neighbor: b.face,
+          sameDirection: a.from === b.from && a.to === b.to,
+        });
+      }
+    }
+  }
+
+  const parity = new Array(mesh.faces.length).fill(null);
+  const flipIndices = [];
+  let components = 0;
+  let openComponents = 0;
+  let conflicts = 0;
+  let ambiguous = 0;
+
+  mesh.faces.forEach((face, start) => {
+    if (!usable[start] || parity[start] !== null) return;
+    components += 1;
+    const component = [];
+    const queue = [start];
+    parity[start] = 0;
+    while (queue.length) {
+      const current = queue.shift();
+      component.push(current);
+      for (const { neighbor, sameDirection } of adjacency[current]) {
+        const wanted = parity[current] ^ (sameDirection ? 1 : 0);
+        if (parity[neighbor] === null) {
+          parity[neighbor] = wanted;
+          queue.push(neighbor);
+        } else if (parity[neighbor] !== wanted && current < neighbor) {
+          // Count each unsatisfiable shared edge once (the
+          // adjacency list holds it in both directions).
+          conflicts += 1;
+        }
+      }
+    }
+
+    // Boundary = an edge used by only one face. A component with
+    // no boundary (even a non-manifold one) still has a signed
+    // volume whose sign orients it; a boundary makes it open.
+    const componentEdges = new Set();
+    for (const faceIndex of component) {
+      mesh.faces[faceIndex].forEach((from, i) => {
+        const to = mesh.faces[faceIndex][
+          (i + 1) % mesh.faces[faceIndex].length
+        ];
+        if (from !== to) {
+          componentEdges.add(from < to ? `${from}:${to}` : `${to}:${from}`);
+        }
+      });
+    }
+    const hasBoundary = [...componentEdges]
+      .some((key) => edgeIncidence.get(key).length === 1);
+
+    // Signed volume with parity flips applied (a flip negates a
+    // face's contribution).
+    const volume = component.reduce(
+      (total, faceIndex) => total
+        + (parity[faceIndex] ? -1 : 1)
+          * faceSignedVolume(mesh, mesh.faces[faceIndex]),
+      0,
+    );
+
+    let globalFlip = false;
+    if (!hasBoundary && Math.abs(volume) > 1e-12) {
+      globalFlip = volume < 0;
+    } else {
+      openComponents += 1;
+      const vertexIds = [...new Set(
+        component.flatMap((faceIndex) => mesh.faces[faceIndex]),
+      )];
+      const centroid = vertexIds
+        .reduce(
+          (acc, vi) => acc.map((c, axis) => c + mesh.vertices[vi][axis]),
+          [0, 0, 0],
+        )
+        .map((c) => c / Math.max(vertexIds.length, 1));
+      const score = component.reduce((total, faceIndex) => {
+        const sign = parity[faceIndex] ? -1 : 1;
+        const normal = faceNewell(mesh, faceIndex);
+        const center = faceCenter(mesh, faceIndex);
+        return total + sign * normal.reduce(
+          (sum, c, axis) => sum + c * (center[axis] - centroid[axis]),
+          0,
+        );
+      }, 0);
+      if (score < -1e-12) globalFlip = true;
+      else if (Math.abs(score) <= 1e-12) ambiguous += 1;
+    }
+
+    for (const faceIndex of component) {
+      if (parity[faceIndex] ^ (globalFlip ? 1 : 0)) {
+        flipIndices.push(faceIndex);
+      }
+    }
+  });
+
+  return {
+    flipIndices, components, openComponents, conflicts, ambiguous,
+  };
+};
+
+// Recalculate Outside in place; returns the plan that was applied.
+export const recalculateOutside = (mesh) => {
+  const plan = planRecalculateOutside(mesh);
+  flipMeshFaces(mesh, plan.flipIndices);
+  return plan;
+};

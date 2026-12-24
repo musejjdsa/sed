@@ -19,6 +19,7 @@
 import {
   normalizeNodeVisibility, nodeVisibility,
 } from './visibility.js';
+import { compose, transformPoint } from './mat4.js';
 
 export const REFERENCE_DEPTHS = ['behind', 'normal', 'front'];
 export const REFERENCE_SIDES = ['front', 'both'];
@@ -48,6 +49,13 @@ export const REFERENCE_DEFAULTS = {
   visible: true,
   flipH: false,
   flipV: false,
+  // Baked plane transform (Apply Transforms): the image quad's
+  // offset/orientation inside the node, so applying the node's
+  // position/rotation can reset those to zero while the plane
+  // itself stays exactly where it was in the world. Identity
+  // until an apply bakes something into it.
+  bakedPosition: [0, 0, 0],
+  bakedRotationDeg: [0, 0, 0],
 };
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -73,11 +81,40 @@ export const normalizeReference = (node) => {
   if (typeof node.image !== 'string') node.image = '';
   if (!Array.isArray(node.position)) node.position = [0, 0, 0];
   if (!Array.isArray(node.rotationDeg)) node.rotationDeg = [0, 0, 0];
+  const vec3 = (value) => [0, 1, 2].map(
+    (axis) => (Number.isFinite(value?.[axis]) ? value[axis] : 0),
+  );
+  node.bakedPosition = vec3(node.bakedPosition);
+  node.bakedRotationDeg = vec3(node.bakedRotationDeg);
   return node;
 };
 
 // Height is always derived from width + aspect, never stored.
 export const referenceHeight = (node) => node.width / node.aspect;
+
+// The image quad's transform inside the node (identity unless
+// Apply Transforms baked the node's position/rotation into it).
+export const referencePlaneMatrix = (node) => compose(
+  node?.bakedPosition ?? [0, 0, 0],
+  node?.bakedRotationDeg ?? [0, 0, 0],
+);
+
+// Quad corners in node-local space (baked transform included),
+// counter-clockwise from bottom-left as seen from the front.
+export const referenceCorners = (node) => {
+  const matrix = referencePlaneMatrix(node);
+  const halfWidth = Math.abs(node?.width ?? 0) / 2;
+  const halfHeight = Math.abs(referenceHeight(node) || 0) / 2;
+  return [
+    [-halfWidth, -halfHeight], [halfWidth, -halfHeight],
+    [halfWidth, halfHeight], [-halfWidth, halfHeight],
+  ].map(([x, y]) => transformPoint(matrix, [x, y, 0]));
+};
+
+// Quad centre in node-local space (the baked offset).
+export const referenceCenter = (node) => transformPoint(
+  referencePlaneMatrix(node), [0, 0, 0],
+);
 
 // Placement for a newly added plane: height = 90% of the active
 // pane's visible height (a margin so nothing clips at the pane

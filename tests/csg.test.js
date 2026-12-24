@@ -109,7 +109,7 @@ test('inverted-winding wedge mask subtracts, not intersects', () => {
   assert.ok(result.volume < 8 && result.volume > 2.25);
 });
 
-test('import normalization flips inverted closed mesh, leaves correct mesh', () => {
+test('native import preserves winding (Flip Faces is user data)', () => {
   const scene = createScene();
   const cube = addBox(scene, { name: 'Cube' });
   const inverted = addBox(scene, { name: 'Inverted', position: [4, 1, 0] });
@@ -119,16 +119,16 @@ test('import normalization flips inverted closed mesh, leaves correct mesh', () 
   const cubeFacesBefore = JSON.stringify(scene.nodes[cube].mesh.faces);
 
   const restored = deserializeScene(serializeScene(scene));
-  assert.ok(signedVolume(restored.nodes[inverted].mesh) > 0,
-    'inverted mesh flipped outward on import');
+  assert.ok(signedVolume(restored.nodes[inverted].mesh) < 0,
+    'inverted mesh stays inverted on native import');
   assert.ok(isWatertight(restored.nodes[inverted].mesh));
   assert.equal(JSON.stringify(restored.nodes[cube].mesh.faces), cubeFacesBefore,
     'correctly wound mesh untouched');
 });
 
-test('import flips inside-out mesh even when not watertight', () => {
-  // One inconsistently wound face fails isWatertight, but a clearly
-  // negative signed volume still means inside-out and gets repaired.
+test('native import preserves inconsistent winding too', () => {
+  // One inconsistently wound face fails isWatertight and the signed
+  // volume is clearly negative — native import still preserves it.
   const scene = createScene();
   const wedge = addBox(scene, { name: 'Wedge-ish' });
   const mesh = scene.nodes[wedge].mesh;
@@ -138,8 +138,8 @@ test('import flips inside-out mesh even when not watertight', () => {
   assert.ok(signedVolume(mesh) < -1e-9, 'but clearly inside-out');
 
   const restored = deserializeScene(serializeScene(scene));
-  assert.ok(signedVolume(restored.nodes[wedge].mesh) > 0,
-    'flipped outward on import despite failing watertight');
+  assert.ok(signedVolume(restored.nodes[wedge].mesh) < -1e-9,
+    'winding preserved; Recalculate Outside is the explicit repair');
 });
 
 test('Space-export scene imports: cube + wedge mask, difference 5.75', () => {

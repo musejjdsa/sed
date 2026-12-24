@@ -25,7 +25,9 @@ import {
   activeVertexObjectIds, frameBoundsWorld, isMask, masksApplyingTo,
   sceneBoundsWorld, selectionBoundsWorld, worldMatrix,
 } from '../model/scene-model.js';
-import { isReferencePickable, referenceHeight } from '../model/reference.js';
+import {
+  isReferencePickable, referenceCenter, referenceHeight,
+} from '../model/reference.js';
 import { effectiveVisibility } from '../model/visibility.js';
 import { transformPoint, transformDirection } from '../model/mat4.js';
 import { isEdgeOn, pickEdgeOnFaces } from './face-picking.js';
@@ -557,6 +559,13 @@ export class ThreeView {
   // two planes sharing an image can flip independently.
   buildReference(node, selected, { visibilityGhost = false } = {}) {
     const group = new THREE.Group();
+    // Baked plane transform (Apply Transforms): the quad may sit
+    // offset/rotated inside its node; picking uses the mesh's
+    // world matrix, so it follows automatically.
+    group.position.set(...(node.bakedPosition ?? [0, 0, 0]));
+    group.rotation.set(
+      ...(node.bakedRotationDeg ?? [0, 0, 0]).map((d) => d * Math.PI / 180),
+    );
     const height = referenceHeight(node);
     const geometry = new THREE.PlaneGeometry(node.width, height);
     const uv = geometry.getAttribute('uv');
@@ -1565,7 +1574,10 @@ export class ThreeView {
         })) continue;
         const matrix = new THREE.Matrix4()
           .fromArray(worldMatrix(scene, node.id));
-        const origin = new THREE.Vector3().applyMatrix4(matrix);
+        // Marquee tests the quad centre (baked offset included),
+        // not the node origin an apply may have moved to 0.
+        const origin = new THREE.Vector3(...referenceCenter(node))
+          .applyMatrix4(matrix);
         candidates.push({ nodeId: node.id, ...this.project(origin), visible: true });
       }
       return {

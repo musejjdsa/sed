@@ -13,14 +13,17 @@ approved to build until Sampson explicitly asks for that item.
   offset/scale/rotation.
 - No full UV unwrap editor planned; face-transform model like JED/JKEdit.
 
-## 2. Apply Transforms
-- Apply Rotation: bake node rotation into vertices, reset rotation to 0.
-- Apply All: rotation + scale (scale already baked by inspector/gizmo).
-- Apply Position separate (bakes position, origin to world origin).
-- Groups/descendants, world appearance identical, one undo, diagnostics.
+## 2. Apply Transforms — done in v1.33.0
+- ~~Apply Rotation: bake node rotation into vertices, reset rotation to 0.~~
+- ~~Apply All: rotation + position (scale already baked by inspector/gizmo).~~
+- ~~Apply Position separate (bakes position, origin to parent origin).~~
+- ~~Groups/descendants + reference planes, world appearance identical,
+  one undo, diagnostics, no-op adds no history.~~
 
-## 3. Normals tooling
-- Flip Faces (selected), Recalculate Outside, per-face flip.
+## 3. Normals tooling — done in v1.33.0
+- ~~Flip Faces (selected faces/objects, Shift+N), Recalculate Outside
+  (N; consistent winding per component, signed-volume orientation,
+  open components best-effort + reported), per-face flip.~~
 - Normals visualization already exists (View > Normals).
 
 ## 4. Export / import interchange

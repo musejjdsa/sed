@@ -2136,6 +2136,11 @@ export class Controller {
       case 'p': store.addSphere(); break;
       case 'y': store.addCylinder(); break;
       case 'c': store.toggleCleave(); break;
+      // N recalculates normals outside; Shift+N flips faces.
+      case 'n':
+        if (event.shiftKey) store.flipFacesSelected();
+        else store.recalculateOutsideSelected();
+        break;
       case 's': store.splitSelectedFace(); break;
       case 'x': store.extrudeSelectedFace(); break;
       case 'i':
