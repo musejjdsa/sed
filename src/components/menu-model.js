@@ -75,6 +75,30 @@ export const buildMenus = (state) => [
       }),
       sep(),
       item('bake-mask', 'Bake Mask', { disabled: !state.canBakeMask }),
+      sep(),
+      // Bake local position/rotation into geometry (scale is
+      // already baked by the inspector/gizmo, so no Scale item).
+      item('apply-transforms', 'Apply Transforms', {
+        disabled: !state.canApplyTransforms,
+        submenu: [
+          item('apply-rotation', 'Apply Rotation', {
+            disabled: !state.canApplyTransforms,
+          }),
+          item('apply-position', 'Apply Position', {
+            disabled: !state.canApplyTransforms,
+          }),
+          item('apply-all', 'Apply All', {
+            disabled: !state.canApplyTransforms,
+          }),
+        ],
+      }),
+      sep(),
+      item('flip-faces', 'Flip Faces', {
+        shortcut: 'Shift+N', disabled: !state.canFlipFaces,
+      }),
+      item('recalculate-outside', 'Recalculate Outside', {
+        shortcut: 'N', disabled: !state.canRecalculateOutside,
+      }),
     ],
   },
   {
@@ -172,6 +196,9 @@ export const menuStateFromStore = (store) => {
         .filter((el) => el.kind === store.mode).length >= 3,
     canBakeMask: Boolean(single
       && ((single.kind === 'object' && single.maskFor) || maskedTarget)),
+    canApplyTransforms: selection.nodes.length > 0,
+    canFlipFaces: store.canFlipFaces(),
+    canRecalculateOutside: store.canRecalculateOutside(),
     showNormals: store.showNormals,
     // Active pane's grid (per-pane toggles live in pane headers).
     showGrid: store.grid.show !== false,

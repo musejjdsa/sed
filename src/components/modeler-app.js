@@ -584,6 +584,11 @@ export class ModelerApp extends HTMLElement {
         if (node?.kind === 'object' && node.maskFor) store.bakeMask(selectedId);
         else if (node) store.bakeAllMasks(selectedId);
       },
+      'apply-rotation': () => store.applyTransformsSelected('rotation'),
+      'apply-position': () => store.applyTransformsSelected('position'),
+      'apply-all': () => store.applyTransformsSelected('all'),
+      'flip-faces': () => store.flipFacesSelected(),
+      'recalculate-outside': () => store.recalculateOutsideSelected(),
       frame: () => this.activePane().controller.frame(),
       'toggle-normals': () => store.setShowNormals(!store.showNormals),
       'toggle-grid': () => store.setGrid({ show: store.grid.show === false }),
