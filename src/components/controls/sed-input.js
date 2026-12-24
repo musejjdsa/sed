@@ -50,7 +50,7 @@ const styles = `
   }
   .field:empty::before {
     content: attr(data-placeholder);
-    color: var(--sed-muted, #8b98b0);
+    color: var(--sed-muted, #93a1b8);
     pointer-events: none;
   }
   .steppers {
@@ -68,7 +68,7 @@ const styles = `
     width: 16px;
     padding: 0;
     cursor: pointer;
-    color: var(--sed-muted, #8b98b0);
+    color: var(--sed-muted, #93a1b8);
     user-select: none;
   }
   .step:hover { color: var(--sed-accent, #ffb454); }

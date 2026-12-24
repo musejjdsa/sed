@@ -49,8 +49,8 @@ const styles = `
     flex: none;
     width: 8px;
     height: 8px;
-    border-right: 1.6px solid var(--sed-muted, #8b98b0);
-    border-bottom: 1.6px solid var(--sed-muted, #8b98b0);
+    border-right: 1.6px solid var(--sed-muted, #93a1b8);
+    border-bottom: 1.6px solid var(--sed-muted, #93a1b8);
     transform: rotate(45deg) translateY(-1px);
   }
   :host([open]) .chevron { transform: rotate(225deg) translateY(-1px); }
@@ -86,10 +86,11 @@ const styles = `
     visibility: hidden;
   }
   .option[aria-selected="true"] .tick { visibility: visible; }
-  .option.highlighted { background: var(--sed-surface, #232b38); }
+  .option.highlighted { background: var(--sed-surface-hover, #2b3547); color: var(--sed-text, #dbe4f5); }
   .option[aria-selected="true"] { color: var(--sed-accent, #ffb454); }
+  .option.highlighted[aria-selected="true"] { color: var(--sed-accent-hover, #ffc478); }
   .option[aria-disabled="true"] {
-    opacity: 0.4;
+    opacity: 0.65;
     cursor: default;
   }
 `;

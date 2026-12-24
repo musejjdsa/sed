@@ -9,10 +9,12 @@
   --sed-bg: #14181f;
   --sed-panel: #1c222d;
   --sed-surface: #232b38;
+  --sed-surface-hover: #2b3547;
   --sed-border: #333d4f;
   --sed-text: #dbe4f5;
-  --sed-muted: #8b98b0;
+  --sed-muted: #93a1b8;
   --sed-accent: #ffb454;
+  --sed-accent-hover: #ffc478;
   --sed-accent-ink: #241a08;
   --sed-danger: #ff7a72;
   --sed-radius: 8px;
@@ -217,7 +219,8 @@ preferences-dialog {
     cursor: pointer;
 
     &:hover, &:focus-visible {
-      background: var(--panel-2);
+      background: var(--sed-surface-hover);
+      color: var(--text);
       outline: none;
     }
 
@@ -247,7 +250,7 @@ preferences-dialog {
     & .prefs-theme-note { color: var(--muted); font-size: 11px; }
   }
 
-  & .prefs-theme-disabled { color: var(--muted); opacity: 0.6; }
+  & .prefs-theme-disabled { color: var(--muted); opacity: 0.85; }
 
   @media (max-width: 560px) {
     & .prefs-body { grid-template-columns: 110px 1fr; }
@@ -274,7 +277,8 @@ preferences-dialog {
     cursor: pointer;
 
     &:hover, &:focus-visible, &[aria-expanded="true"] {
-      background: var(--panel-2);
+      background: var(--sed-surface-hover);
+      color: var(--text);
       border-color: var(--border);
       outline: none;
     }
@@ -318,11 +322,12 @@ preferences-dialog {
     cursor: pointer;
 
     &:hover:not([disabled]), &:focus-visible:not([disabled]) {
-      background: var(--panel-2);
+      background: var(--sed-surface-hover);
+      color: var(--text);
       outline: none;
     }
 
-    &[disabled] { color: var(--muted); opacity: 0.55; cursor: default; }
+    &[disabled] { color: var(--muted); opacity: 0.8; cursor: default; }
 
     & .menu-check { width: 14px; flex: none; color: var(--accent); }
     & .menu-item-label { flex: 1; white-space: nowrap; }
@@ -873,10 +878,10 @@ diagnostics-panel {
   /* Tri-state eye: On full, Ghost muted, Off faintest; rows
      whose effective state is Ghost/Off dim their label too. */
   & .visibility-eye { flex: none; }
-  & .visibility-ghost { opacity: 0.65; }
-  & .visibility-off { opacity: 0.4; }
-  & .outliner-ghost { opacity: 0.72; }
-  & .outliner-off { opacity: 0.45; }
+  & .visibility-ghost { opacity: 0.8; }
+  & .visibility-off { opacity: 0.62; }
+  & .outliner-ghost { opacity: 0.82; }
+  & .outliner-off { opacity: 0.66; }
 
   /* Inline rename editor replaces the row button in place. */
   & .outliner-rename {
@@ -897,7 +902,7 @@ diagnostics-panel {
     & .kind {
       margin-left: auto;
       font-size: 11px;
-      opacity: 0.6;
+      opacity: 0.82;
       text-transform: uppercase;
       letter-spacing: 0.05em;
     }
