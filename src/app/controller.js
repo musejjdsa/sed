@@ -2111,6 +2111,11 @@ export class Controller {
     }
     const step = store.grid.snap ? store.grid.cell : 0.25;
     switch (key) {
+      // F2 renames the single selected node in the outliner.
+      case 'f2':
+        event.preventDefault();
+        store.requestRenameSelected();
+        break;
       case 'o': store.setMode('object'); break;
       case 'v': store.setMode('vertex'); break;
       case 'e': store.setMode('edge'); break;

@@ -100,7 +100,8 @@ src/components/             custom web elements (light DOM panels)
   menu-bar.js               File/Edit/Model/View/Preferences menus
   menu-model.js             pure menu structure + enabled states (tested)
   tool-panel.js             contextual sidebar: face ops, materials
-  scene-outliner.js         object/group tree, tri-state eye per row
+  scene-outliner.js         object/group tree, tri-state eye, rename + context menu
+  outliner-menu-model.js    pure context-menu structure + clamping (tested)
   inspector-panel.js        numeric position/rotation, move up/down
 scripts/bundle.mjs          zero-dependency single-file bundler (Try-It)
 tests/                      node --test suites (model, layout, render modes, CSG/masks, reference, version, bundle)
@@ -424,7 +425,14 @@ Ungroup (`Ctrl+Shift+G`) dissolves the selected group(s), restoring
 children in place with world transforms preserved — ungrouping an
 inner group leaves the outer group intact.
 Clicking a grouped object in the viewport selects its top-level
-group; the outliner can select a child or inner group inside it. **Merge & Weld** (Objects
+group; the outliner can select a child or inner group inside it.
+Rename any object/group/reference plane by double-clicking its
+outliner row, pressing `F2` with it selected, right-clicking it
+(context menu: Rename, Duplicate, Delete, Group/Ungroup, Frame,
+Visibility On/Ghost/Off, Move Up/Down and Bring to Front/Send
+to Back within the parent, Merge & Weld when applicable), or editing
+the inspector Name field. Names are labels only — duplicates are
+allowed, empty names are refused, and renames are one undo step. **Merge & Weld** (Objects
 section, Object mode) joins the selected objects — groups expand to
 their objects — into the first one and welds coincident vertices
 (within 0.1mm, averaged), so two open shells placed back-to-back with
