@@ -324,6 +324,109 @@ export class Store extends EventTarget {
     return after;
   }
 
+  // Context-menu Visibility submenu: set every selected node to
+  // one state as a single undo step (own states; group-effective
+  // combination still applies on top).
+  setVisibilityMany(ids, state) {
+    const targets = [...new Set(ids)].filter((id) => this.scene.nodes[id]);
+    if (!targets.length) return null;
+    const changed = targets.filter(
+      (id) => nodeVisibility(this.scene.nodes[id]) !== state,
+    );
+    if (!changed.length) return state;
+    const after = this.mutate((scene) => {
+      let result = state;
+      for (const id of targets) {
+        result = setNodeVisibility(scene.nodes[id], state);
+      }
+      return result;
+    });
+    const names = changed.map((id) => this.scene.nodes[id].name);
+    this.setStatus(names.length === 1
+      ? `${names[0]}: visibility ${VISIBILITY_LABELS[after]}`
+      : `${names.length} items: visibility ${VISIBILITY_LABELS[after]}`);
+    this.recordDiagnostic('Visibility', 'success',
+      `${names.join(', ')} -> ${after}`);
+    return after;
+  }
+
+  // --- rename (outliner double-click / F2, inspector Name) ------------------
+  // Names are labels only: duplicates are allowed (ids are the
+  // identity), surrounding whitespace is trimmed, and an empty
+  // name is refused with the old name kept. One undo step;
+  // autosave/export persist via the 'scene' emit.
+  renameNode(id, rawName) {
+    const node = this.scene.nodes[id];
+    if (!node) return false;
+    const name = String(rawName ?? '').replace(/[\r\n]+/g, ' ').trim();
+    if (!name) {
+      this.setStatus(`Rename refused — name can't be empty (${node.name} kept)`);
+      this.recordDiagnostic('Rename', 'refused',
+        `${node.name} (${node.kind}): empty name`);
+      return false;
+    }
+    if (name === node.name) return true; // no-op: no undo step
+    const before = node.name;
+    this.mutate((scene) => { scene.nodes[id].name = name; });
+    this.setStatus(`Renamed ${before} to ${name}`);
+    this.recordDiagnostic('Rename', 'success',
+      `${before} -> ${name} (${node.kind})`);
+    return true;
+  }
+
+  // F2 in a pane: ask the outliner to open its inline editor for
+  // the single selected node (the outliner owns the editor UI).
+  requestRenameSelected() {
+    if (this.selection.nodes.length !== 1
+      || this.selection.elements.length) return false;
+    this.emit('rename-request');
+    return true;
+  }
+
+  // Sibling order (outliner context menu Move Up/Down, Bring to
+  // Front/Send to Back): order within the parent group — or the
+  // roots — only. No layers concept; geometry/rendering order of
+  // the scene itself is untouched beyond list order. One undo.
+  siblingOrder(id) {
+    if (!this.scene.nodes[id]) return null;
+    const parentId = parentOf(this.scene, id);
+    const list = parentId
+      ? this.scene.nodes[parentId].children
+      : this.scene.roots;
+    const index = list.indexOf(id);
+    return index < 0 ? null : { parentId, index, count: list.length };
+  }
+
+  reorderNode(id, where) {
+    const order = this.siblingOrder(id);
+    if (!order) return false;
+    const target = {
+      up: order.index - 1,
+      down: order.index + 1,
+      front: 0,
+      back: order.count - 1,
+    }[where];
+    if (target === undefined || target === order.index
+      || target < 0 || target >= order.count) return false;
+    const node = this.scene.nodes[id];
+    this.mutate((scene) => {
+      const list = order.parentId
+        ? scene.nodes[order.parentId].children
+        : scene.roots;
+      list.splice(order.index, 1);
+      list.splice(target, 0, id);
+    });
+    const label = {
+      up: 'Moved up', down: 'Moved down',
+      front: 'Brought to front', back: 'Sent to back',
+    }[where];
+    this.setStatus(`${label}: ${node.name} (${target + 1} of ${order.count})`);
+    this.recordDiagnostic('Reorder', 'success',
+      `${node.name} (${node.kind}) ${where}: sibling `
+      + `${order.index + 1} -> ${target + 1} of ${order.count}`);
+    return true;
+  }
+
   setSpotlightGrid(enabled) {
     const value = Boolean(enabled);
     if (value === this.spotlightGrid) return;
@@ -833,6 +936,13 @@ export class Store extends EventTarget {
     if (this.mode === 'edge' || this.mode === 'face') {
       return this.deleteSelectedElements();
     }
+    return this.deleteSelectedNodes();
+  }
+
+  // Delete the selected nodes themselves, whatever the mode —
+  // the outliner context menu's Delete (rows are nodes, so it
+  // must not dissolve a face just because Face mode is active).
+  deleteSelectedNodes() {
     if (!this.selection.nodes.length) return null;
     const ids = this.selectedRootIds();
     const names = ids.map((id) => this.scene.nodes[id]?.name ?? id);
