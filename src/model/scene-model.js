@@ -2,7 +2,11 @@
 //   scene = { nodes: { [id]: node }, roots: [id, ...], nextId: number,
 //             materials: { [id]: material }, nextMaterialId: number }
 //   object node = { id, kind:'object', name, color, materialId, mesh,
-//                   position, rotationDeg, maskFor, visibility, visible }
+//                   position, rotationDeg, maskFor, visibility, visible,
+//                   primitive? } — primitive holds parametric segment
+//                   counts for Plane/Circle while the mesh is still
+//                   the untouched generated grid/disc; any vertex/
+//                   element edit clears it (plain mesh from then on)
 // Materials (src/model/materials.js) are a scene library; an object's
 // materialId is its default, mesh.faceMaterials holds per-face
 // overrides (null = default), and `color` mirrors the default
@@ -31,7 +35,8 @@ import {
   transformPoint, transformDirection,
 } from './mat4.js';
 import {
-  createBoxMesh, createSphereMesh, createCylinderMesh, cloneMesh,
+  createBoxMesh, createSphereMesh, createCylinderMesh,
+  createPlaneMesh, createCircleMesh, cloneMesh,
   signedVolume, flipMeshFaces, planRecalculateOutside,
 } from './mesh-data.js';
 import {
@@ -60,7 +65,9 @@ export const createScene = () => ({
 
 const allocId = (scene) => `n${scene.nextId++}`; // eslint-disable-line no-plusplus
 
-const addPrimitive = (scene, { name, mesh, position = [0, 1, 0] }) => {
+const addPrimitive = (scene, {
+  name, mesh, position = [0, 1, 0], primitive = null,
+}) => {
   const id = allocId(scene);
   const count = Object.values(scene.nodes).filter((n) => n.kind === 'object').length;
   ensureSceneMaterials(scene);
@@ -77,6 +84,7 @@ const addPrimitive = (scene, { name, mesh, position = [0, 1, 0] }) => {
     maskFor: null,
     visibility: 'on',
     visible: true,
+    ...(primitive ? { primitive: { ...primitive } } : {}),
   };
   scene.roots.push(id);
   return id;
@@ -108,6 +116,222 @@ export const addCylinder = (scene, { name, position = [0, 1, 0], radius = 1, hei
     position,
   })
 );
+
+// --- Parametric Plane / Circle -------------------------------------------------
+// Segment counts live on the node (`primitive`) while the mesh is
+// exactly the generated grid/disc (up to axis scaling/translation
+// of the local bounds, so Dimensions/Scale edits keep it
+// parametric and segment changes preserve the current size).
+// Pulling a vertex, splitting/extruding a face, flipping, baking
+// a rotation into the vertices, … makes the mesh no longer match
+// the generator: clearStalePrimitiveParams drops the params and
+// the object is a plain mesh from then on.
+
+export const PLANE_SEGMENTS_MAX = 64;
+export const CIRCLE_SEGMENTS_MAX = 64;
+
+const clampSegments = (value, min, max, fallback) => {
+  const rounded = Math.round(Number(value));
+  return Number.isFinite(rounded)
+    ? Math.min(max, Math.max(min, rounded)) : fallback;
+};
+
+// Normalized params, or null for anything that is not a
+// plane/circle param set (imported junk drops to a plain mesh).
+export const normalizePrimitiveParams = (params) => {
+  if (params?.type === 'plane') {
+    return {
+      type: 'plane',
+      widthSegments: clampSegments(
+        params.widthSegments, 1, PLANE_SEGMENTS_MAX, 1),
+      depthSegments: clampSegments(
+        params.depthSegments, 1, PLANE_SEGMENTS_MAX, 1),
+    };
+  }
+  if (params?.type === 'circle') {
+    return {
+      type: 'circle',
+      segments: clampSegments(params.segments, 3, CIRCLE_SEGMENTS_MAX, 24),
+    };
+  }
+  return null;
+};
+
+const meshBounds = (mesh) => {
+  if (!mesh?.vertices?.length) return null;
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (const vertex of mesh.vertices) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      min[axis] = Math.min(min[axis], vertex[axis]);
+      max[axis] = Math.max(max[axis], vertex[axis]);
+    }
+  }
+  return { min, max };
+};
+
+// The mesh the generator would produce for these params fitted
+// into the given local bounds (XZ extents + constant Y), so a
+// segment change keeps the size Dimensions/Scale set.
+const primitiveMeshInBounds = (params, bounds, mesh) => {
+  const width = bounds.max[0] - bounds.min[0];
+  const depth = bounds.max[2] - bounds.min[2];
+  if (!(width > 0) || !(depth > 0)) return null;
+  if (params.type === 'circle') {
+    // Anchor on the centre vertex + per-axis radii, not the
+    // bbox: an odd segment count has asymmetric bounds (no
+    // vertex opposite the theta=0 point), so bbox-fitting would
+    // shift the disc and break the intact check.
+    const centre = mesh?.vertices?.[0];
+    if (!centre) return null;
+    // Radii from the ring equations x = rx*sin(theta),
+    // z = rz*cos(theta) (theta from the current segment
+    // count): max-extent alone under-reads when no vertex sits
+    // at an axis extreme (e.g. 3 segments).
+    const ringCount = mesh.vertices.length - 1;
+    let radiusX = 0;
+    let radiusZ = 0;
+    for (let seg = 0; seg < ringCount; seg += 1) {
+      const theta = (seg / ringCount) * Math.PI * 2;
+      const vertex = mesh.vertices[seg + 1];
+      if (Math.abs(Math.sin(theta)) > 0.1) {
+        radiusX = Math.max(radiusX,
+          Math.abs((vertex[0] - centre[0]) / Math.sin(theta)));
+      }
+      if (Math.abs(Math.cos(theta)) > 0.1) {
+        radiusZ = Math.max(radiusZ,
+          Math.abs((vertex[2] - centre[2]) / Math.cos(theta)));
+      }
+    }
+    if (!(radiusX > 0) || !(radiusZ > 0)) return null;
+    const generated = createCircleMesh(1, params.segments);
+    generated.vertices = generated.vertices.map(([x, , z]) => [
+      centre[0] + x * radiusX, centre[1], centre[2] + z * radiusZ,
+    ]);
+    return generated;
+  }
+  const generated = createPlaneMesh(
+    width, depth, params.widthSegments, params.depthSegments);
+  const centreX = (bounds.min[0] + bounds.max[0]) / 2;
+  const centreZ = (bounds.min[2] + bounds.max[2]) / 2;
+  const y = bounds.min[1];
+  generated.vertices = generated.vertices.map(([x, , z]) => [
+    centreX + x, y, centreZ + z,
+  ]);
+  return generated;
+};
+
+// True while the node's mesh is still the untouched generated
+// grid/disc for its params (within float tolerance, fitted to
+// its own bounds — so axis scaling alone keeps it parametric).
+export const isParametricPrimitiveIntact = (node) => {
+  const params = normalizePrimitiveParams(node?.primitive);
+  if (!params || node.kind !== 'object' || !node.mesh) return false;
+  const bounds = meshBounds(node.mesh);
+  if (!bounds || bounds.max[1] - bounds.min[1] > 1e-9) return false;
+  const expected = primitiveMeshInBounds(params, bounds, node.mesh);
+  if (!expected) return false;
+  const { vertices, faces } = node.mesh;
+  if (vertices.length !== expected.vertices.length
+    || faces.length !== expected.faces.length) return false;
+  const tolerance = 1e-6 * Math.max(
+    1, bounds.max[0] - bounds.min[0], bounds.max[2] - bounds.min[2],
+  );
+  const verticesMatch = vertices.every((vertex, index) => (
+    vertex.every((component, axis) => (
+      Math.abs(component - expected.vertices[index][axis]) <= tolerance
+    ))
+  ));
+  const facesMatch = faces.every((face, index) => (
+    face.length === expected.faces[index].length
+    && face.every((vi, i) => vi === expected.faces[index][i])
+  ));
+  return verticesMatch && facesMatch;
+};
+
+// Drop params from every object whose mesh no longer matches its
+// generator. Returns the cleared nodes ({ id, name, type }) so
+// the store can report it; the meshes themselves are untouched.
+export const clearStalePrimitiveParams = (scene) => {
+  const cleared = [];
+  for (const node of Object.values(scene.nodes)) {
+    if (node.kind !== 'object' || !node.primitive) continue;
+    const params = normalizePrimitiveParams(node.primitive);
+    if (params && isParametricPrimitiveIntact(node)) {
+      node.primitive = params;
+      continue;
+    }
+    cleared.push({ id: node.id, name: node.name, type: params?.type ?? null });
+    delete node.primitive;
+  }
+  return cleared;
+};
+
+// Regenerate a parametric plane/circle with patched segment
+// counts, preserving its current local bounds (size + centre +
+// height) and a uniform per-face material override. Returns the
+// new params, or null when the node is not parametric or the
+// counts did not change.
+export const regeneratePrimitive = (scene, id, patch) => {
+  const node = scene.nodes[id];
+  const current = normalizePrimitiveParams(node?.primitive);
+  if (!current || !isParametricPrimitiveIntact(node)) return null;
+  const next = normalizePrimitiveParams({ ...current, ...patch });
+  if (!next || JSON.stringify(next) === JSON.stringify(current)) return null;
+  const bounds = meshBounds(node.mesh);
+  const mesh = primitiveMeshInBounds(next, bounds, node.mesh);
+  if (!mesh) return null;
+  const overrides = new Set(node.mesh.faceMaterials ?? []);
+  if (overrides.size === 1) {
+    const [only] = overrides;
+    mesh.faceMaterials = mesh.faces.map(() => only);
+  }
+  node.mesh = mesh;
+  node.primitive = next;
+  return next;
+};
+
+// "Plane 1", "Plane 2", … — first free number, so names stay
+// unique even after deletions (unlike the count-based naming
+// above, which can repeat a surviving name).
+const uniquePrimitiveName = (scene, prefix) => {
+  const taken = new Set(Object.values(scene.nodes).map((n) => n.name));
+  let number = 1;
+  while (taken.has(`${prefix} ${number}`)) number += 1;
+  return `${prefix} ${number}`;
+};
+
+// Ground plane on XZ at y = 0 (position is the centre), 2x2 m,
+// one quad by default; segment counts are parametric (above).
+export const addPlane = (scene, {
+  name, position = [0, 0, 0], width = 2, depth = 2,
+  widthSegments = 1, depthSegments = 1,
+} = {}) => {
+  const primitive = normalizePrimitiveParams({
+    type: 'plane', widthSegments, depthSegments,
+  });
+  return addPrimitive(scene, {
+    name: name ?? uniquePrimitiveName(scene, 'Plane'),
+    mesh: createPlaneMesh(
+      width, depth, primitive.widthSegments, primitive.depthSegments),
+    position,
+    primitive,
+  });
+};
+
+// Flat disc on XZ at y = 0, radius 1 m, 24 segments by default;
+// the segment count is parametric (above).
+export const addCircle = (scene, {
+  name, position = [0, 0, 0], radius = 1, segments = 24,
+} = {}) => {
+  const primitive = normalizePrimitiveParams({ type: 'circle', segments });
+  return addPrimitive(scene, {
+    name: name ?? uniquePrimitiveName(scene, 'Circle'),
+    mesh: createCircleMesh(radius, primitive.segments),
+    position,
+    primitive,
+  });
+};
 
 // Add a reference image plane. `view` orients it facing that view
 // (front/right/rear/left/top; anything else faces front); an explicit
@@ -1272,6 +1496,8 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
         mesh: cloneMesh(source.mesh),
         position: [...source.position],
         rotationDeg: [...source.rotationDeg],
+        ...(source.primitive
+          ? { primitive: { ...source.primitive } } : {}),
       };
     }
     return copyId;
@@ -1900,6 +2126,16 @@ const roundedNode = (node) => {
   // autosave / undo snapshot, even for legacy in-memory nodes.
   normalizeNodeVisibility(copy);
   if (node.kind === 'object' && node.mesh) copy.mesh = roundedMesh(node.mesh);
+  // Parametric segment counts persist only while the mesh still
+  // matches the generator; a stale param set exports as the
+  // plain mesh it now is.
+  if (copy.primitive) {
+    if (isParametricPrimitiveIntact(node)) {
+      copy.primitive = normalizePrimitiveParams(node.primitive);
+    } else {
+      delete copy.primitive;
+    }
+  }
   if (node.kind === 'group' && Array.isArray(node.children)) {
     copy.children = [...node.children];
   }
@@ -2219,6 +2455,16 @@ export const deserializeSceneWithReport = (json) => {
     // internally either way).
     if (isSpaceExport && node.mesh && signedVolume(node.mesh) < -1e-9) {
       node.mesh.faces = node.mesh.faces.map((face) => [...face].reverse());
+    }
+    // Parametric Plane/Circle params survive import only while
+    // the mesh still matches the generator (junk/stale params
+    // drop to a plain mesh, counts clamp to range).
+    if (node.primitive) {
+      if (isParametricPrimitiveIntact(node)) {
+        node.primitive = normalizePrimitiveParams(node.primitive);
+      } else {
+        delete node.primitive;
+      }
     }
     // Masks target objects/groups only — never reference planes.
     if (!node.maskFor || node.maskFor === node.id || !scene.nodes[node.maskFor]

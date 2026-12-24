@@ -436,8 +436,17 @@ vertex coordinate to a grid plane). Snap off = free drag; the
 grid itself never moves. Axis lines are coloured X red, Y green,
 Z blue.
 
-Objects: Add Box (`B`), Sphere (`P`), Cylinder (`Y`) — all editable
-shared-vertex meshes — Duplicate (`Ctrl+D`), Delete (`Del`). Group two
+Objects: Add Box (`B`), Sphere (`P`), Cylinder (`Y`), Plane (`L`),
+Circle (`K`) — all editable shared-vertex meshes — Duplicate
+(`Ctrl+D`), Delete (`Del`). Plane and Circle land flat on the ground
+(XZ, normal up, 2 m across); while untouched they are parametric —
+the inspector's segment fields (Plane Width/Depth segments 1–64,
+Circle Segments 3–64) regenerate the vertex grid/disc live at the
+current size, one undo step per change, so a plane can be split
+into cells and its vertices pulled up/down into terrain. Editing
+vertices/elements (or otherwise breaking the generated grid) clears
+the segment params and it becomes a plain mesh; Dimensions/Scale
+resizing keeps it parametric and segment changes preserve the size. Group two
 or more items with `Ctrl+G` (Shift-click to select several, in
 the viewport or outliner) — including two groups into a nested
 parent group, or siblings inside a group into a subgroup (in the

@@ -573,6 +573,8 @@ export class ModelerApp extends HTMLElement {
       'add-box': () => store.addBox(),
       'add-sphere': () => store.addSphere(),
       'add-cylinder': () => store.addCylinder(),
+      'add-plane': () => store.addPlane(),
+      'add-circle': () => store.addCircle(),
       cleave: () => store.toggleCleave(),
       inset: () => (store.insetArmed ? store.commitInset() : store.armInset()),
       extrude: () => store.extrudeSelectedFace(),

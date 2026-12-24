@@ -11,7 +11,10 @@
 
 import { loadReferenceImageFile } from '../app/reference-image.js';
 import { referenceHeight } from '../model/reference.js';
-import { elementsCentroidWorld, elementKindPlural } from '../model/scene-model.js';
+import {
+  elementsCentroidWorld, elementKindPlural,
+  isParametricPrimitiveIntact, normalizePrimitiveParams,
+} from '../model/scene-model.js';
 import { selectionMaterialIds } from '../model/materials.js';
 import { escapeHtml } from './escape-html.js';
 import { formatMetres, parseLengthToMetres } from '../model/units.js';
@@ -286,6 +289,33 @@ export class InspectorPanel extends HTMLElement {
         </sed-select>
       </label>`
       : '';
+    // Parametric Plane/Circle segment counts: shown only while
+    // the mesh is still the untouched generated grid/disc (an
+    // element edit clears the params and these fields with them).
+    // Editing regenerates at the current size, one undo step.
+    const primitiveParams = node.kind === 'object'
+      && isParametricPrimitiveIntact(node)
+      ? normalizePrimitiveParams(node.primitive) : null;
+    const segmentField = (label, field, value, min, max) => `
+          <label><span>${label}</span>
+            <sed-input type="number" step="1" min="${min}" max="${max}"
+              data-primitive-segments="${field}"
+              aria-label="${label} segments (${min}–${max})"
+              value="${value}"></sed-input>
+          </label>`;
+    const primitiveField = primitiveParams ? `
+      <fieldset>
+        <legend>${primitiveParams.type === 'plane' ? 'Plane' : 'Circle'} segments</legend>
+        <div class="vector-fields">
+          ${primitiveParams.type === 'plane'
+            ? segmentField('Width', 'widthSegments',
+              primitiveParams.widthSegments, 1, 64)
+              + segmentField('Depth', 'depthSegments',
+                primitiveParams.depthSegments, 1, 64)
+            : segmentField('Segments', 'segments',
+              primitiveParams.segments, 3, 64)}
+        </div>
+      </fieldset>` : '';
     const maskedBy = Object.values(scene.nodes)
       .filter((n) => n.kind === 'object' && n.maskFor === node.id)
       .map((n) => n.name);
@@ -370,6 +400,7 @@ export class InspectorPanel extends HTMLElement {
           <sed-option value="off">Off (hidden)</sed-option>
         </sed-select>
       </label>
+      ${primitiveField}
       ${referenceField}
       ${maskField}
       ${maskedBy.length
@@ -426,6 +457,19 @@ export class InspectorPanel extends HTMLElement {
     this.querySelector('[data-visibility]')?.addEventListener('change', (event) => {
       store.setVisibility(node.id, event.target.value);
       event.target.blur();
+    });
+    this.querySelectorAll('[data-primitive-segments]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const field = input.dataset.primitiveSegments;
+        store.setPrimitiveSegments(
+          node.id, { [field]: Number.parseFloat(input.value) },
+        );
+        // Show the applied (clamped) count, or revert on refusal.
+        const applied = normalizePrimitiveParams(
+          store.scene.nodes[node.id]?.primitive,
+        );
+        if (applied) input.value = String(applied[field]);
+      });
     });
     bindDimensions();
     bindScale();

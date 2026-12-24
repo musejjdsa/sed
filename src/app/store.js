@@ -10,7 +10,8 @@
 // so they can re-render cheaply.
 
 import {
-  createStarterScene, addBox, addSphere, addCylinder, addReference,
+  createStarterScene, addBox, addSphere, addCylinder, addPlane,
+  addCircle, addReference,
   groupNodes, ungroupNode, duplicateNode, deleteNode,
   translateNodeWorld, serializeScene, deserializeScene,
   deserializeSceneWithReport, hierarchyRepairSummary,
@@ -24,7 +25,9 @@ import {
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
   planeCrossesObjects, worldMatrix, normalizeNodeSelection,
   applyTransforms, applyTransformsWouldChange, flipSceneFaces,
-  recalculateSceneOutside,
+  recalculateSceneOutside, clearStalePrimitiveParams,
+  normalizePrimitiveParams, regeneratePrimitive,
+  isParametricPrimitiveIntact,
 } from '../model/scene-model.js';
 import {
   fitReference, normalizeReference, referenceRotationForView,
@@ -772,6 +775,7 @@ export class Store extends EventTarget {
       this.pruneSelection();
       throw error;
     }
+    this.reportClearedPrimitives(clearStalePrimitiveParams(this.scene));
     const repairSummary = hierarchyRepairSummary(
       repairSceneHierarchy(this.scene),
     );
@@ -787,7 +791,23 @@ export class Store extends EventTarget {
   // Mutation during a drag: history was already begun at drag start.
   mutateTransient(fn) {
     fn(this.scene);
+    this.reportClearedPrimitives(clearStalePrimitiveParams(this.scene));
     this.emit('scene');
+  }
+
+  // A vertex/element edit (or any mesh change that breaks the
+  // generated grid/disc) turns a parametric Plane/Circle into a
+  // plain mesh: params cleared, segment fields disappear. Axis
+  // scaling (Dimensions/Scale) keeps the normalized grid, so it
+  // stays parametric. Reported once, at the edit that breaks it.
+  reportClearedPrimitives(cleared) {
+    for (const { name, type } of cleared) {
+      this.recordDiagnostic('Parametric primitive', 'success',
+        `${name} (${type ?? 'unknown'}) edited — `
+        + 'segment params cleared, now a plain mesh');
+      this.setStatus(
+        `${name} is now a plain mesh (parametric segments cleared)`);
+    }
   }
 
   // File > New Scene: back to the starter scene. Undoable (the
@@ -818,12 +838,45 @@ export class Store extends EventTarget {
 
   addCylinder() { return this.addPrimitive(addCylinder); }
 
-  addPrimitive(factory) {
+  // Plane/Circle are ground primitives: they land on y = 0
+  // (their mesh is the XZ plane), not centred at y = 1.
+  addPlane() { return this.addPrimitive(addPlane, 0); }
+
+  addCircle() { return this.addPrimitive(addCircle, 0); }
+
+  addPrimitive(factory, y = 1) {
     const offset = (Object.keys(this.scene.nodes).length % 5) * 0.5;
-    const id = this.mutate((scene) => factory(scene, { position: [offset, 1, offset] }));
+    const id = this.mutate((scene) => factory(scene, { position: [offset, y, offset] }));
     this.selectNodes([id]);
     this.setStatus(`Added ${this.scene.nodes[id].name}`);
     return id;
+  }
+
+  // Inspector segment edit for a parametric Plane/Circle:
+  // regenerates the grid/disc at the current size. One undo
+  // step per committed change; a no-change or non-parametric
+  // node adds no history.
+  setPrimitiveSegments(id, patch) {
+    const node = this.scene.nodes[id];
+    const current = normalizePrimitiveParams(node?.primitive);
+    if (!current || !isParametricPrimitiveIntact(node)) return false;
+    if (Object.values(patch ?? {}).some(
+      (value) => !Number.isFinite(Number(value)))) return false;
+    const next = normalizePrimitiveParams({ ...current, ...patch });
+    if (!next || JSON.stringify(next) === JSON.stringify(current)) {
+      return false;
+    }
+    const applied = this.mutate(
+      (scene) => regeneratePrimitive(scene, id, patch),
+    );
+    if (!applied) return false;
+    const detail = applied.type === 'plane'
+      ? `${applied.widthSegments} × ${applied.depthSegments} segments`
+      : `${applied.segments} segments`;
+    this.setStatus(`${node.name}: ${detail}`);
+    this.recordDiagnostic('Parametric primitive', 'success',
+      `${node.name} regenerated at ${detail}`);
+    return true;
   }
 
   // Make an object a mask for a target object/group (or clear with
