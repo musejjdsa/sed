@@ -254,9 +254,10 @@ preferences-dialog {
   }
 }
 
-/* Menu bar (menu-bar.js): titles in the top bar, dropdown panels
-   themed from the same tokens. */
-.menu-bar {
+/* Menu bar (menu-bar.js) + outliner context menu
+   (scene-outliner.js): dropdown panels themed from the same
+   tokens. */
+.menu-bar, .outliner-context-menu {
   display: flex;
   gap: 2px;
   align-items: center;
@@ -877,6 +878,18 @@ diagnostics-panel {
   & .outliner-ghost { opacity: 0.72; }
   & .outliner-off { opacity: 0.45; }
 
+  /* Inline rename editor replaces the row button in place. */
+  & .outliner-rename {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-left: calc(8px + var(--depth) * 18px);
+
+    & sed-input { flex: 1; min-width: 0; }
+  }
+
   & .outliner-row {
     width: 100%;
     --sed-row-indent: calc(8px + var(--depth) * 18px);
@@ -911,6 +924,21 @@ diagnostics-panel {
   & .group-swatch {
     background: repeating-linear-gradient(
       45deg, var(--muted) 0 2px, transparent 2px 5px);
+  }
+}
+
+/* Outliner context menu: fixed at the cursor, clamped to the
+   viewport by scene-outliner.js; submenu flips left near the
+   right edge. Panel/item styling comes from the menu rules. */
+.outliner-context-menu {
+  & .outliner-context-panel {
+    position: fixed;
+    z-index: 60;
+  }
+
+  & .submenu-left .menu-subpanel {
+    left: auto;
+    right: calc(100% + 2px);
   }
 }
 

@@ -353,7 +353,11 @@ export class InspectorPanel extends HTMLElement {
       : '';
     this.innerHTML = `
       <h2>Inspector</h2>
-      <p class="inspector-name">${escapeHtml(node.name)} <span class="kind">${escapeHtml(node.kind)}</span></p>
+      <label class="field">
+        <span>Name <span class="kind">${escapeHtml(node.kind)}</span></span>
+        <sed-input type="text" data-node-name data-focus-key="node-name"
+          aria-label="Name" value="${escapeHtml(node.name)}"></sed-input>
+      </label>
       ${node.kind === 'reference' ? '' : materialLine()}
       <label class="field">
         <span>Visibility${effectiveVisibility(scene, node.id) !== nodeVisibility(node)
@@ -412,6 +416,12 @@ export class InspectorPanel extends HTMLElement {
     });
     this.querySelector('[data-bake-all-masks]')?.addEventListener('click', () => {
       store.bakeAllMasks(node.id);
+    });
+    this.querySelector('[data-node-name]')?.addEventListener('change', (event) => {
+      // Store trims/refuses empty; show the resulting name either
+      // way (success may have trimmed, refusal reverts).
+      store.renameNode(node.id, event.target.value);
+      event.target.value = store.scene.nodes[node.id]?.name ?? '';
     });
     this.querySelector('[data-visibility]')?.addEventListener('change', (event) => {
       store.setVisibility(node.id, event.target.value);

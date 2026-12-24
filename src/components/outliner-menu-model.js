@@ -1,0 +1,59 @@
+// Pure model for the outliner right-click context menu
+// (scene-outliner.js renders it). Keeping structure + clamping
+// here makes it unit-testable without a DOM, like menu-model.js.
+//
+// Item shape matches menu-model.js: { id, label, shortcut?,
+// disabled?, checked?, kind?: 'radio', submenu?: [items] };
+// separator: { separator: true }.
+
+import { VISIBILITY_LABELS } from '../model/visibility.js';
+
+// state: { selectionCount, rootCount, hasGroup, canMergeWeld,
+//          visibility, siblingIndex, siblingCount } — visibility
+// is the right-clicked row's own state, checked in the submenu.
+// Merge & Weld appears only when applicable; Group/Ungroup only
+// when they can act (group -> Ungroup, multi-selected -> Group).
+// Reorder is sibling order within the parent only (no layers);
+// Move Up/Bring to Front disable at the top, Down/Back at the end.
+export const buildOutlinerContextMenu = (state) => {
+  const item = (id, label, extra = {}) => ({ id, label, ...extra });
+  const items = [
+    item('rename', 'Rename', { shortcut: 'F2' }),
+    item('duplicate', 'Duplicate', { shortcut: 'Ctrl+D' }),
+    item('delete', 'Delete', { shortcut: 'Del' }),
+    { separator: true },
+  ];
+  if (state.rootCount >= 2) {
+    items.push(item('group', 'Group', { shortcut: 'Ctrl+G' }));
+  }
+  if (state.hasGroup) {
+    items.push(item('ungroup', 'Ungroup', { shortcut: 'Ctrl+Shift+G' }));
+  }
+  if (state.rootCount >= 2 || state.hasGroup) items.push({ separator: true });
+  items.push(item('frame', 'Frame Selection', { shortcut: 'F' }));
+  items.push(item('visibility', 'Visibility', {
+    submenu: ['on', 'ghost', 'off'].map((value) => item(
+      `visibility-${value}`,
+      VISIBILITY_LABELS[value],
+      { kind: 'radio', checked: state.visibility === value },
+    )),
+  }));
+  const atTop = !(state.siblingIndex > 0);
+  const atBottom = !(state.siblingIndex < (state.siblingCount ?? 1) - 1);
+  items.push({ separator: true });
+  items.push(item('move-up', 'Move Up', { disabled: atTop }));
+  items.push(item('move-down', 'Move Down', { disabled: atBottom }));
+  items.push(item('bring-to-front', 'Bring to Front', { disabled: atTop }));
+  items.push(item('send-to-back', 'Send to Back', { disabled: atBottom }));
+  if (state.canMergeWeld) {
+    items.push({ separator: true });
+    items.push(item('merge-weld', 'Merge & Weld'));
+  }
+  return items;
+};
+
+// Clamp a fixed-position panel inside the viewport (8px margin).
+export const clampMenuPosition = (x, y, width, height, viewport) => ({
+  left: Math.max(8, Math.min(x, viewport.width - width - 8)),
+  top: Math.max(8, Math.min(y, viewport.height - height - 8)),
+});
