@@ -1,4 +1,4 @@
-# SED — Basic-minimum feature TODO
+# SED — Basic-minimum feature to-do list
 
 Surveyed with Sampson 2026-12-24. Ordered roughly by priority. Nothing here is
 approved to build until Sampson explicitly asks for that item.
