@@ -54,7 +54,11 @@ export const buildMenus = (state) => [
       item('new-scene', 'New Scene'),
       sep(),
       item('import-scene', 'Import…'),
-      item('export-scene', 'Export…'),
+      item('export-scene', 'Export JSON…'),
+      // Binary glTF for other tools (Blender/Unity/web viewers):
+      // visible raw objects only, references excluded — see
+      // src/model/gltf-export.js for the exact rules.
+      item('export-glb', 'Export GLB…'),
     ],
   },
   {
