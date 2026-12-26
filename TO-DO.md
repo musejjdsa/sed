@@ -271,6 +271,11 @@ the rest in the order proposed.
   cursor model in cursor.js (crosshair cleave/marquee, ew-resize
   inset, grab hover/pivot/arrow/gizmo/Space, nwse-resize Scale
   handles, grabbing drags), tests in tests/cursor.test.js.
-- 6. Status-bar contextual tool hints.
+- ~~6. Status-bar contextual tool hints.~~ Done in v1.53.0:
+  persistent one-line hint at the right of the status bar
+  (current tool + main modifier; armed cleave/inset > gizmo >
+  mode, isolation appends Alt+I exit), transient messages keep
+  the left. Pure model in status-hint-model.js, tests in
+  tests/status-hint.test.js.
 - 7. Outliner filter/search box.
 - 8. Empty-scene starter prompt in the perspective pane.
