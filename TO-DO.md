@@ -34,8 +34,9 @@ approved to build until Sampson explicitly asks for that item.
   (⧉ ×N) + tooltip count. Export/import/autosave/undo preserve
   sharing identity (meshId); legacy scenes migrate to unique meshes.~~
 - ~~Divergent operations make the affected node single-user first,
-  reported in status/diagnostics: object cleave, Merge & Weld kept
-  object, mask-bake target, Apply Transforms. Face cleave/extrude/
+  reported in status/diagnostics: object cleave, Merge & Weld and
+  Boolean Union kept object, mask-bake target, Apply Transforms.
+  Face cleave/extrude/
   inset/flip/segments propagate like any other edit.~~
 
 ## 4. Export / import interchange
@@ -97,3 +98,16 @@ approved to build until Sampson explicitly asks for that item.
   through); shared-vertex meetings excluded (vertex snap); parallel/
   collinear never snap; Alt press/release re-snaps live; Alt+left
   cleaves instead of panning while armed.~~
+
+## Boolean Union — done in v1.39.0
+- ~~Union selected objects/groups (Edit/Model menu + inspector
+  button, Object mode) into the first object via sequential BSP
+  CSG: internal faces removed, intersection edges added, disjoint
+  solids stay as separate shells, contained solids absorbed,
+  face materials preserved per source face, instances made
+  single-user first, masks retarget/clear like Merge & Weld, one
+  undo, volume before/after in status/diagnostics.~~
+- ~~Single joined object with intersecting shells (Merge & Weld
+  of overlapping objects) self-cleans by unioning its shells;
+  open / non-manifold / self-intersecting-single-shell sources
+  refused with the reason, scene untouched.~~

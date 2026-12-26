@@ -51,6 +51,7 @@ export const buildMenus = (state) => [
         shortcut: 'Ctrl+Shift+G', disabled: !(state.canUngroup ?? state.singleGroup),
       }),
       item('merge-weld', 'Merge & Weld', { disabled: !state.canMergeWeld }),
+      item('union', 'Boolean Union', { disabled: !state.canUnion }),
     ],
   },
   {
@@ -83,6 +84,7 @@ export const buildMenus = (state) => [
       }),
       sep(),
       item('bake-mask', 'Bake Mask', { disabled: !state.canBakeMask }),
+      item('boolean-union', 'Boolean Union', { disabled: !state.canUnion }),
       sep(),
       // Bake local position/rotation into geometry (scale is
       // already baked by the inspector/gizmo, so no Scale item).
@@ -206,6 +208,7 @@ export const menuStateFromStore = (store) => {
       (id) => store.scene.nodes[id]?.kind === 'group',
     ),
     canMergeWeld: store.mode === 'object' && store.mergeableObjectCount() > 0,
+    canUnion: store.canUnionSelected(),
     canMakeSingleUser: store.canMakeSingleUser(),
     deleteLabel: DELETE_LABELS[store.mode] ?? 'Delete',
     cleaveArmed: store.cleaveArmed,

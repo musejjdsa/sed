@@ -1,7 +1,9 @@
-// Boolean difference (target MINUS mask volumes) for mask rendering,
-// via a classic BSP-tree CSG (the algorithm from the csg.js lineage,
-// reimplemented here over plain [x,y,z] arrays — no dependency, pure
-// model layer, unit-tested in tests/csg.test.js).
+// Boolean difference (target MINUS mask volumes, for mask
+// rendering) and boolean union (several solids as one, for the
+// Union command), via a classic BSP-tree CSG (the algorithm from
+// the csg.js lineage, reimplemented here over plain [x,y,z]
+// arrays — no dependency, pure model layer, unit-tested in
+// tests/csg.test.js and tests/union.test.js).
 //
 // Input meshes are { vertices, faces } already transformed into a
 // common (world) space by the caller. The result is render-ready:
@@ -15,7 +17,8 @@
 // Rendering recomputes this from the live transforms on every
 // rebuild and never modifies the model meshes; meshFromTriangles
 // below converts a result back into an editable mesh for Bake Mask
-// (src/model/scene-model.js), the one place a cut becomes permanent.
+// and Union (src/model/scene-model.js), the places a boolean
+// becomes permanent.
 
 const EPSILON = 1e-5;
 const COPLANAR = 0;
@@ -207,6 +210,27 @@ const subtractPolygons = (aPolygons, bPolygons) => {
   a.build(b.allPolygons());
   a.invert();
   return { polygons: a.allPolygons(), maskBsp: b };
+};
+
+// a UNION b, as a polygon list. Inputs are consumed
+// (flipped/clipped). Both soups are orientation-normalized first,
+// for the same reason as subtraction: BSP inside/outside is
+// defined by winding. Each side keeps the parts of its surface
+// outside the other solid, so internal faces where the solids
+// overlap (or one contains the other) drop out and the surviving
+// pieces meet along the intersection curves. Polygon faceIndex /
+// materialId ride through every split, so source materials
+// survive onto the union surface.
+const unionPolygons = (aPolygons, bPolygons) => {
+  const a = new Node(orientPolygonsOutward(aPolygons));
+  const b = new Node(orientPolygonsOutward(bPolygons));
+  a.clipTo(b);
+  b.clipTo(a);
+  b.invert();
+  b.clipTo(a);
+  b.invert();
+  a.build(b.allPolygons());
+  return a.allPolygons();
 };
 
 // Mesh faces become CSG polygons as-is (quads stay quads — far fewer
@@ -480,6 +504,22 @@ const stitchTJunctions = (vertices, faces, faceMaterials = []) => {
   return { faces: keptFaces, faceMaterials: keptMaterials };
 };
 
+const polygonsToTriangles = (polygons) => {
+  const triangles = [];
+  for (const polygon of polygons) {
+    for (let i = 1; i + 1 < polygon.vertices.length; i += 1) {
+      triangles.push({
+        points: [polygon.vertices[0], polygon.vertices[i], polygon.vertices[i + 1]]
+          .map(clonePoint),
+        normal: [...polygon.plane.normal],
+        faceIndex: polygon.faceIndex,
+        materialId: polygon.materialId ?? null,
+      });
+    }
+  }
+  return triangles;
+};
+
 // target mesh minus every mask mesh, all in a common space.
 export const subtractMeshes = (target, masks) => {
   let polygons = meshToPolygons(target);
@@ -496,21 +536,49 @@ export const subtractMeshes = (target, masks) => {
     polygons = result.polygons;
     edges = edges.flatMap((seg) => clipSegmentOutside(seg, result.maskBsp));
   }
-  const triangles = [];
-  for (const polygon of polygons) {
-    for (let i = 1; i + 1 < polygon.vertices.length; i += 1) {
-      triangles.push({
-        points: [polygon.vertices[0], polygon.vertices[i], polygon.vertices[i + 1]]
-          .map(clonePoint),
-        normal: [...polygon.plane.normal],
-        faceIndex: polygon.faceIndex,
-        materialId: polygon.materialId ?? null,
-      });
-    }
-  }
+  const triangles = polygonsToTriangles(polygons);
   return {
     triangles,
     edges: polygons.length ? mergeCollinearSegments(edges) : [],
+    volume: triangles.reduce((sum, t) => sum + triangleVolume(t.points), 0),
+  };
+};
+
+// Every mesh unioned into one solid, sequentially, all in a
+// common space. Each input is one closed solid (the caller splits
+// multi-shell objects into their shells first); faceMaterials on
+// the inputs carry onto the result surface. Disjoint solids stay
+// as separate shells in the one result — their polygons pass
+// through unsplit when the bounds miss entirely. Returns
+// { triangles, volume } like subtractMeshes (no edge list: the
+// editable mesh welded from the triangles carries its own edges,
+// intersection curves included).
+export const unionMeshes = (meshes) => {
+  const solids = (meshes ?? []).filter((mesh) => mesh?.faces?.length);
+  if (!solids.length) return { triangles: [], volume: 0 };
+  let polygons = orientPolygonsOutward(meshToPolygons(solids[0]));
+  for (const mesh of solids.slice(1)) {
+    const next = orientPolygonsOutward(meshToPolygons(mesh));
+    if (!next.length) continue;
+    if (!polygons.length) {
+      polygons = next;
+      continue;
+    }
+    // Bounds that miss entirely: nothing to resolve, keep both
+    // shells exactly as they are (no BSP plane splitting).
+    const resultBox = bboxOfPoints(polygons.flatMap((p) => p.vertices));
+    const nextBox = bboxOfPoints(next.flatMap((p) => p.vertices));
+    const disjoint = [0, 1, 2].some(
+      (axis) => resultBox.max[axis] < nextBox.min[axis]
+        || nextBox.max[axis] < resultBox.min[axis],
+    );
+    polygons = disjoint
+      ? polygons.concat(next)
+      : unionPolygons(polygons, next);
+  }
+  const triangles = polygonsToTriangles(polygons);
+  return {
+    triangles,
     volume: triangles.reduce((sum, t) => sum + triangleVolume(t.points), 0),
   };
 };

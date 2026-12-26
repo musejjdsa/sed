@@ -24,6 +24,7 @@ import {
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
   targetsBoundsWorld,
   bakeMask, bakeAllMasks, isMask, mergeAndWeld, activeVertexObjectIds,
+  unionObjects, unionObjectIds,
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
   planeCrossesObjects, worldMatrix, normalizeNodeSelection,
   applyTransforms, applyTransformsWouldChange, flipSceneFaces,
@@ -1390,6 +1391,92 @@ export class Store extends EventTarget {
         + `${weldedLabel}, removed ${plural(result.removedFaces, 'face')}`
       : `Welded ${result.name}: ${weldedLabel}, `
         + `removed ${plural(result.removedFaces, 'face')}`)
+      + (notes.length ? ` (${notes.join('; ')})` : ''));
+    return result;
+  }
+
+  // Objects a Boolean Union would consume (groups expanded,
+  // Ghost/Off included, reference planes skipped) — drives the
+  // menu/inspector enabled state. One object counts: Union
+  // self-cleans a joined object holding intersecting shells, and
+  // explains itself when there is nothing to do.
+  unionableObjectCount() {
+    return unionObjectIds(this.scene, this.selection.nodes).length;
+  }
+
+  canUnionSelected() {
+    return this.mode === 'object' && this.unionableObjectCount() > 0;
+  }
+
+  // Boolean Union: selected objects/groups become one solid in
+  // the first object — internal faces where solids overlap drop
+  // out, intersection edges appear, disjoint solids stay as
+  // separate shells of the result. A single joined object with
+  // intersecting shells self-cleans the same way. Open /
+  // non-manifold / self-intersecting-single-shell sources are
+  // refused with the reason, scene untouched. One undo step;
+  // selection lands on the result.
+  unionSelected() {
+    if (this.mode !== 'object') {
+      this.setStatus('Boolean Union works in Object mode');
+      this.recordDiagnostic('Boolean Union', 'refused',
+        `works in Object mode, not ${this.mode} mode`);
+      return null;
+    }
+    if (!this.unionableObjectCount()) {
+      this.setStatus('Select at least one object or group first, then Union');
+      this.recordDiagnostic('Boolean Union', 'refused', 'nothing selected');
+      return null;
+    }
+    const before = serializeScene(this.scene);
+    const snapshot = JSON.parse(JSON.stringify(this.scene));
+    let result;
+    try {
+      result = unionObjects(this.scene, this.selection.nodes);
+    } catch (error) {
+      // Model computes before mutating, but never leave a
+      // half-absorbed scene behind if something throws anyway.
+      this.scene = syncSharedMeshes(snapshot);
+      this.pruneSelection();
+      this.emit('scene');
+      this.emit('selection');
+      this.setStatus(`Boolean Union failed: ${error.message} — scene untouched`);
+      this.recordDiagnostic('Boolean Union', 'failed', error.message);
+      return null;
+    }
+    const volume = (value) => `${Math.round(value * 1000) / 1000} m³`;
+    if (!result.changed) {
+      this.setStatus(result.reason);
+      this.recordDiagnostic('Boolean Union',
+        result.outcome === 'info' ? 'info' : result.outcome,
+        result.reason);
+      return result;
+    }
+    this.recordDiagnostic('Boolean Union', 'success',
+      `unioned ${result.unionObjects} object(s) / ${result.shells} shell(s) `
+      + `into ${result.name}; volume ${volume(result.volumeBefore)} `
+      + `-> ${volume(result.volumeAfter)}`
+      + (result.madeSingleUser.length
+        ? `; made single user: ${result.madeSingleUser.join(', ')}` : ''));
+    this.commitSnapshot(before);
+    this.selectNodes([result.id]);
+    const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+    const notes = [];
+    if (result.clearedMaskIds.length) notes.push('mask assignment cleared');
+    if (result.retargetedMaskIds.length) {
+      notes.push(`${plural(result.retargetedMaskIds.length, 'mask')} retargeted`);
+    }
+    if (result.skippedIds.length) {
+      notes.push(`${plural(result.skippedIds.length, 'reference plane')} skipped`);
+    }
+    if (result.madeSingleUser.length) {
+      notes.push(`made single user: ${result.madeSingleUser.join(', ')}`);
+    }
+    this.setStatus((result.unionObjects > 1
+      ? `Unioned ${plural(result.unionObjects, 'object')} into ${result.name}`
+      : `Unioned ${plural(result.shells, 'shell')} in ${result.name}`)
+      + ` (volume ${volume(result.volumeBefore)}`
+      + ` → ${volume(result.volumeAfter)})`
       + (notes.length ? ` (${notes.join('; ')})` : ''));
     return result;
   }
