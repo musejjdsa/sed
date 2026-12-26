@@ -2069,7 +2069,12 @@ const cleanSolidMesh = (mesh) => {
     if (!shellSelfIntersects(mesh, allFaces)) return null;
     inputs = [mesh, mesh];
   }
-  const result = unionMeshes(inputs);
+  let result;
+  try {
+    result = unionMeshes(inputs);
+  } catch {
+    return null; // too complex to clean; caller falls back as-is
+  }
   if (!result.triangles.length || Math.abs(result.volume) <= 1e-9) {
     return null;
   }
@@ -2726,7 +2731,14 @@ export const unionObjects = (scene, ids) => {
   // Sequential BSP union in world space, then weld the triangle
   // soup back into shared-vertex topology (intersection curves
   // become real edges) and validate before committing to it.
-  const result = unionMeshes(shells.map((shell) => shell.mesh));
+  // Nothing has mutated yet, so a CSG failure (split budget)
+  // refuses cleanly instead of crashing.
+  let result;
+  try {
+    result = unionMeshes(shells.map((shell) => shell.mesh));
+  } catch (error) {
+    return refuse(error.message, 'failed');
+  }
   const welded = meshFromTriangles(result.triangles);
   const check = analyzeSolidMesh(welded);
   const volumeAfter = Math.abs(signedVolume(welded));

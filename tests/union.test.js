@@ -14,7 +14,8 @@ import {
   createBoxMesh, isWatertight, signedVolume,
 } from '../src/model/mesh-data.js';
 import {
-  addBox, addPlane, addReference, createScene, duplicateLinkedNode,
+  addBox, addPlane, addReference, createScene, deserializeScene,
+  duplicateLinkedNode,
   groupNodes, instanceCount, mergeAndWeld, serializeScene, unionObjects,
 } from '../src/model/scene-model.js';
 
@@ -364,4 +365,37 @@ test('menus + inspector wiring', () => {
     new URL('../src/components/modeler-app.js', import.meta.url), 'utf8',
   );
   assert.match(app, /'boolean-union': \(\) => store\.unionSelected\(\)/);
+});
+
+test('Group 3 flush boxes union (near-coplanar regression)', () => {
+  // Sampson's scene: five boxes modelled flush around a centre,
+  // touching faces ~0.8mm off exact coplanar. Union used to
+  // crash (degenerate split piece, null plane) and, with that
+  // fixed, hang in BSP sliver splitting. Cross-mesh coordinate
+  // snapping makes the intended-coincident planes exact.
+  const data = JSON.parse(readFileSync(
+    new URL('./fixtures/union-group3.json', import.meta.url), 'utf8',
+  ));
+  const scene = deserializeScene(data);
+  const result = unionObjects(scene, ['n74']);
+  assert.equal(result.outcome, 'unioned');
+  assert.equal(result.changed, true);
+  assert.equal(result.unionObjects, 5);
+  assert.equal(result.removedIds.length, 4);
+  assert.ok(close(result.volumeBefore, 12.404, 1e-3));
+  assert.ok(close(result.volumeAfter, 12.404, 1e-3));
+  const keep = scene.nodes[result.id];
+  assert.ok(keep);
+  assert.ok(isWatertight(keep.mesh));
+  assert.ok(close(Math.abs(signedVolume(keep.mesh)), 12.404, 1e-3));
+});
+
+test('unionMeshes: boxes offset by a fraction of a millimetre', () => {
+  const result = unionMeshes([
+    createBoxMesh(2, 2, 2),
+    shifted(createBoxMesh(2, 2, 2), [1, 0.0008, 0]),
+  ]);
+  assert.ok(close(result.volume, 12, 1e-3));
+  const mesh = meshFromTriangles(result.triangles);
+  assert.ok(isWatertight(mesh));
 });
