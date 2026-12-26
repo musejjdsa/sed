@@ -177,6 +177,7 @@ export const buildMenus = (state) => [
     label: 'View',
     items: [
       item('frame', 'Frame Selection', { shortcut: 'F' }),
+      item('command-palette', 'Command Palette', { shortcut: 'Ctrl+K' }),
       // Isolated view: only the selection (group descendants /
       // element owners) renders and picks, framed in the active
       // pane; exit restores the pre-isolation cameras/layout.
