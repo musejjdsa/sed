@@ -3,7 +3,7 @@
 // keep the old one for undo snapshots.
 
 import {
-  cloneMesh, faceNormal, isWatertight, signedVolume,
+  cloneMesh, faceNormal, isWatertight, signedVolume, triangulatePolygon,
 } from './mesh-data.js';
 
 // --- Snapping ---------------------------------------------------------------
@@ -792,6 +792,34 @@ const cleanupSurfaceArea = (mesh) => mesh.faces.reduce(
   (sum, face) => sum + cleanupFaceArea(mesh, face), 0,
 );
 
+// A merged ring may be concave (fine — rendering ear-clips it),
+// but it must be a simple polygon whose triangulated area is the
+// ring's own area, every triangle winding with the ring. A
+// self-intersecting ring fails this and the merge refuses,
+// instead of creating a face no fill can draw correctly.
+const cleanupRingTriangulates = (mesh, ring) => {
+  const points = ring.map((vi) => mesh.vertices[vi]);
+  const ringArea = cleanupFaceArea(mesh, ring);
+  if (!(ringArea > 0)) return false;
+  const normal = [0, 0, 0];
+  ring.forEach((vi, i) => {
+    const p = mesh.vertices[vi];
+    const q = mesh.vertices[ring[(i + 1) % ring.length]];
+    normal[0] += (p[1] - q[1]) * (p[2] + q[2]);
+    normal[1] += (p[2] - q[2]) * (p[0] + q[0]);
+    normal[2] += (p[0] - q[0]) * (p[1] + q[1]);
+  });
+  let triangulatedArea = 0;
+  for (const triangle of triangulatePolygon(points)) {
+    const [a, b, c] = triangle.map((i) => points[i]);
+    const triNormal = cleanupCross(cleanupSub(b, a), cleanupSub(c, a));
+    if (cleanupDot(triNormal, normal) < 0) return false;
+    triangulatedArea += cleanupLength(triNormal) / 2;
+  }
+  return Math.abs(triangulatedArea - ringArea)
+    <= 1e-7 * Math.max(1, ringArea);
+};
+
 const cleanupUsedBounds = (mesh) => {
   const used = cleanupUsedVertices(mesh);
   const points = [...used].map((vi) => mesh.vertices[vi]);
@@ -1087,6 +1115,7 @@ const cleanupPlanarVertexDissolve = (mesh, vertex, defaultMaterialId, {
   );
   const areaTolerance = 1e-7 * Math.max(1, Math.abs(facesArea));
   if (Math.abs(ringArea - facesArea) > areaTolerance) return false;
+  if (!cleanupRingTriangulates(mesh, ring)) return false;
   const before = cleanupEdgeCounts(mesh);
   const keepMaterial = faces
     .map((faceIndex) => mesh.faceMaterials?.[faceIndex] ?? null)
@@ -1133,7 +1162,9 @@ const cleanupSeamDissolve = (mesh, a, b, defaultMaterialId, {
   if (!cleanupFacesCoplanar(mesh, first, second, extent, cache)) return false;
   const before = cleanupEdgeCounts(mesh);
   const trial = cloneMesh(mesh);
-  if (dissolveEdgeInPlace(trial, a, b) === null) return false;
+  const mergedFace = dissolveEdgeInPlace(trial, a, b);
+  if (mergedFace === null) return false;
+  if (!cleanupRingTriangulates(trial, trial.faces[mergedFace])) return false;
   if (cleanupIncidenceWorsened(before, cleanupEdgeCounts(trial))) {
     return false;
   }
