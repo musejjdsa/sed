@@ -12,7 +12,8 @@
 import {
   createStarterScene, addBox, addSphere, addCylinder, addPlane,
   addCircle, addReference,
-  groupNodes, ungroupNode, duplicateNode, duplicateLinkedNode,
+  groupNodes, ungroupNode, planReparent, reparentNodes,
+  duplicateNode, duplicateLinkedNode,
   makeSingleUser, instanceCount, isInstance, syncSharedMeshes,
   captureSharedMeshState, deleteNode,
   translateNodeWorld, serializeScene, deserializeScene,
@@ -446,6 +447,85 @@ export class Store extends EventTarget {
       `${node.name} (${node.kind}) ${where}: sibling `
       + `${order.index + 1} -> ${target + 1} of ${order.count}`);
     return true;
+  }
+
+  // Reparent nodes (outliner drag-and-drop, context-menu Move to
+  // Group / Move to Root): into a group, out to the root, or
+  // between siblings (parent + insertion index). World transforms
+  // are preserved by the model; one undo step; selection lands on
+  // the moved nodes. Invalid destinations (own descendant, itself)
+  // and no-op landings refuse with status + diagnostic and leave
+  // history untouched. Returns the plan (ok/changed/reason).
+  moveNodesToParent(ids, parentId = null, index = null) {
+    const plan = planReparent(this.scene, ids, parentId, index);
+    const names = plan.ids.map((id) => this.scene.nodes[id]?.name ?? id);
+    const destinationName = parentId
+      ? this.scene.nodes[parentId]?.name ?? parentId
+      : 'root';
+    if (!plan.ok) {
+      this.setStatus(`Move refused — ${plan.reason}`);
+      this.recordDiagnostic('Move to group', 'refused',
+        `${names.join(', ')} -> ${destinationName}: ${plan.reason}`);
+      return plan;
+    }
+    if (!plan.changed) {
+      this.setStatus(names.length === 1
+        ? `${names[0]} is already there`
+        : 'Already there');
+      return plan;
+    }
+    const result = this.mutate((scene) => (
+      reparentNodes(scene, plan.ids, parentId, index)
+    ));
+    this.selectNodes(result.ids);
+    const subject = names.length === 1
+      ? names[0]
+      : `${names.length} items`;
+    this.setStatus(parentId
+      ? `Moved ${subject} into ${destinationName}`
+      : `Moved ${subject} to root`);
+    this.recordDiagnostic('Move to group', 'success',
+      `${names.join(', ')} -> ${destinationName}`
+      + (index === null || index === undefined
+        ? '' : ` at position ${result.adjustedIndex + 1}`));
+    return result;
+  }
+
+  // Context-menu Move to Group targets for the current selection:
+  // every group, with the selection's current parent checked (when
+  // they share one) and cycle destinations (a selected group or
+  // its descendant) disabled. Labels carry the ancestor path so
+  // duplicate group names stay distinguishable.
+  moveToGroupTargets() {
+    const ids = normalizeNodeSelection(this.scene, this.selection.nodes);
+    const parents = new Set(ids.map((id) => parentOf(this.scene, id)));
+    const currentParent = parents.size === 1 ? [...parents][0] : undefined;
+    const pathOf = (id) => {
+      const names = [this.scene.nodes[id].name];
+      let parent = parentOf(this.scene, id);
+      const seen = new Set([id]);
+      while (parent && !seen.has(parent)) {
+        seen.add(parent);
+        names.unshift(this.scene.nodes[parent].name);
+        parent = parentOf(this.scene, parent);
+      }
+      return names.join(' / ');
+    };
+    return Object.values(this.scene.nodes)
+      .filter((node) => node.kind === 'group')
+      .map((node) => ({
+        id: node.id,
+        label: pathOf(node.id),
+        checked: currentParent === node.id,
+        disabled: !planReparent(this.scene, ids, node.id).ok
+          || currentParent === node.id,
+      }));
+  }
+
+  canMoveSelectionToRoot() {
+    const ids = normalizeNodeSelection(this.scene, this.selection.nodes);
+    return ids.length > 0
+      && ids.some((id) => parentOf(this.scene, id) !== null);
   }
 
   setSpotlightGrid(enabled) {

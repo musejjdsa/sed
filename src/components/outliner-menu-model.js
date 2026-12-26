@@ -11,7 +11,8 @@ import { VISIBILITY_LABELS } from '../model/visibility.js';
 // state: { selectionCount, rootCount, hasGroup, canMergeWeld,
 //          canMakeSingleUser, visibility, siblingIndex,
 //          siblingCount, isGroup, groupCollapsed, hasAnyGroup,
-//          anyGroupCollapsed, anyGroupExpanded } — visibility
+//          anyGroupCollapsed, anyGroupExpanded, moveTargets,
+//          canMoveToRoot } — visibility
 // is the right-clicked row's own state, checked in the submenu.
 // Merge & Weld appears only when applicable; Group/Ungroup only
 // when they can act (group -> Ungroup, multi-selected -> Group).
@@ -35,6 +36,26 @@ export const buildOutlinerContextMenu = (state) => {
     items.push(item('ungroup', 'Ungroup', { shortcut: 'Ctrl+Shift+G' }));
   }
   if (state.rootCount >= 2 || state.hasGroup) items.push({ separator: true });
+  // Keyboard alternative to outliner drag-and-drop: Move to
+  // Group lists every group (current parent checked, cycle
+  // destinations disabled — store.moveToGroupTargets), Move to
+  // Root lifts the selection out of its group(s).
+  const moveTargets = state.moveTargets ?? [];
+  items.push(item('move-to-group', 'Move to Group', {
+    disabled: !moveTargets.some((target) => !target.disabled),
+    submenu: moveTargets.map((target) => item(
+      `move-to-group:${target.id}`,
+      target.label,
+      {
+        kind: 'radio',
+        checked: Boolean(target.checked),
+        disabled: Boolean(target.disabled),
+      },
+    )),
+  }));
+  items.push(item('move-to-root', 'Move to Root', {
+    disabled: !state.canMoveToRoot,
+  }));
   items.push(item('frame', 'Frame Selection', { shortcut: 'F' }));
   items.push(item('visibility', 'Visibility', {
     submenu: ['on', 'ghost', 'off'].map((value) => item(
