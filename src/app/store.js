@@ -56,6 +56,9 @@ import {
   planDistributeInView,
 } from '../model/align.js';
 import { normalizePivot } from '../model/pivot.js';
+import {
+  addCreatedToIsolation, createIsolation, isolatedNodeIds,
+} from '../model/isolation.js';
 import { parseLengthToMetres, formatMetres } from '../model/units.js';
 import {
   invert, transformDirection, transformPoint,
@@ -133,6 +136,12 @@ export class Store extends EventTarget {
     // layout). Display only — scene hierarchy is untouched.
     // On by default.
     this.nestInstancesInOutliner = true;
+    // Isolated view (View > Isolate Selection, Alt+I): null, or
+    // { rootIds, label } from model/isolation.js. Editor state
+    // only — never scene JSON/autosave/layout. modeler-app owns
+    // the pre-isolation pane-camera/layout snapshot and restores
+    // it when this returns to null.
+    this.isolation = null;
     // Set by modeler-app: () => [perspective-camera descriptors]
     // for every Perspective pane, so ortho panes can draw their
     // position/frustum. Null in standalone/test use.
@@ -331,6 +340,73 @@ export class Store extends EventTarget {
     if (value === this.nestInstancesInOutliner) return;
     this.nestInstancesInOutliner = value;
     this.emit('outliner');
+  }
+
+  // --- isolated view ----------------------------------------------------------
+  // Everything except the isolated roots' subtrees vanishes from
+  // render + viewport picking in every pane (outliner/inspector
+  // still reach the whole scene). The set is fixed at entry:
+  // selection changes do not widen it — Re-isolate Selection
+  // replaces it, Exit Isolation (Alt+I / banner / Escape) ends
+  // it. Nodes created while isolated join the set (mutate diff).
+  canIsolateSelection() {
+    return Boolean(createIsolation(this.scene, this.selection));
+  }
+
+  isolatedNodeIdSet() {
+    return isolatedNodeIds(this.scene, this.isolation);
+  }
+
+  isNodeIsolatedVisible(id) {
+    return !this.isolation || this.isolatedNodeIdSet().has(id);
+  }
+
+  // Enter, or re-isolate the current selection when already
+  // isolated (the app keeps the original camera snapshot then,
+  // so exit still returns to the pre-isolation view).
+  enterIsolation() {
+    const next = createIsolation(this.scene, this.selection);
+    if (!next) {
+      this.setStatus('Isolate refused — select an object, group or face first');
+      this.recordDiagnostic('Isolate selection', 'refused',
+        'nothing selected');
+      return false;
+    }
+    const reisolating = Boolean(this.isolation);
+    this.isolation = next;
+    this.emit('isolation');
+    this.setStatus(
+      `${reisolating ? 'Re-isolated' : 'Isolated'} ${next.label}`
+      + ' — Alt+I or Exit Isolation to return',
+    );
+    this.recordDiagnostic('Isolate selection', 'success',
+      `${reisolating ? 're-isolated' : 'isolated'} ${next.label}`);
+    return true;
+  }
+
+  exitIsolation() {
+    if (!this.isolation) return false;
+    const { label } = this.isolation;
+    this.isolation = null;
+    // modeler-app restores the snapshot on this emit.
+    this.emit('isolation');
+    this.setStatus(`Exited isolation (${label}) — previous view restored`);
+    this.recordDiagnostic('Isolate selection', 'success',
+      `exited isolation (${label})`);
+    return true;
+  }
+
+  toggleIsolation() {
+    return this.isolation ? this.exitIsolation() : this.enterIsolation();
+  }
+
+  // New/Import replace the scene wholesale: isolation ends (the
+  // app restores the pre-isolation cameras on the emit, then the
+  // new/import framing runs). Silent — those actions set status.
+  clearIsolationForSceneReplace() {
+    if (!this.isolation) return;
+    this.isolation = null;
+    this.emit('isolation');
   }
 
   setGridSettings(patch) {
@@ -1216,8 +1292,10 @@ export class Store extends EventTarget {
     if (this.insetArmed) this.cancelInset();
     if (this.faceArrowDrag) this.cancelFaceArrowDrag();
     if (!this.undoStack.length) return;
+    const beforeIds = new Set(Object.keys(this.scene.nodes));
     this.redoStack.push(serializeScene(this.scene));
     this.scene = deserializeScene(this.undoStack.pop());
+    this.joinCreatedToIsolation(beforeIds);
     this.pruneMaterialSelection();
     this.pruneSelection();
     this.emit('scene');
@@ -1231,8 +1309,10 @@ export class Store extends EventTarget {
     if (this.insetArmed) this.cancelInset();
     if (this.faceArrowDrag) this.cancelFaceArrowDrag();
     if (!this.redoStack.length) return;
+    const beforeIds = new Set(Object.keys(this.scene.nodes));
     this.undoStack.push(serializeScene(this.scene));
     this.scene = deserializeScene(this.redoStack.pop());
+    this.joinCreatedToIsolation(beforeIds);
     this.pruneMaterialSelection();
     this.pruneSelection();
     this.emit('scene');
@@ -1246,7 +1326,19 @@ export class Store extends EventTarget {
   // throwing mutation restores the exact pre-mutation scene and
   // history, so a refused action (e.g. grouping one item) never
   // leaves a phantom undo step or a half-applied scene.
+  // Nodes an edit/history step created while isolated join the
+  // isolated set, so they do not vanish as they are made.
+  joinCreatedToIsolation(beforeIds) {
+    if (!this.isolation) return;
+    const created = Object.keys(this.scene.nodes)
+      .filter((id) => !beforeIds.has(id));
+    this.isolation = addCreatedToIsolation(
+      this.scene, this.isolation, created,
+    );
+  }
+
   mutate(fn) {
+    const beforeIds = new Set(Object.keys(this.scene.nodes));
     const snapshot = JSON.parse(JSON.stringify(this.scene));
     const sharedBefore = captureSharedMeshState(this.scene);
     const redoStack = this.redoStack;
@@ -1273,6 +1365,7 @@ export class Store extends EventTarget {
     if (repairSummary) {
       this.recordDiagnostic('Hierarchy repair', 'success', repairSummary);
     }
+    this.joinCreatedToIsolation(beforeIds);
     this.pruneSelection();
     this.emit('scene');
     this.emit('selection');
@@ -1311,6 +1404,7 @@ export class Store extends EventTarget {
     this.cancelInset();
     this.cancelFaceArrowDrag();
     this.disarmCleave();
+    this.clearIsolationForSceneReplace();
     this.beginHistory();
     this.scene = createStarterScene();
     ensureSceneMaterials(this.scene);
@@ -2274,7 +2368,12 @@ export class Store extends EventTarget {
       const node = this.scene.nodes[el.nodeId];
       const ring = node?.kind === 'object' ? node.mesh.faces[el.index] : null;
       // Ghost/Off faces pass viewport clicks through; no arrow.
-      if (!ring?.length || effectiveVisibility(this.scene, el.nodeId) !== 'on') return null;
+      // Isolation overrides display: isolated faces show On (and
+      // get the arrow), non-isolated faces have vanished.
+      const displayOn = this.isolation
+        ? this.isNodeIsolatedVisible(el.nodeId)
+        : effectiveVisibility(this.scene, el.nodeId) === 'on';
+      if (!ring?.length || !displayOn) return null;
       const matrix = worldMatrix(this.scene, el.nodeId);
       const dir = transformDirection(matrix, faceNormal(node.mesh, el.index));
       const length = Math.hypot(...dir);
@@ -3311,6 +3410,7 @@ export class Store extends EventTarget {
     const { scene, repairReport } = deserializeSceneWithReport(json);
     const repairSummary = hierarchyRepairSummary(repairReport);
     if (this.insetArmed) this.cancelInset();
+    this.clearIsolationForSceneReplace();
     this.beginHistory();
     this.scene = scene;
     this.pruneMaterialSelection();

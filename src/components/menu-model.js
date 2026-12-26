@@ -173,6 +173,18 @@ export const buildMenus = (state) => [
     label: 'View',
     items: [
       item('frame', 'Frame Selection', { shortcut: 'F' }),
+      // Isolated view: only the selection (group descendants /
+      // element owners) renders and picks, framed in the active
+      // pane; exit restores the pre-isolation cameras/layout.
+      // I is Inset, hence Alt+I.
+      item('toggle-isolation', 'Isolate Selection', {
+        shortcut: 'Alt+I', kind: 'checkbox',
+        checked: Boolean(state.isolated),
+        disabled: !state.isolated && !state.canIsolate,
+      }),
+      item('re-isolate', 'Re-isolate Selection', {
+        disabled: !state.isolated || !state.canIsolate,
+      }),
       sep(),
       item('toggle-normals', 'Normals', {
         kind: 'checkbox', checked: state.showNormals,
@@ -281,6 +293,8 @@ export const menuStateFromStore = (store) => {
     canSetOriginToPivot: store.canSetOriginToPivot(),
     canFlipFaces: store.canFlipFaces(),
     canRecalculateOutside: store.canRecalculateOutside(),
+    isolated: Boolean(store.isolation),
+    canIsolate: store.canIsolateSelection(),
     showNormals: store.showNormals,
     showPerspectiveCamera: Boolean(store.showPerspectiveCamera),
     nestInstancesInOutliner: store.nestInstancesInOutliner !== false,

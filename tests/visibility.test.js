@@ -220,9 +220,10 @@ test('wiring: outliner eye every row, appearance prefs, ghost render path', () =
   assert.match(prefs, /data-ghost-outline-only/);
   assert.match(prefs, /data-ghost-range="edgeOpacity"/);
   const view = source('../src/view/three-view.js');
-  // Ghost kept out of pick meshes, depthWrite off, effective-On picking.
+  // Ghost kept out of pick meshes, depthWrite off, display-On
+  // picking (effective visibility, isolation-overridden).
   assert.match(view, /visibilityGhost/);
-  assert.match(view, /effectiveVisibility\(scene, id\) === 'on'/);
+  assert.match(view, /displayVisibility\(id\) === 'on'/);
   assert.match(view, /depthWrite: false/);
   const inspector = source('../src/components/inspector-panel.js');
   assert.match(inspector, /data-visibility/);

@@ -21,6 +21,9 @@ import {
 import { loadReferenceImageFile } from '../app/reference-image.js';
 import { isRenderMode } from '../view/render-modes.js';
 import { perspectiveCameraDescriptors } from '../view/perspective-camera.js';
+import {
+  restoreCameraRig, snapshotCameraRig,
+} from '../model/isolation.js';
 import { RELEASE_URL, VERSION } from '../version.js';
 
 // Internal key kept from before the rename to SED so saved layouts
@@ -65,6 +68,11 @@ export class ModelerApp extends HTMLElement {
             <!-- large pane appended here -->
           </div>
           <diagnostics-panel></diagnostics-panel>
+          <div class="isolation-banner" data-isolation hidden>
+            <span data-isolation-label></span>
+            <sed-button data-exit-isolation
+              title="Return to the previous view (Alt+I)">Exit Isolation</sed-button>
+          </div>
           <div class="status-bar" data-status></div>
         </section>
         <aside>
@@ -203,6 +211,8 @@ export class ModelerApp extends HTMLElement {
       this.panes[detail.paneId].controller.frame();
     });
     this.addEventListener('frame', () => this.activePane().controller.frame());
+    this.querySelector('[data-exit-isolation]')
+      .addEventListener('click', () => this.store.exitIsolation());
     this.addEventListener('menu-action', ({ detail }) => {
       this.onMenuAction(detail.id);
     });
@@ -300,6 +310,7 @@ export class ModelerApp extends HTMLElement {
         isActive: () => this.layout.activePane === id,
         setView: (newView) => this.setPaneView(id, newView),
         onCameraChange: () => this.refreshPerspectiveCameraOverlays(id),
+        onToggleIsolation: () => this.toggleIsolation(),
       });
       return {
         id, element, rig, view, controller, viewType, renderMode, gridVisible,
@@ -309,6 +320,93 @@ export class ModelerApp extends HTMLElement {
 
   activePane() {
     return this.panes[this.layout.activePane];
+  }
+
+  // --- isolated view ------------------------------------------------------------
+  // Snapshot every pane camera + the layout before isolating, so
+  // exit returns to the regular view exactly (same angles, pane
+  // views/modes, separators, active pane) even though the active
+  // pane is framed on the selection and other panes may be
+  // orbited/panned while isolated. Other panes keep their
+  // cameras on entry — only their rendering/picking isolates.
+  snapshotIsolationView() {
+    return {
+      layout: JSON.parse(JSON.stringify(this.layout)),
+      panes: this.panes.map((pane) => ({
+        viewType: pane.viewType,
+        renderMode: pane.renderMode,
+        gridVisible: pane.gridVisible,
+        camera: snapshotCameraRig(pane.rig),
+      })),
+    };
+  }
+
+  restoreIsolationView() {
+    const snapshot = this.isolationSnapshot;
+    if (!snapshot) return;
+    this.isolationSnapshot = null;
+    this.layout = JSON.parse(JSON.stringify(snapshot.layout));
+    this.panes.forEach((pane, id) => {
+      const saved = snapshot.panes[id];
+      pane.viewType = saved.viewType;
+      pane.element.setViewType(saved.viewType);
+      pane.renderMode = saved.renderMode;
+      pane.element.setRenderMode(saved.renderMode);
+      pane.view.setRenderMode(saved.renderMode);
+      pane.gridVisible = saved.gridVisible;
+      pane.element.setGridVisible(saved.gridVisible);
+      pane.view.setGridVisible(saved.gridVisible);
+      restoreCameraRig(pane.rig, saved.camera);
+      pane.view.rebuild();
+      pane.view.rebuildGrid();
+      pane.view.rebuildOverlay();
+      pane.view.requestRender();
+    });
+    this.applyLayout();
+    this.activatePane(this.layout.activePane, { force: true });
+    this.refreshPerspectiveCameraOverlays();
+    this.saveLayout();
+  }
+
+  // Alt+I / View menu toggle. Entering frames the isolated
+  // selection in the active pane only; exiting restores the
+  // snapshot (via onStoreChange 'isolation', which also covers
+  // the banner button, Escape, and New/Import clearing it).
+  toggleIsolation() {
+    if (this.store.isolation) {
+      this.store.exitIsolation();
+      return;
+    }
+    if (!this.store.canIsolateSelection()) {
+      this.store.enterIsolation(); // refusal status/diagnostic
+      return;
+    }
+    this.isolationSnapshot = this.snapshotIsolationView();
+    if (this.store.enterIsolation()) {
+      this.activePane().controller.frame({ announce: false });
+    } else {
+      this.isolationSnapshot = null;
+    }
+  }
+
+  // Re-isolate the current selection without leaving isolation:
+  // the original snapshot is kept, active pane reframes.
+  reIsolateSelection() {
+    if (!this.store.isolation) return;
+    if (this.store.enterIsolation()) {
+      this.activePane().controller.frame({ announce: false });
+    }
+  }
+
+  updateIsolationBanner() {
+    const banner = this.querySelector('[data-isolation]');
+    if (!banner) return;
+    const { isolation } = this.store;
+    banner.hidden = !isolation;
+    if (isolation) {
+      this.querySelector('[data-isolation-label]').textContent =
+        `Isolated: ${isolation.label} — everything else is hidden`;
+    }
   }
 
   activatePane(id, { force = false } = {}) {
@@ -619,6 +717,15 @@ export class ModelerApp extends HTMLElement {
         this.layout.diagnosticSettings = this.store.diagnosticSettings;
         this.saveLayout();
       }
+    } else if (kind === 'isolation') {
+      this.updateIsolationBanner();
+      if (this.store.isolation) {
+        for (const pane of this.panes) pane.view.rebuild();
+      } else {
+        // Exit (toggle/banner/Escape) or New/Import clearing:
+        // restore pre-isolation cameras/layout exactly.
+        this.restoreIsolationView();
+      }
     } else if (kind === 'status') {
       this.updateStatus(this.store.status);
     }
@@ -687,6 +794,8 @@ export class ModelerApp extends HTMLElement {
       'flip-faces': () => store.flipFacesSelected(),
       'recalculate-outside': () => store.recalculateOutsideSelected(),
       frame: () => this.activePane().controller.frame(),
+      'toggle-isolation': () => this.toggleIsolation(),
+      're-isolate': () => this.reIsolateSelection(),
       'toggle-normals': () => store.setShowNormals(!store.showNormals),
       'toggle-perspective-camera': () => store.setShowPerspectiveCamera(
         !store.showPerspectiveCamera,

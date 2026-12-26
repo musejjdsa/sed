@@ -2500,6 +2500,17 @@ export class Controller {
       store.duplicateLinkedSelected();
       return;
     }
+    // Alt+I toggles the isolated view (I alone is Inset). The
+    // app hook snapshots/restores pane cameras + layout and
+    // frames the active pane; standalone, toggle + frame here.
+    if (event.altKey && !event.ctrlKey && !event.metaKey && key === 'i') {
+      event.preventDefault();
+      if (this.hooks.onToggleIsolation) this.hooks.onToggleIsolation();
+      else if (store.toggleIsolation() && store.isolation) {
+        this.frame({ announce: false });
+      }
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && key === 'g') {
       event.preventDefault();
       if (event.shiftKey) store.ungroupSelected();
@@ -2585,6 +2596,10 @@ export class Controller {
         } else if (store.cleaveArmed) {
           store.disarmCleave();
           store.setStatus('Cleave cancelled');
+        } else if (store.isolation && !store.gizmoMode) {
+          // Escape exits isolation only once no drag/tool/gizmo
+          // cancel is pending above; the app restores cameras.
+          store.exitIsolation();
         } else if (store.gizmoMode) {
           store.setGizmoMode(null);
         } else store.clearSelection();

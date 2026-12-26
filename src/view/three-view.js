@@ -30,6 +30,9 @@ import {
   referenceUV,
 } from '../model/reference.js';
 import { effectiveVisibility } from '../model/visibility.js';
+import {
+  isolationDisplayVisibility, isolatedNodeIds,
+} from '../model/isolation.js';
 import { transformPoint, transformDirection } from '../model/mat4.js';
 import { isEdgeOn, pickEdgeOnFaces } from './face-picking.js';
 import {
@@ -536,17 +539,33 @@ export class ThreeView {
   // Rendered pane a pure mask is not drawn, so it is not pickable
   // there either (position it in a Solids/Wireframe pane or outliner);
   // a mask that is itself masked is drawn cut, so it stays pickable.
+  // Display visibility under isolation: isolated nodes show On
+  // (stored Ghost/Off untouched, restored on exit); everything
+  // else vanishes. Without isolation this is effectiveVisibility.
+  displayVisibility(id) {
+    const { scene, isolation } = this.store;
+    return isolationDisplayVisibility(
+      scene, isolation, id, effectiveVisibility(scene, id),
+    );
+  }
+
   pickableObjectIds() {
-    const { scene } = this.store;
+    const { scene, isolation } = this.store;
+    const isolated = isolation ? isolatedNodeIds(scene, isolation) : null;
     // Only effectively-On objects are viewport-pickable: Ghost/Off
     // pass clicks through and never occlude (they are also kept
     // out of pickMeshes, so raycasts can't hit them at all).
+    // Isolation narrows the set to the isolated subtrees (shown
+    // On); an isolated pure mask whose target is outside the set
+    // stays pickable in Rendered panes — it is the focused item.
     return this.objectIds().filter((id) => (
-      effectiveVisibility(scene, id) === 'on'
+      this.displayVisibility(id) === 'on'
       && !(
         this.renderMode === 'rendered'
         && isMask(scene, id)
-        && !masksApplyingTo(scene, id).length
+        && !masksApplyingTo(scene, id)
+          .filter((maskId) => !isolated || isolated.has(maskId)).length
+        && !(isolated && !isolated.has(scene.nodes[id].maskFor))
       )
     ));
   }
@@ -643,8 +662,10 @@ export class ThreeView {
     mesh.userData.nodeId = node.id;
     if (isReferencePickable(node, {
       mode: this.store.mode,
-      perspective: !this.rig.isOrtho,
-      visibility: effectiveVisibility(this.store.scene, node.id),
+      // An isolated reference shows/picks in Perspective too,
+      // even when it opted out of perspective panes generally.
+      perspective: !this.rig.isOrtho && !this.store.isolation,
+      visibility: this.displayVisibility(node.id),
     })) {
       this.referencePickMeshes.push(mesh);
     }
@@ -693,7 +714,8 @@ export class ThreeView {
         this.textureCache.delete(image);
       }
     }
-    const { scene } = this.store;
+    const { scene, isolation } = this.store;
+    const isolated = isolation ? isolatedNodeIds(scene, isolation) : null;
     const maskedObjects = []; // world-space CSG results, added at root
     const buildNode = (id) => {
       const node = scene.nodes[id];
@@ -706,35 +728,47 @@ export class ThreeView {
       // through and it never occludes. Mask cutting is display-
       // independent: a Ghost/Off mask still cuts its target in
       // Rendered panes, and a Ghost target shows its cut result
-      // ghosted.
-      const visibility = effectiveVisibility(scene, id);
+      // ghosted. Isolation overrides display: isolated leaves
+      // show On, everything else vanishes; group traversal still
+      // walks ancestors so an isolated child keeps its transform.
+      // External masks do not cut an isolated target (they have
+      // vanished); an isolated mask whose target is outside the
+      // set draws as a normal focused object.
+      const visibility = isolated
+        ? (isolated.has(id) ? 'on' : 'off')
+        : effectiveVisibility(scene, id);
+      const applyingMasks = masksApplyingTo(scene, id)
+        .filter((maskId) => !isolated || isolated.has(maskId));
       if (node.kind === 'group') {
         node.children.forEach((child) => object.add(buildNode(child)));
       } else if (visibility === 'off') {
         // Not rendered, not pickable.
       } else if (node.kind === 'reference') {
         // Shown in every render mode; hidden when Off, or in
-        // perspective panes the plane opts out of.
-        if (this.rig.isOrtho || node.showInPerspective) {
+        // perspective panes the plane opts out of (isolation
+        // overrides the opt-out for the focused plane).
+        if (this.rig.isOrtho || node.showInPerspective || isolated) {
           object.add(this.buildReference(
             node, this.store.isInSelection(id),
             { visibilityGhost: visibility === 'ghost' },
           ));
         }
-      } else if (this.renderMode === 'rendered' && masksApplyingTo(scene, id).length) {
+      } else if (this.renderMode === 'rendered' && applyingMasks.length) {
         // Masked target: draw the cut result (world space, root level).
         maskedObjects.push(this.buildMaskedObject(
-          id, masksApplyingTo(scene, id), this.store.isInSelection(id),
+          id, applyingMasks, this.store.isInSelection(id),
           { visibilityGhost: visibility === 'ghost' },
         ));
       } else if (visibility === 'on'
-        && this.renderMode === 'rendered' && isMask(scene, id)) {
+        && this.renderMode === 'rendered' && isMask(scene, id)
+        && !(isolated && !isolated.has(node.maskFor))) {
         // Pure mask: not drawn (and not pickable) in Rendered panes.
         // A Ghost mask falls through and draws its faint outline.
       } else {
         const selected = this.store.isInSelection(id);
         const visibilityGhost = visibility === 'ghost';
-        const ghost = !visibilityGhost && isMask(scene, id);
+        const ghost = !visibilityGhost && isMask(scene, id)
+          && !(isolated && !isolated.has(node.maskFor));
         const geometry = buildFaceGeometry(scene, node);
         const materials = this.materialsFor(node, selected, {
           ghost, visibilityGhost, materialIds: geometry.userData.materialIds,
@@ -1699,8 +1733,12 @@ export class ThreeView {
   }
 
   objectIds() {
-    return Object.values(this.store.scene.nodes)
-      .filter((n) => n.kind === 'object').map((n) => n.id);
+    const { scene, isolation } = this.store;
+    const isolated = isolation ? isolatedNodeIds(scene, isolation) : null;
+    return Object.values(scene.nodes)
+      .filter((n) => n.kind === 'object'
+        && (!isolated || isolated.has(n.id)))
+      .map((n) => n.id);
   }
 
   // Active-object vertices within `thresholdPx` of the cursor,
@@ -1809,8 +1847,8 @@ export class ThreeView {
         if (node.kind !== 'reference') continue;
         if (!isReferencePickable(node, {
           mode,
-          perspective: !this.rig.isOrtho,
-          visibility: effectiveVisibility(scene, node.id),
+          perspective: !this.rig.isOrtho && !this.store.isolation,
+          visibility: this.displayVisibility(node.id),
         })) continue;
         const matrix = new THREE.Matrix4()
           .fromArray(worldMatrix(scene, node.id));
@@ -1879,9 +1917,24 @@ export class ThreeView {
   // whole scene only when nothing is. Returns the Box3 plus which
   // of the two it was, so the controller can say so in the status.
   frameBounds(selection = this.store.selection) {
-    const { bounds, framedSelection } = frameBoundsWorld(
-      this.store.scene, selection,
-    );
+    const { scene, isolation } = this.store;
+    if (isolation) {
+      // Frame the isolated set, not the vanished scene. An
+      // element selection inside the set still frames just the
+      // element(s) (the face that was isolated); a selection
+      // outside the set (changed while isolated) frames the set
+      // rather than an invisible item.
+      const isolated = isolatedNodeIds(scene, isolation);
+      const elementsInside = selection.elements?.length
+        && selection.elements.every((el) => isolated.has(el.nodeId));
+      const bounds = elementsInside
+        ? selectionBoundsWorld(scene, selection)
+        : selectionBoundsWorld(scene, {
+          nodes: isolation.rootIds, elements: [],
+        });
+      return { box: ThreeView.toBox3(bounds), framedSelection: true };
+    }
+    const { bounds, framedSelection } = frameBoundsWorld(scene, selection);
     return { box: ThreeView.toBox3(bounds), framedSelection };
   }
 
