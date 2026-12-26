@@ -60,6 +60,7 @@ import {
 import {
   effectiveVisibility, normalizeNodeVisibility, normalizeVisibility,
 } from './visibility.js';
+import { nextDuplicateName } from './naming.js';
 
 
 const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8', '#9a7ff2', '#f26464'];
@@ -1847,11 +1848,18 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
     copying.add(sourceId);
     const copyId = allocId(scene);
     copiedIds.set(sourceId, copyId);
+    // Number against every current scene name. Copies already made
+    // in this subtree are in scene.nodes, so group children advance
+    // through the same first-free sequence instead of colliding.
+    const name = nextDuplicateName(
+      source.name,
+      Object.values(scene.nodes).map((node) => node.name),
+    );
     if (source.kind === 'group') {
       scene.nodes[copyId] = {
         ...source,
         id: copyId,
-        name: linked ? `${source.name} instance` : `${source.name} copy`,
+        name,
         children: [],
         position: [...source.position],
         rotationDeg: [...source.rotationDeg],
@@ -1864,7 +1872,7 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
       scene.nodes[copyId] = {
         ...source,
         id: copyId,
-        name: `${source.name} copy`,
+        name,
         position: [...source.position],
         rotationDeg: [...source.rotationDeg],
         bakedPosition: [...(source.bakedPosition ?? [0, 0, 0])],
@@ -1882,7 +1890,7 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
       scene.nodes[copyId] = {
         ...source,
         id: copyId,
-        name: linked ? `${source.name} instance` : `${source.name} copy`,
+        name,
         // Linked: the very same mesh object. Plain: a deep copy,
         // shared only with other copies from this same duplicate.
         mesh: linked ? source.mesh : cloneMesh(source.mesh),

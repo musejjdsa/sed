@@ -203,7 +203,7 @@ test('duplicate + group work; masks never target a reference', () => {
   const copyId = duplicateNode(scene, refId);
   const copy = scene.nodes[copyId];
   assert.equal(copy.kind, 'reference');
-  assert.equal(copy.name, 'Reference 1 copy');
+  assert.equal(copy.name, 'Reference 1 (1)');
   assert.equal(copy.width, 5);
   assert.equal(copy.image, scene.nodes[refId].image);
   copy.position[0] += 10; // copy transform is independent
