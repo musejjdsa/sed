@@ -573,6 +573,11 @@ with Merge & Weld) self-cleans the same way; a single shell that
 intersects itself is refused — select the original objects or
 split it first — as are open (boundary-edge) and non-manifold
 meshes, with the reason in the status bar and the scene untouched.
+Solids modelled flush but a fraction of a millimetre off exact
+coplanar have their near-coincident coordinates snapped together
+(within 2mm, across meshes only) before the boolean, so flush
+boxes union cleanly instead of exploding into slivers; a split
+budget refuses pathological cases rather than hanging.
 Status/diagnostics report volume before → after. One undo step.
 **Cleanup** (Edit/Model menu, inspector button, Object mode) is
 the shape-preserving tidy-up for bake/CSG residue: selected

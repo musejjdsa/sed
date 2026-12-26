@@ -40,22 +40,59 @@ const cross = (a, b) => [
 const lerp = (a, b, t) => add(a, scale(sub(b, a), t));
 const clonePoint = (p) => [p[0], p[1], p[2]];
 
-// Plane: normal · p = w, normal unit length.
-const planeFromPoints = (a, b, c) => {
-  const normal = cross(sub(b, a), sub(c, a));
+// Plane: normal · p = w, normal unit length. Newell's method
+// over the whole ring, not just the first three vertices: BSP
+// splitting routinely produces pieces whose first vertices are
+// collinear (a split point landing on an existing edge) or
+// coincident, and a three-point plane for those is null even
+// though the piece has real area — which used to crash
+// polygonsToTriangles when such a piece survived a union of
+// near-coplanar solids. Null only for a genuinely zero-area ring.
+const planeFromPolygon = (vertices) => {
+  const normal = [0, 0, 0];
+  vertices.forEach((a, i) => {
+    const b = vertices[(i + 1) % vertices.length];
+    normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+    normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+    normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+  });
   const length = Math.hypot(...normal);
   if (length < 1e-12) return null;
   const unit = scale(normal, 1 / length);
-  return { normal: unit, w: dot(unit, a) };
+  const centroid = vertices.reduce(
+    (sum, v) => add(sum, scale(v, 1 / vertices.length)), [0, 0, 0],
+  );
+  return { normal: unit, w: dot(unit, centroid) };
 };
 const flipPlane = (plane) => ({ normal: scale(plane.normal, -1), w: -plane.w });
 
+// Drop consecutive coincident vertices (and a closing repeat of
+// the first): split intersections landing on an existing vertex
+// produce them, and a zero-length edge confuses triangulation
+// and edge pairing downstream.
+const cleanRing = (vertices) => {
+  const cleaned = [];
+  for (const vertex of vertices) {
+    const last = cleaned[cleaned.length - 1];
+    if (!last || Math.hypot(...sub(vertex, last)) > 1e-10) {
+      cleaned.push(vertex);
+    }
+  }
+  while (cleaned.length > 1
+    && Math.hypot(...sub(cleaned[cleaned.length - 1], cleaned[0])) <= 1e-10) {
+    cleaned.pop();
+  }
+  return cleaned;
+};
+
 class Polygon {
   constructor(vertices, faceIndex = -1, materialId = null) {
-    this.vertices = vertices;
+    this.vertices = cleanRing(vertices);
     this.faceIndex = faceIndex;
     this.materialId = materialId;
-    this.plane = planeFromPoints(vertices[0], vertices[1], vertices[2]);
+    this.plane = this.vertices.length >= 3
+      ? planeFromPolygon(this.vertices)
+      : null;
   }
 
   clone() {
@@ -72,9 +109,24 @@ class Polygon {
   }
 }
 
+// Split budget for union: near-coplanar/coincident solids can
+// make BSP splitting explode combinatorially (sliver pieces
+// re-splitting against almost-identical planes) and hang the
+// tab. Past the budget the union throws a plain Error, which
+// unionObjects turns into a refusal with the scene untouched.
+// Subtraction (mask render/bake) is not budgeted: it runs on
+// every render rebuild and its inputs are one target + masks.
+let splitCount = 0;
+let splitLimit = Infinity;
+
 // Split `polygon` by `plane`, distributing the pieces into the four
 // lists. Coplanar polygons go by whether they face the same way.
 const splitPolygon = (polygon, plane, coplanarFront, coplanarBack, front, back) => {
+  splitCount += 1;
+  if (splitCount > splitLimit) {
+    throw new Error('Boolean Union is too complex for these solids '
+      + '(near-coplanar faces) — scene untouched');
+  }
   const types = polygon.vertices.map((v) => {
     const t = dot(plane.normal, v) - plane.w;
     if (t < -EPSILON) return BACK;
@@ -103,8 +155,13 @@ const splitPolygon = (polygon, plane, coplanarFront, coplanarBack, front, back) 
       backVerts.push(clonePoint(v));
     }
   });
-  if (frontVerts.length >= 3) front.push(new Polygon(frontVerts, polygon.faceIndex, polygon.materialId));
-  if (backVerts.length >= 3) back.push(new Polygon(backVerts, polygon.faceIndex, polygon.materialId));
+  // Zero-area slivers (plane null after ring cleaning) carry no
+  // surface; dropping them here keeps every later stage — BSP
+  // seeding, clipping, triangulation — free of degenerate pieces.
+  const frontPiece = new Polygon(frontVerts, polygon.faceIndex, polygon.materialId);
+  if (frontPiece.plane) front.push(frontPiece);
+  const backPiece = new Polygon(backVerts, polygon.faceIndex, polygon.materialId);
+  if (backPiece.plane) back.push(backPiece);
 };
 
 // BSP recursion cap. Near-coplanar/degenerate split pieces can
@@ -224,15 +281,21 @@ const subtractPolygons = (aPolygons, bPolygons) => {
 // materialId ride through every split, so source materials
 // survive onto the union surface.
 const unionPolygons = (aPolygons, bPolygons) => {
-  const a = new Node(orientPolygonsOutward(aPolygons));
-  const b = new Node(orientPolygonsOutward(bPolygons));
-  a.clipTo(b);
-  b.clipTo(a);
-  b.invert();
-  b.clipTo(a);
-  b.invert();
-  a.build(b.allPolygons());
-  return a.allPolygons();
+  splitCount = 0;
+  splitLimit = 1_000_000;
+  try {
+    const a = new Node(orientPolygonsOutward(aPolygons));
+    const b = new Node(orientPolygonsOutward(bPolygons));
+    a.clipTo(b);
+    b.clipTo(a);
+    b.invert();
+    b.clipTo(a);
+    b.invert();
+    a.build(b.allPolygons());
+    return a.allPolygons();
+  } finally {
+    splitLimit = Infinity;
+  }
 };
 
 // Mesh faces become CSG polygons as-is (quads stay quads — far fewer
@@ -512,9 +575,20 @@ const polygonsToTriangles = (polygons) => {
     // input face passing through) must not fan across its notch
     // into the rendered/baked surface.
     for (const triangle of triangulatePolygon(polygon.vertices)) {
+      const points = triangle.map((i) => clonePoint(polygon.vertices[i]));
+      // Never trust plane blindly: a degenerate ring that slipped
+      // through gets its normal from the triangle itself, and a
+      // zero-area triangle is skipped instead of crashing.
+      let normal = polygon.plane?.normal;
+      if (!normal) {
+        const raw = cross(sub(points[1], points[0]), sub(points[2], points[0]));
+        const length = Math.hypot(...raw);
+        if (length < 1e-12) continue;
+        normal = scale(raw, 1 / length);
+      }
       triangles.push({
-        points: triangle.map((i) => clonePoint(polygon.vertices[i])),
-        normal: [...polygon.plane.normal],
+        points,
+        normal: [...normal],
         faceIndex: polygon.faceIndex,
         materialId: polygon.materialId ?? null,
       });
@@ -556,8 +630,66 @@ export const subtractMeshes = (target, masks) => {
 // { triangles, volume } like subtractMeshes (no edge list: the
 // editable mesh welded from the triangles carries its own edges,
 // intersection curves included).
+// Solids modelled to sit flush against each other rarely share
+// exact coordinates: cleave/rounding dust leaves their touching
+// faces a fraction of a millimetre apart or overlapping, and
+// BSP union of near-coplanar faces explodes into sliver pieces
+// (Group 3 of Sampson's scene: five flush boxes, faces ~0.8mm
+// off coplanar — union crashed on a degenerate split piece, and
+// with that fixed, hung). Snap coordinate values that nearly
+// coincide across different input meshes to their cluster mean,
+// so intended-coincident planes become exactly coincident,
+// which the BSP handles cleanly. Only cross-mesh clusters snap
+// (a mesh's own thin features keep their coordinates), cluster
+// diameter is capped so dense coordinate sets can't chain, and
+// the move is at most ~1mm. Returns new meshes; inputs untouched.
+const SNAP_TOLERANCE = 2e-3;
+const snapNearCoincidentCoordinates = (meshes) => {
+  if (meshes.length < 2) return meshes;
+  const maps = [0, 1, 2].map((axis) => {
+    const owners = new Map();
+    meshes.forEach((mesh, meshIndex) => {
+      for (const vertex of mesh.vertices) {
+        const value = vertex[axis];
+        if (!Number.isFinite(value)) continue;
+        if (!owners.has(value)) owners.set(value, new Set());
+        owners.get(value).add(meshIndex);
+      }
+    });
+    const values = [...owners.keys()].sort((a, b) => a - b);
+    const clusters = [];
+    for (const value of values) {
+      const cluster = clusters[clusters.length - 1];
+      if (cluster && value - cluster[0] <= SNAP_TOLERANCE) {
+        cluster.push(value);
+      } else {
+        clusters.push([value]);
+      }
+    }
+    const map = new Map();
+    for (const cluster of clusters) {
+      const meshCount = new Set(
+        cluster.flatMap((value) => [...owners.get(value)]),
+      ).size;
+      if (cluster.length < 2 || meshCount < 2) continue;
+      const mean = cluster.reduce((sum, v) => sum + v, 0) / cluster.length;
+      for (const value of cluster) map.set(value, mean);
+    }
+    return map;
+  });
+  if (maps.every((map) => !map.size)) return meshes;
+  return meshes.map((mesh) => ({
+    ...mesh,
+    vertices: mesh.vertices.map((vertex) => vertex.map(
+      (value, axis) => maps[axis].get(value) ?? value,
+    )),
+  }));
+};
+
 export const unionMeshes = (meshes) => {
-  const solids = (meshes ?? []).filter((mesh) => mesh?.faces?.length);
+  const solids = snapNearCoincidentCoordinates(
+    (meshes ?? []).filter((mesh) => mesh?.faces?.length),
+  );
   if (!solids.length) return { triangles: [], volume: 0 };
   let polygons = orientPolygonsOutward(meshToPolygons(solids[0]));
   for (const mesh of solids.slice(1)) {
