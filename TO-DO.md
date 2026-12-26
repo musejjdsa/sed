@@ -140,3 +140,12 @@ approved to build until Sampson explicitly asks for that item.
   transforms preserved, Escape cancels, touch pointer events.
   Context-menu Move to Group submenu + Move to Root as the
   keyboard alternative. One undo, diagnostics.~~
+
+## Align / Center in View — done in v1.42.0
+- ~~Edit/Model > Align: active (last-selected) node moves to the
+  other selected nodes'/group's combined world bbox in the active
+  ortho view — Center in View plus screen-edge Left/Center/Right
+  and Bottom/Center/Top per view axis; depth untouched,
+  references never move, parent-adjusted, one undo, diagnostics,
+  perspective/<2/element/locked refusals with reasons. Selection
+  now tracks the active (last-touched) node explicitly.~~

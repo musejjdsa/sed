@@ -51,6 +51,9 @@ import {
   duplicateMaterial, ensureSceneMaterials, updateMaterial,
 } from '../model/materials.js';
 import { faceCenter, faceNormal } from '../model/mesh-data.js';
+import {
+  applyAlignInView, planAlignInView,
+} from '../model/align.js';
 import { normalizePivot } from '../model/pivot.js';
 import { parseLengthToMetres, formatMetres } from '../model/units.js';
 import {
@@ -82,16 +85,24 @@ export const MODE_HINTS = {
 // marquee/shift-click. `vertex`/`edge`/`face` are derived singletons
 // (set only when the set holds exactly one element of that kind) so
 // split/extrude and older readers keep working unchanged.
+// `activeNodeId` is the last node the user selected/touched — the
+// one Align moves while the rest of the selection stays put as the
+// reference. It defaults to the last node in the list and is
+// always a member of `nodes` (or null when empty).
 export const elementKey = (element) => (element.kind === 'edge'
   ? `edge:${element.nodeId}:${Math.min(element.a, element.b)}:${Math.max(element.a, element.b)}`
   : `${element.kind}:${element.nodeId}:${element.index}`);
 
-const makeSelection = (nodes, elements = []) => {
+const makeSelection = (nodes, elements = [], activeNodeId = undefined) => {
   const unique = [...new Map(elements.map((el) => [elementKey(el), el])).values()];
   const sole = unique.length === 1 ? unique[0] : null;
   const { kind, ...rest } = sole ?? {};
+  const nodeIds = [...new Set(nodes)];
   return {
-    nodes: [...new Set(nodes)],
+    nodes: nodeIds,
+    activeNodeId: nodeIds.includes(activeNodeId)
+      ? activeNodeId
+      : nodeIds[nodeIds.length - 1] ?? null,
     elements: unique,
     vertex: kind === 'vertex' ? rest : null,
     edge: kind === 'edge' ? rest : null,
@@ -276,7 +287,9 @@ export class Store extends EventTarget {
     this.cancelFaceArrowDrag();
     this.disarmCleave();
     this.mode = mode;
-    this.selection = makeSelection(this.selection.nodes);
+    this.selection = makeSelection(
+      this.selection.nodes, [], this.selection.activeNodeId,
+    );
     this.emit('mode');
     this.emit('selection');
   }
@@ -724,6 +737,82 @@ export class Store extends EventTarget {
     return normalizeNodeSelection(this.scene, this.selection.nodes);
   }
 
+  // Align is available with 2+ node selections and no element
+  // selection. Perspective stays enabled so choosing it explains
+  // the ortho-only refusal instead of silently greying out.
+  canAlignSelected() {
+    return !this.selection.elements.length
+      && this.selectedRootIds().length >= 2;
+  }
+
+  // Align / Center in the active ortho view (model/align.js):
+  // the active (last-selected) node moves; every other selected
+  // node/group is a stationary reference whose combined world
+  // bbox is the target. Only the view-plane axes move — depth is
+  // untouched. One undo step; already-aligned adds no history;
+  // refusals (perspective, <2 selected, element selection,
+  // locked/overlapping active) leave scene + history untouched.
+  alignSelectedInView(alignment = 'center', view = this.view) {
+    const labels = {
+      center: 'Center in View',
+      'horizontal-min': 'Align Left',
+      'horizontal-center': 'Align Center Horizontally',
+      'horizontal-max': 'Align Right',
+      'vertical-min': 'Align Bottom',
+      'vertical-center': 'Align Center Vertically',
+      'vertical-max': 'Align Top',
+    };
+    const label = labels[alignment] ?? 'Align';
+    if (this.selection.elements.length) {
+      const reason = 'Align works on whole objects — switch to '
+        + 'Object mode and select the reference(s), then the '
+        + 'object to move last';
+      this.setStatus(`Align refused — ${reason}`);
+      this.recordDiagnostic(label, 'refused', reason);
+      return { ok: false, reason };
+    }
+    const plan = planAlignInView(
+      this.scene,
+      this.selection.nodes,
+      view,
+      alignment,
+      this.selection.activeNodeId,
+    );
+    if (!plan.ok) {
+      this.setStatus(`Align refused — ${plan.reason}`);
+      this.recordDiagnostic(label, 'refused', plan.reason);
+      return plan;
+    }
+    const movingName = this.scene.nodes[plan.activeId].name;
+    const referenceNames = plan.referenceIds
+      .map((id) => this.scene.nodes[id].name);
+    const referenceLabel = referenceNames.length === 1
+      ? referenceNames[0]
+      : `${referenceNames.length} reference objects`;
+    const viewLabel = view[0].toUpperCase() + view.slice(1);
+    if (!plan.changed) {
+      this.setStatus(
+        `${movingName} is already aligned with ${referenceLabel} `
+        + `in the ${viewLabel} view`,
+      );
+      this.recordDiagnostic(label, 'info',
+        `${movingName} already aligned with `
+        + `${referenceNames.join(', ')} in ${viewLabel} view`);
+      return plan;
+    }
+    this.mutate((scene) => applyAlignInView(scene, plan));
+    const deltaText = plan.delta
+      .map((component) => component.toFixed(3)).join(', ');
+    this.setStatus(
+      `${label}: moved ${movingName} to ${referenceLabel} `
+      + `(${viewLabel} view; references unmoved)`,
+    );
+    this.recordDiagnostic(label, 'success',
+      `${movingName} -> ${referenceNames.join(', ')} in `
+      + `${viewLabel} view; delta (${deltaText}); depth untouched`);
+    return plan;
+  }
+
   // Apply one incremental gizmo drag step transiently (history is
   // begun once by the controller at drag start; autosave rides the
   // 'scene' emit). Transform shapes:
@@ -824,8 +913,16 @@ export class Store extends EventTarget {
       : [...ids];
     // An ancestor covers its subtree: never keep both, or move /
     // delete / duplicate would act on the descendant twice.
+    const normalized = normalizeNodeSelection(this.scene, nodes);
+    // Active = last node handed in that survives normalization
+    // (the last one the user selected/touched; Align moves it).
+    // An additive call with nothing new keeps the previous active.
+    const touched = [...ids].reverse()
+      .find((id) => normalized.includes(id));
     this.selection = makeSelection(
-      normalizeNodeSelection(this.scene, nodes),
+      normalized,
+      [],
+      touched ?? (additive ? this.selection.activeNodeId : undefined),
     );
     this.emit('selection');
   }
@@ -838,16 +935,20 @@ export class Store extends EventTarget {
   // list. `element` ({kind:'face'|'vertex'|'edge', ...}) optionally
   // sets the element selection at the same time.
   addNodeToSelection(id, element = null) {
-    const covered = this.selection.nodes.some(
+    const covering = this.selection.nodes.find(
       (selected) => selected !== id
         && descendantsOf(this.scene, selected).includes(id),
     );
-    const nodes = covered || this.selection.nodes.includes(id)
+    const nodes = covering || this.selection.nodes.includes(id)
       ? [...this.selection.nodes]
       : [...this.selection.nodes.filter(
         (selected) => !descendantsOf(this.scene, id).includes(selected),
       ), id];
-    this.selection = makeSelection(nodes, element ? [element] : []);
+    // Last touched wins as active; a covered child activates the
+    // selected ancestor that covers it.
+    this.selection = makeSelection(
+      nodes, element ? [element] : [], covering ?? id,
+    );
     this.emit('selection');
   }
 
@@ -871,8 +972,13 @@ export class Store extends EventTarget {
     } else {
       nodes = [...this.selection.nodes, id];
     }
+    const normalized = normalizeNodeSelection(this.scene, nodes);
     this.selection = makeSelection(
-      normalizeNodeSelection(this.scene, nodes),
+      normalized,
+      [],
+      // Adding/drilling in activates the toggled node; removing
+      // the active node falls back to the last remaining one.
+      normalized.includes(id) ? id : this.selection.activeNodeId,
     );
     this.emit('selection');
   }
@@ -889,15 +995,23 @@ export class Store extends EventTarget {
     const merged = additive
       ? [...this.selection.elements, ...elements]
       : [...elements];
-    const selection = makeSelection([], merged);
-    selection.nodes = [...new Set(selection.elements.map((el) => el.nodeId))];
+    const owners = [...new Set(merged.map((el) => el.nodeId))];
+    const lastTouched = [...elements].reverse()
+      .find((el) => owners.includes(el.nodeId))?.nodeId;
+    const selection = makeSelection(
+      owners,
+      merged,
+      lastTouched ?? (additive ? this.selection.activeNodeId : undefined),
+    );
     this.selection = selection;
     this.emit('selection');
   }
 
   selectElement(kind, element) {
     if (!element) {
-      this.selection = makeSelection(this.selection.nodes);
+      this.selection = makeSelection(
+        this.selection.nodes, [], this.selection.activeNodeId,
+      );
       this.emit('selection');
       return;
     }
@@ -954,6 +1068,7 @@ export class Store extends EventTarget {
         ? [...nodes, ...owners]
         : normalizeNodeSelection(this.scene, nodes),
       elements,
+      this.selection.activeNodeId,
     );
   }
 
