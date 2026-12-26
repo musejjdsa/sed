@@ -173,8 +173,10 @@ selection — the whole scene when nothing is selected) act on the
 active pane / its view type. The top bar holds the
 menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/
 duplicate linked/make single user/delete/
-group/Merge & Weld; Model: add primitives/reference, cleave/inset/
-extrude/split/bake, Apply Transforms, Pivot, Flip Faces/Recalculate Outside; View: frame, Normals/Grid/Snap toggles, Diagnostics, Reset
+group/Merge & Weld/Boolean Union; Model: add primitives/reference,
+cleave/inset/extrude/split/bake/Boolean Union, Apply Transforms,
+Pivot, Flip Faces/Recalculate Outside; View: frame,
+Normals/Grid/Snap toggles, Diagnostics, Reset
 Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
 Grid, All Preferences… `Ctrl+,`), edit-mode and transform-gizmo icons, and grid show (active
 pane)/snap/cell-size. The sidebar
@@ -494,9 +496,10 @@ one instance leaves the others untouched. Sharing survives
 Export/Import, autosave and undo (nodes carry a `meshId`; older scenes
 without one import with a unique mesh per object). Operations whose
 result would make one instance's geometry diverge from its siblings —
-object cleave, Merge & Weld's kept object, a mask-bake target, Apply
-Transforms — make that node single-user first and say so in the
-status/diagnostics, so siblings keep the original mesh. Plane and Circle land flat on the ground
+object cleave, Merge & Weld's and Boolean Union's kept object, a
+mask-bake target, Apply Transforms — make that node single-user
+first and say so in the status/diagnostics, so siblings keep the
+original mesh. Plane and Circle land flat on the ground
 (XZ, normal up, 2 m across); while untouched they are parametric —
 the inspector's segment fields (Plane Width/Depth segments 1–64,
 Circle Segments 3–64) regenerate the vertex grid/disc live at the
@@ -537,7 +540,23 @@ coincident boundary loops become a single watertight object, and two
 solids pressed face-to-face lose their internal coincident faces.
 Face materials are preserved; mask assignments retarget to the merged
 object where they pointed at merged-away geometry. With one object
-selected it welds in place as cleanup. One undo step.
+selected it welds in place as cleanup. One undo step. **Boolean
+Union** (Edit/Model menu, inspector button, Object mode) is the
+real boolean: selected objects/groups — groups expand, Ghost/Off
+included, reference planes skipped — union sequentially (BSP CSG)
+into the first object, which keeps its id/name/default
+material/transform/parent. Internal faces where solids overlap or
+one contains another are removed and the surface meets along new
+intersection edges; disjoint solids become separate shells of the
+one result; faces come out triangulated, like a mask bake. Face
+materials carry per source face (absorbed objects' inheriting
+faces pin their own default). A single joined object holding
+several intersecting shells (e.g. three overlapping objects joined
+with Merge & Weld) self-cleans the same way; a single shell that
+intersects itself is refused — select the original objects or
+split it first — as are open (boundary-edge) and non-manifold
+meshes, with the reason in the status bar and the scene untouched.
+Status/diagnostics report volume before → after. One undo step.
 
 Masks: select an object and set **Mask for** in the inspector to another
 object or group. The mask is a non-destructive render modifier: in

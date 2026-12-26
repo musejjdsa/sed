@@ -144,6 +144,19 @@ export class InspectorPanel extends HTMLElement {
         });
       });
     };
+    // Boolean Union (Object mode, object/group selection): solids
+    // become one, internal faces removed. A single joined object
+    // with intersecting shells self-cleans; refusals explain
+    // themselves in the status bar.
+    const unionButton = store.canUnionSelected() ? `
+      <div class="button-grid">
+        <sed-button data-boolean-union
+          title="Union the selected solids into one — internal faces removed, intersection edges added">Boolean Union</sed-button>
+      </div>` : '';
+    const bindUnion = () => {
+      this.querySelector('[data-boolean-union]')
+        ?.addEventListener('click', () => store.unionSelected());
+    };
     // Scale factors are relative: apply once, then reset the field
     // to 1 (the store emit doesn't re-render while the field keeps
     // focus, so reset it here). Invalid factors just reset.
@@ -310,6 +323,7 @@ export class InspectorPanel extends HTMLElement {
         <p class="inspector-name">${selection.nodes.length} items
           <span class="kind">selection</span></p>
         ${materialLine()}
+        ${unionButton}
         ${lengthFields('Position (m, world)', multiCentroid, 'data-element-position-axis')}
         ${hasMesh ? dimensionFields() : ''}
         ${hasMesh ? scaleFields() : ''}
@@ -319,6 +333,7 @@ export class InspectorPanel extends HTMLElement {
         <p class="hint">Nothing selected.</p>
         ${pivotFields()}`}`;
       bindPivot();
+      bindUnion();
       if (multiCentroid) {
         bindCentroidPosition();
         bindDimensions();
@@ -495,6 +510,7 @@ export class InspectorPanel extends HTMLElement {
       ${maskedBy.length
         ? `<p class="hint">Masked by: ${maskedBy.map(escapeHtml).join(', ')}</p>` : ''}
       ${bakeButtons}
+      ${unionButton}
       ${lengthFields('Position (m)', node.position, 'data-position-axis')}
       ${node.kind === 'reference' ? '' : dimensionFields()}
       ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
@@ -539,6 +555,7 @@ export class InspectorPanel extends HTMLElement {
     this.querySelector('[data-bake-all-masks]')?.addEventListener('click', () => {
       store.bakeAllMasks(node.id);
     });
+    bindUnion();
     this.querySelector('[data-node-name]')?.addEventListener('change', (event) => {
       // Store trims/refuses empty; show the resulting name either
       // way (success may have trimmed, refusal reverts).

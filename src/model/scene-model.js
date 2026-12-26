@@ -49,7 +49,7 @@ import {
   normalizeReference, referenceCorners,
   referencePlaneMatrix, referenceRotationForView,
 } from './reference.js';
-import { subtractMeshes, meshFromTriangles } from './csg.js';
+import { subtractMeshes, unionMeshes, meshFromTriangles } from './csg.js';
 import {
   cleaveFace, cleaveFaceBetween, weldMesh, WELD_EPSILON,
 } from './operations.js';
@@ -78,9 +78,10 @@ const allocId = (scene) => `n${scene.nextId++}`; // eslint-disable-line no-plusp
 // geometry/materials through any instance therefore edits all of
 // them; transform, name, visibility and mask assignment are the
 // node's own. Operations that would make one instance's geometry
-// diverge from its siblings — object cleave, Merge & Weld (kept
-// object), mask bake (target), Apply Transforms — make that node
-// single-user first (deep copy, documented in README/TO-DO), so an
+// diverge from its siblings — object cleave, Merge & Weld and
+// Boolean Union (kept object), mask bake (target), Apply
+// Transforms — make that node single-user first (deep copy,
+// documented in README/TO-DO), so an
 // instance edit never silently rewrites a sibling's placement.
 
 const MESH_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -2009,6 +2010,85 @@ export const bakeAllMasks = (scene, targetId) => {
 // it is cleared and counted. Returns a summary, or null when the
 // selection holds no object (scene untouched). `changed` is false
 // for a single object with nothing to weld or remove.
+// Shared tail of Merge & Weld and Boolean Union: the kept object
+// (objectIds[0], its mesh already replaced by the caller) absorbs
+// the rest — merged-away nodes removed, groups emptied by the
+// removal deleted up the ancestor chain, mask assignments
+// retargeted/cleared by the rules above. Fills summary's
+// removedGroupIds / clearedMaskIds / retargetedMaskIds.
+const absorbObjects = (scene, ids, objectIds, summary) => {
+  const [keepId, ...otherIds] = objectIds;
+  const keep = scene.nodes[keepId];
+  // Mask assignment of the absorbed set, decided before removal:
+  // preserved only when unanimous on one external target.
+  const ownTargets = new Set(objectIds.map((id) => scene.nodes[id].maskFor));
+  const unanimousTarget = ownTargets.size === 1
+    ? [...ownTargets][0] : undefined;
+  const removedSet = new Set(otherIds);
+  // Remove absorbed nodes by hand rather than deleteNode: its
+  // mask clearing would lose assignments this absorb retargets.
+  const removeNodeOnly = (id) => {
+    detachNode(scene, id);
+    delete scene.nodes[id];
+  };
+  // Only groups this absorb could empty are candidates for
+  // removal (ancestors of absorbed objects, selected groups) — a
+  // pre-existing empty group elsewhere is not ours to delete.
+  const candidateGroupIds = new Set();
+  for (const id of [...otherIds, ...(ids ?? [])]) {
+    if (scene.nodes[id]?.kind === 'group') candidateGroupIds.add(id);
+    ancestorsOf(scene, id).forEach((ancestor) => candidateGroupIds.add(ancestor));
+  }
+  for (const id of otherIds) {
+    if (scene.nodes[id]) removeNodeOnly(id);
+  }
+  // Groups emptied by the absorb (a selected group whose objects
+  // all merged into a kept object elsewhere, say) go too, up the
+  // ancestor chain; a group still holding the kept object or a
+  // reference plane stays.
+  let emptied = true;
+  while (emptied) {
+    emptied = false;
+    for (const id of candidateGroupIds) {
+      const node = scene.nodes[id];
+      if (node?.kind === 'group' && !node.children.length) {
+        summary.removedGroupIds.push(id);
+        candidateGroupIds.delete(id);
+        removeNodeOnly(id);
+        emptied = true;
+      }
+    }
+  }
+  const goneTargets = new Set([
+    ...removedSet, ...summary.removedGroupIds,
+  ]);
+
+  // The kept object's own mask assignment.
+  if (unanimousTarget && !goneTargets.has(unanimousTarget)
+    && unanimousTarget !== keepId && scene.nodes[unanimousTarget]) {
+    keep.maskFor = unanimousTarget;
+  } else {
+    if ([...ownTargets].some(Boolean)) summary.clearedMaskIds.push(keepId);
+    keep.maskFor = null;
+  }
+  // External masks that pointed at absorbed geometry now point
+  // at the kept object, which contains that geometry.
+  for (const node of Object.values(scene.nodes)) {
+    if (node.kind !== 'object' || node.id === keepId || !node.maskFor) {
+      continue;
+    }
+    if (goneTargets.has(node.maskFor)) {
+      node.maskFor = keepId;
+      summary.retargetedMaskIds.push(node.id);
+    } else if (!scene.nodes[node.maskFor]) {
+      node.maskFor = null;
+    }
+  }
+  // Absorbed instances leave their sets; prune the mesh library.
+  syncSharedMeshes(scene);
+  return summary;
+};
+
 export const mergeAndWeld = (scene, ids, epsilon = WELD_EPSILON) => {
   repairSceneHierarchy(scene);
   const objectIds = activeVertexObjectIds(scene, ids ?? []);
@@ -2077,74 +2157,393 @@ export const mergeAndWeld = (scene, ids, epsilon = WELD_EPSILON) => {
     summary.madeSingleUser.push(keep.name);
   }
 
-  // Mask assignment of the merged set, decided before removal:
-  // preserved only when unanimous on one external target.
-  const ownTargets = new Set(objectIds.map((id) => scene.nodes[id].maskFor));
-  const unanimousTarget = ownTargets.size === 1
-    ? [...ownTargets][0] : undefined;
-  const removedSet = new Set(otherIds);
-
   keep.mesh = welded.mesh;
-  // Remove merged-away nodes by hand rather than deleteNode: its
-  // mask clearing would lose assignments this merge retargets.
-  const removeNodeOnly = (id) => {
-    detachNode(scene, id);
-    delete scene.nodes[id];
-  };
-  // Only groups this merge could empty are candidates for removal
-  // (ancestors of merged-away objects, selected groups) — a
-  // pre-existing empty group elsewhere is not ours to delete.
-  const candidateGroupIds = new Set();
-  for (const id of [...otherIds, ...(ids ?? [])]) {
-    if (scene.nodes[id]?.kind === 'group') candidateGroupIds.add(id);
-    ancestorsOf(scene, id).forEach((ancestor) => candidateGroupIds.add(ancestor));
+  return absorbObjects(scene, ids, objectIds, summary);
+};
+
+// --- Boolean Union ------------------------------------------------------------
+// Union selected objects/groups into one solid (Model/Edit menu +
+// inspector): sequential BSP union (src/model/csg.js) in world
+// space, welded back into shared-vertex topology in the first
+// object's local space, so its id/name/default material/transform/
+// parent survive and the others are absorbed (absorbObjects mask/
+// group rules, shared with Merge & Weld). Internal faces where
+// solids overlap or one contains another drop out; the surviving
+// surface meets along new intersection edges. Disjoint solids
+// become separate shells of the one result object. Faces come out
+// triangulated, like a mask bake. Face materials carry per source
+// face: the kept object's inheriting faces stay null (its
+// default), absorbed objects' inheriting faces pin their own
+// default explicitly.
+//
+// A single selected object self-cleans when it holds several
+// intersecting shells — e.g. three overlapping objects previously
+// joined with Merge & Weld, whose shells are still separate
+// face-connected components. Each shell is unioned in turn. A
+// single shell that intersects itself cannot be split back into
+// its originals, so that is refused with the reason, as are open
+// (boundary-edge) and non-manifold meshes: Union needs closed
+// solids. Refusals and no-ops leave the scene untouched; the
+// result is computed and validated before anything mutates.
+
+const vecSub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const vecDot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const vecCross = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+
+// Validate a mesh as closed solid shell(s) and split it into
+// face-connected components (shells). Returns { ok, components:
+// [{ faceIndices, volume, bounds }] } or { ok: false, kind,
+// detail } with kind 'open' | 'non-manifold' | 'degenerate'.
+const analyzeSolidMesh = (mesh) => {
+  if (!mesh || !Array.isArray(mesh.vertices) || !Array.isArray(mesh.faces)
+    || !mesh.faces.length) {
+    return { ok: false, kind: 'degenerate', detail: 'empty mesh' };
   }
-  for (const id of otherIds) {
-    if (scene.nodes[id]) removeNodeOnly(id);
+  const edgeFaces = new Map(); // "a:b" (a<b) -> [{ face, forward }]
+  const adjacency = mesh.faces.map(() => new Set());
+  for (let faceIndex = 0; faceIndex < mesh.faces.length; faceIndex += 1) {
+    const face = mesh.faces[faceIndex];
+    if (!Array.isArray(face) || face.length < 3
+      || new Set(face).size !== face.length
+      || face.some((vi) => !Number.isInteger(vi)
+        || vi < 0 || vi >= mesh.vertices.length
+        || !Array.isArray(mesh.vertices[vi])
+        || mesh.vertices[vi].some((c) => !Number.isFinite(c)))) {
+      return { ok: false, kind: 'degenerate', detail: 'invalid face' };
+    }
+    // Newell normal magnitude is twice the face area.
+    const normal = [0, 0, 0];
+    face.forEach((vi, i) => {
+      const p = mesh.vertices[vi];
+      const q = mesh.vertices[face[(i + 1) % face.length]];
+      normal[0] += (p[1] - q[1]) * (p[2] + q[2]);
+      normal[1] += (p[2] - q[2]) * (p[0] + q[0]);
+      normal[2] += (p[0] - q[0]) * (p[1] + q[1]);
+    });
+    if (Math.hypot(...normal) <= 1e-12) {
+      return { ok: false, kind: 'degenerate', detail: 'zero-area face' };
+    }
+    face.forEach((a, i) => {
+      const b = face[(i + 1) % face.length];
+      const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+      if (!edgeFaces.has(key)) edgeFaces.set(key, []);
+      edgeFaces.get(key).push({ face: faceIndex, forward: a < b });
+    });
   }
-  // Groups emptied by the merge (a selected group whose objects
-  // all merged into a kept object elsewhere, say) go too, up the
-  // ancestor chain; a group still holding the kept object or a
-  // reference plane stays.
-  let emptied = true;
-  while (emptied) {
-    emptied = false;
-    for (const id of candidateGroupIds) {
-      const node = scene.nodes[id];
-      if (node?.kind === 'group' && !node.children.length) {
-        summary.removedGroupIds.push(id);
-        candidateGroupIds.delete(id);
-        removeNodeOnly(id);
-        emptied = true;
+  for (const uses of edgeFaces.values()) {
+    if (uses.length === 1) {
+      return { ok: false, kind: 'open', detail: 'boundary edges' };
+    }
+    if (uses.length > 2) {
+      return {
+        ok: false,
+        kind: 'non-manifold',
+        detail: `an edge shared by ${uses.length} faces`,
+      };
+    }
+    if (uses[0].forward === uses[1].forward) {
+      return {
+        ok: false,
+        kind: 'non-manifold',
+        detail: 'inconsistent face winding',
+      };
+    }
+    adjacency[uses[0].face].add(uses[1].face);
+    adjacency[uses[1].face].add(uses[0].face);
+  }
+  const seen = new Set();
+  const components = [];
+  for (let start = 0; start < mesh.faces.length; start += 1) {
+    if (seen.has(start)) continue;
+    const faceIndices = [];
+    const queue = [start];
+    seen.add(start);
+    while (queue.length) {
+      const faceIndex = queue.pop();
+      faceIndices.push(faceIndex);
+      for (const next of adjacency[faceIndex]) {
+        if (!seen.has(next)) {
+          seen.add(next);
+          queue.push(next);
+        }
       }
     }
+    const faces = faceIndices.map((index) => mesh.faces[index]);
+    const volume = signedVolume({ vertices: mesh.vertices, faces });
+    if (Math.abs(volume) <= 1e-9) {
+      return { ok: false, kind: 'degenerate', detail: 'zero-volume shell' };
+    }
+    const bounds = {
+      min: [Infinity, Infinity, Infinity],
+      max: [-Infinity, -Infinity, -Infinity],
+    };
+    for (const face of faces) {
+      for (const vi of face) {
+        mesh.vertices[vi].forEach((c, axis) => {
+          bounds.min[axis] = Math.min(bounds.min[axis], c);
+          bounds.max[axis] = Math.max(bounds.max[axis], c);
+        });
+      }
+    }
+    components.push({ faceIndices, volume, bounds });
   }
-  const goneTargets = new Set([
-    ...removedSet, ...summary.removedGroupIds,
-  ]);
+  return { ok: true, components };
+};
 
-  // The merged object's own mask assignment.
-  if (unanimousTarget && !goneTargets.has(unanimousTarget)
-    && unanimousTarget !== keepId && scene.nodes[unanimousTarget]) {
-    keep.maskFor = unanimousTarget;
-  } else {
-    if ([...ownTargets].some(Boolean)) summary.clearedMaskIds.push(keepId);
-    keep.maskFor = null;
+// Triangle-triangle intersection (separating-axis test, touching
+// counts) for the self-intersection check below. Coplanar pairs
+// fall back to a 2D separating-axis test in the dominant plane.
+const trianglesIntersect = (a, b) => {
+  const separated = (pointsA, pointsB, axis) => {
+    if (vecDot(axis, axis) <= 1e-24) return false;
+    const project = (points) => points.map((p) => vecDot(p, axis));
+    const projA = project(pointsA);
+    const projB = project(pointsB);
+    return Math.max(...projA) < Math.min(...projB) - 1e-9
+      || Math.max(...projB) < Math.min(...projA) - 1e-9;
+  };
+  const edgesOfTri = (tri) => [0, 1, 2].map(
+    (i) => vecSub(tri[(i + 1) % 3], tri[i]),
+  );
+  const edgesA = edgesOfTri(a.points);
+  const edgesB = edgesOfTri(b.points);
+  const axes = [a.normal, b.normal];
+  for (const edgeA of edgesA) {
+    for (const edgeB of edgesB) axes.push(vecCross(edgeA, edgeB));
   }
-  // External masks that pointed at merged-away geometry now point
-  // at the merged object, which contains that geometry.
-  for (const node of Object.values(scene.nodes)) {
-    if (node.kind !== 'object' || node.id === keepId || !node.maskFor) {
-      continue;
-    }
-    if (goneTargets.has(node.maskFor)) {
-      node.maskFor = keepId;
-      summary.retargetedMaskIds.push(node.id);
-    } else if (!scene.nodes[node.maskFor]) {
-      node.maskFor = null;
+  if (axes.some((axis) => separated(a.points, b.points, axis))) return false;
+  const parallel = Math.hypot(...vecCross(a.normal, b.normal))
+    <= 1e-9 * Math.hypot(...a.normal) * Math.hypot(...b.normal);
+  const coplanar = parallel
+    && Math.abs(vecDot(a.normal, vecSub(b.points[0], a.points[0])))
+      <= 1e-9 * Math.hypot(...a.normal);
+  if (!coplanar) return true;
+  const drop = a.normal.indexOf(
+    a.normal.reduce((best, c) => (Math.abs(c) > Math.abs(best) ? c : best), 0),
+  );
+  const flat = (tri) => tri.points.map(
+    (p) => p.filter((_, axis) => axis !== drop),
+  );
+  const flatA = flat(a);
+  const flatB = flat(b);
+  const flatEdges = [flatA, flatB].flatMap((points) => [0, 1, 2].map((i) => {
+    const edge = [
+      points[(i + 1) % 3][0] - points[i][0],
+      points[(i + 1) % 3][1] - points[i][1],
+    ];
+    return [-edge[1], edge[0], 0];
+  }));
+  const lift = (points) => points.map((p) => [p[0], p[1], 0]);
+  return !flatEdges.some(
+    (axis) => separated(lift(flatA), lift(flatB), axis),
+  );
+};
+
+// Does one shell's surface pass through itself? Triangle pairs
+// sharing a vertex are neighbours, not intersections (a face
+// crossing another face it shares only a corner with slips past —
+// the joined-shells case this guards is separate components, and
+// those union cleanly). Sweep on x bounds keeps pair tests local.
+const shellSelfIntersects = (mesh, faceIndices) => {
+  const triangles = [];
+  for (const faceIndex of faceIndices) {
+    const face = mesh.faces[faceIndex];
+    for (let i = 1; i + 1 < face.length; i += 1) {
+      const ids = [face[0], face[i], face[i + 1]];
+      const points = ids.map((vi) => mesh.vertices[vi]);
+      triangles.push({
+        ids: new Set(ids),
+        points,
+        normal: vecCross(
+          vecSub(points[1], points[0]), vecSub(points[2], points[0]),
+        ),
+        min: [0, 1, 2].map((axis) => Math.min(...points.map((p) => p[axis]))),
+        max: [0, 1, 2].map((axis) => Math.max(...points.map((p) => p[axis]))),
+      });
     }
   }
-  return summary;
+  const sorted = triangles.sort((a, b) => a.min[0] - b.min[0]);
+  let active = [];
+  for (const tri of sorted) {
+    active = active.filter((other) => other.max[0] >= tri.min[0] - 1e-9);
+    for (const other of active) {
+      if ([1, 2].some((axis) => other.max[axis] < tri.min[axis] - 1e-9
+        || tri.max[axis] < other.min[axis] - 1e-9)) continue;
+      if ([...tri.ids].some((id) => other.ids.has(id))) continue;
+      if (trianglesIntersect(tri, other)) return true;
+    }
+    active.push(tri);
+  }
+  return false;
+};
+
+// Object ids a Union would consume: selected objects plus group
+// descendants, in selection order, duplicates removed. Unlike
+// activeVertexObjectIds, Ghost/Off objects count — the selection
+// was explicit (outliner), so their geometry unions too.
+export const unionObjectIds = (scene, ids) => {
+  const objectIds = [];
+  const visited = new Set();
+  const visit = (id) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const node = scene.nodes[id];
+    if (!node) return;
+    if (node.kind === 'object') {
+      if (!objectIds.includes(id)) objectIds.push(id);
+    } else if (node.kind === 'group') {
+      (node.children ?? []).forEach(visit);
+    }
+  };
+  (ids ?? []).forEach(visit);
+  return objectIds;
+};
+
+export const unionObjects = (scene, ids) => {
+  repairSceneHierarchy(scene);
+  const objectIds = unionObjectIds(scene, ids ?? []);
+  const skippedIds = (ids ?? []).filter((id) => {
+    const node = scene.nodes[id];
+    return node && node.kind === 'reference';
+  });
+  const [keepId, ...otherIds] = objectIds;
+  const summary = {
+    id: keepId ?? null,
+    name: keepId ? scene.nodes[keepId].name : null,
+    unionObjects: objectIds.length,
+    shells: 0,
+    removedIds: otherIds,
+    skippedIds,
+    removedGroupIds: [],
+    clearedMaskIds: [],
+    retargetedMaskIds: [],
+    madeSingleUser: [],
+    volumeBefore: 0,
+    volumeAfter: 0,
+    changed: false,
+    outcome: 'refused',
+    reason: null,
+  };
+  const refuse = (reason, outcome = 'refused') => {
+    summary.reason = reason;
+    summary.outcome = outcome;
+    return summary;
+  };
+  if (!objectIds.length) {
+    return refuse(skippedIds.length
+      ? 'Reference planes can\'t be unioned — select objects or a group'
+      : 'Select at least one object or group first, then Union');
+  }
+
+  // Validate every source and split it into shells before
+  // mutating anything, so a refusal leaves the scene untouched.
+  const shells = [];
+  for (const id of objectIds) {
+    const node = scene.nodes[id];
+    const world = meshInWorld(scene, id);
+    const analysis = analyzeSolidMesh(world);
+    if (!analysis.ok) {
+      if (analysis.kind === 'open') {
+        return refuse(`${node.name} is open — Union needs closed solids `
+          + '(boundary edges found). Close it first '
+          + '(Create Face / Merge & Weld)');
+      }
+      if (analysis.kind === 'non-manifold') {
+        return refuse(`${node.name} is non-manifold (${analysis.detail}) `
+          + '— Union needs closed solids');
+      }
+      return refuse(`${node.name} can't be unioned (${analysis.detail})`);
+    }
+    for (const component of analysis.components) {
+      if (shellSelfIntersects(world, component.faceIndices)) {
+        return refuse(objectIds.length === 1
+          && analysis.components.length === 1
+          ? `${node.name} self-intersects within a single shell — Union `
+            + 'cleans joined separate shells; select the original '
+            + 'objects, or split this shell first'
+          : `${node.name} self-intersects within a single shell `
+            + '— fix or split it before Union');
+      }
+      shells.push({
+        objectId: id,
+        bounds: component.bounds,
+        volume: Math.abs(component.volume),
+        mesh: {
+          vertices: world.vertices,
+          faces: component.faceIndices.map((index) => world.faces[index]),
+          faceMaterials: component.faceIndices.map((index) => {
+            const override = world.faceMaterials[index] ?? null;
+            return id === keepId
+              ? override
+              : (override ?? node.materialId ?? null);
+          }),
+        },
+      });
+    }
+  }
+  summary.shells = shells.length;
+  summary.volumeBefore = shells.reduce((sum, shell) => sum + shell.volume, 0);
+  summary.volumeAfter = summary.volumeBefore;
+
+  if (objectIds.length === 1) {
+    if (shells.length === 1) {
+      return refuse(
+        `${summary.name} is already one solid — nothing to union`, 'info',
+      );
+    }
+    const anyTouching = shells.some((shell, i) => shells.slice(i + 1)
+      .some((other) => [0, 1, 2].every(
+        (axis) => shell.bounds.min[axis] <= other.bounds.max[axis]
+          && other.bounds.min[axis] <= shell.bounds.max[axis],
+      )));
+    if (!anyTouching) {
+      return refuse(`${summary.name} already holds ${shells.length} `
+        + 'separate shells that don\'t intersect — nothing to union', 'info');
+    }
+  }
+
+  // Sequential BSP union in world space, then weld the triangle
+  // soup back into shared-vertex topology (intersection curves
+  // become real edges) and validate before committing to it.
+  const result = unionMeshes(shells.map((shell) => shell.mesh));
+  const welded = meshFromTriangles(result.triangles);
+  const check = analyzeSolidMesh(welded);
+  const volumeAfter = Math.abs(signedVolume(welded));
+  if (!check.ok || volumeAfter <= 1e-9) {
+    return refuse('Union result would be '
+      + `${check.ok ? 'empty' : check.kind} `
+      + '(solids touching only at an edge do this) — scene untouched',
+    'failed');
+  }
+  summary.volumeAfter = volumeAfter;
+
+  const keep = scene.nodes[keepId];
+  const inverse = invert(worldMatrix(scene, keepId));
+  const mesh = {
+    vertices: welded.vertices.map((v) => transformPoint(inverse, v)),
+    faces: welded.faces,
+    faceMaterials: welded.faceMaterials,
+  };
+  if (signedVolume(mesh) < -1e-9) {
+    mesh.faces = mesh.faces.map((face) => [...face].reverse());
+  }
+
+  // The kept object absorbs the union; if it is an instance,
+  // break its link first so siblings keep the original mesh.
+  // Absorbed instances simply leave their set.
+  if (isInstance(scene, keepId)) {
+    makeSingleUser(scene, keepId);
+    summary.madeSingleUser.push(keep.name);
+  }
+  keep.mesh = mesh;
+  delete keep.primitive;
+  summary.changed = true;
+  summary.outcome = 'unioned';
+  return absorbObjects(scene, ids, objectIds, summary);
 };
 
 // --- Cleaving -----------------------------------------------------------------
