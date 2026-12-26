@@ -303,7 +303,20 @@ preferences-dialog {
 
   & .menu-subpanel {
     top: -5px;
-    left: calc(100% + 2px);
+    /* Flush against (slightly overlapping) the parent panel —
+       no pointer gap to cross. The ::before bridge extends the
+       submenu's hover area back over the parent's edge so a
+       diagonal pointer path stays "inside" the submenu. */
+    left: calc(100% - 1px);
+
+    &::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: -12px;
+      width: 12px;
+    }
   }
 
   & .menu-item {
@@ -943,7 +956,12 @@ diagnostics-panel {
 
   & .submenu-left .menu-subpanel {
     left: auto;
-    right: calc(100% + 2px);
+    right: calc(100% - 1px);
+
+    &::before {
+      left: auto;
+      right: -12px;
+    }
   }
 }
 

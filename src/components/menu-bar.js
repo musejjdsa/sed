@@ -12,6 +12,7 @@
 
 import { buildMenus, menuStateFromStore } from './menu-model.js';
 import { escapeHtml } from './escape-html.js';
+import { attachSubmenuHover } from './submenu-hover.js';
 
 const itemHtml = (entry) => {
   if (entry.separator) return '<div class="menu-separator" role="separator"></div>';
@@ -180,6 +181,9 @@ export class MenuBar extends HTMLElement {
       });
     });
 
+    // Same hover-intent submenu behaviour as the outliner
+    // context menu (Apply Transforms / Theme submenus).
+    attachSubmenuHover(this);
     this.querySelectorAll('[data-menu-item]').forEach((button) => {
       const subpanel = button.parentElement.classList.contains('menu-submenu-wrap')
         ? button.nextElementSibling
@@ -194,13 +198,6 @@ export class MenuBar extends HTMLElement {
         subpanel.hidden = true;
         button.setAttribute('aria-expanded', 'false');
       };
-      button.addEventListener('mouseenter', () => {
-        // Hovering a sibling closes any open submenu in this panel.
-        button.closest('.menu-panel')
-          ?.querySelectorAll('.menu-subpanel')
-          .forEach((panel) => { if (panel !== subpanel) panel.hidden = true; });
-        openSub();
-      });
       button.addEventListener('click', () => {
         if (subpanel) {
           if (subpanel.hidden) openSub();

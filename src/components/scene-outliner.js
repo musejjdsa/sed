@@ -32,6 +32,7 @@ import { escapeHtml } from './escape-html.js';
 import {
   buildOutlinerContextMenu, clampMenuPosition,
 } from './outliner-menu-model.js';
+import { attachSubmenuHover } from './submenu-hover.js';
 
 const EYE_ICONS = { on: EYE_ICON, ghost: EYE_GHOST_ICON, off: EYE_OFF_ICON };
 
@@ -399,6 +400,10 @@ export class SceneOutliner extends HTMLElement {
       ':scope > .menu-item:not([disabled]),'
       + ' :scope > .menu-submenu-wrap > .menu-item:not([disabled])',
     )];
+    // Hover open/close with intent delay (submenu-hover.js):
+    // crossing a sibling diagonally toward Visibility's
+    // submenu must not close it before the pointer arrives.
+    attachSubmenuHover(panel);
     panel.querySelectorAll('[data-context-action]').forEach((button) => {
       const subpanel = button.parentElement.classList
         .contains('menu-submenu-wrap')
@@ -414,12 +419,6 @@ export class SceneOutliner extends HTMLElement {
         subpanel.hidden = true;
         button.setAttribute('aria-expanded', 'false');
       };
-      button.addEventListener('mouseenter', () => {
-        panel.querySelectorAll('.menu-subpanel').forEach((sub) => {
-          if (sub !== subpanel) sub.hidden = true;
-        });
-        openSub();
-      });
       button.addEventListener('click', () => {
         if (subpanel) {
           if (subpanel.hidden) openSub();
