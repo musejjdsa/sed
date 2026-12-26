@@ -4,7 +4,7 @@
 // (grid-settings-form.js, shared with the top-bar popover) plus
 // the spotlight size/feather/opacity/colour section; General
 // holds the theme placeholder (Dark active, Light disabled)
-// and the Perspective-camera-in-ortho-views toggle.
+// and the Perspective-camera / nest-instances toggles.
 // Everything live-applies and persists through the store/layout,
 // exactly like the popover — there is no Apply/Cancel.
 //
@@ -47,8 +47,8 @@ export class PreferencesDialog extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (!['grid', 'diagnostics', 'appearance', 'perspective-camera']
-        .includes(detail.kind) || !this._open) return;
+      if (!['grid', 'diagnostics', 'appearance', 'perspective-camera',
+        'outliner'].includes(detail.kind) || !this._open) return;
       // Don't clobber the control being edited (the form updates
       // its own readouts); external changes (popover/menu) sync
       // when focus is elsewhere.
@@ -112,6 +112,11 @@ export class PreferencesDialog extends HTMLElement {
         <sed-checkbox data-show-perspective-camera
           ${store.showPerspectiveCamera ? 'checked' : ''}>
           Show Perspective Camera in Ortho Views
+        </sed-checkbox>
+        <div class="grid-pop-subtitle">Outliner</div>
+        <sed-checkbox data-nest-instances
+          ${store.nestInstancesInOutliner ? 'checked' : ''}>
+          Nest Instances Under Parent
         </sed-checkbox>
         <div class="grid-pop-subtitle">Theme</div>
         <div class="prefs-theme-row" aria-current="true">
@@ -221,6 +226,10 @@ export class PreferencesDialog extends HTMLElement {
       this.querySelector('[data-show-perspective-camera]')
         ?.addEventListener('change', (event) => {
           store.setShowPerspectiveCamera(event.target.checked);
+        });
+      this.querySelector('[data-nest-instances]')
+        ?.addEventListener('change', (event) => {
+          store.setNestInstancesInOutliner(event.target.checked);
         });
     }
     if (this._category === 'diagnostics') {

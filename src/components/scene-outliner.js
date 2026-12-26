@@ -19,6 +19,14 @@
 // (view/outliner-state.js; modeler-app owns storage and listens
 // for 'outliner-collapse-change').
 //
+// Instances nest beneath their earliest-created display parent
+// (View > Nest Instances in Outliner, on by default), likewise
+// collapsible via the parent row's disclosure. Nesting is
+// display only: rows keep their actual parent/sibling index for
+// drag reparent, reorder, eye inheritance and context actions,
+// so an instance shown under its parent still drags into/out of
+// real groups exactly as before.
+//
 // Drag a row (pointer events, touch included) into a group
 // (drop on the group's middle), between siblings (drop on a
 // row's top/bottom edge — reorder, or reparent when the row
@@ -53,13 +61,16 @@ import {
 } from './outliner-menu-model.js';
 import { attachSubmenuHover } from './submenu-hover.js';
 import {
-  instanceCount, normalizeNodeSelection, planReparent,
+  normalizeNodeSelection, planReparent,
 } from '../model/scene-model.js';
 import { resolveOutlinerDrop } from './outliner-drop-model.js';
 import {
-  collectGroupIds, expandAncestors, isGroupCollapsed,
-  normalizeCollapsedGroupIds, setAllGroupsCollapsed,
-  toggleCollapsedGroup,
+  buildOutlinerDisplayTree, collectGroupIds,
+  collectInstanceParentIds, expandOutlinerAncestors,
+  instanceDisplayRelations, isGroupCollapsed, isInstanceCollapsed,
+  normalizeCollapsedGroupIds, normalizeCollapsedInstanceIds,
+  setAllGroupsCollapsed, setAllInstancesCollapsed,
+  toggleCollapsedGroup, toggleCollapsedInstance,
 } from '../view/outliner-state.js';
 
 const EYE_ICONS = { on: EYE_ICON, ghost: EYE_GHOST_ICON, off: EYE_OFF_ICON };
@@ -99,27 +110,65 @@ export class SceneOutliner extends HTMLElement {
     return [...(this._collapsedGroupIds ?? [])];
   }
 
+  // Collapsed instance-parent ids (layout state, set by
+  // modeler-app): nested instances hide under their parent row.
+  set collapsedInstanceIds(ids) {
+    this._collapsedInstanceIds = normalizeCollapsedInstanceIds(ids);
+    if (this._store) this.render();
+  }
+
+  get collapsedInstanceIds() {
+    return [...(this._collapsedInstanceIds ?? [])];
+  }
+
   // Update collapse state, notify modeler-app to persist it with
   // the layout, and re-render. No store/scene event: collapsing
   // is list presentation only, never an undo step.
-  setCollapsedGroupIds(ids) {
-    const next = normalizeCollapsedGroupIds(ids);
-    if (JSON.stringify(next) === JSON.stringify(this.collapsedGroupIds)) {
+  setCollapsedState({ collapsedGroupIds, collapsedInstanceIds }) {
+    const nextGroups = normalizeCollapsedGroupIds(
+      collapsedGroupIds ?? this.collapsedGroupIds,
+    );
+    const nextInstances = normalizeCollapsedInstanceIds(
+      collapsedInstanceIds ?? this.collapsedInstanceIds,
+    );
+    if (JSON.stringify(nextGroups) === JSON.stringify(this.collapsedGroupIds)
+      && JSON.stringify(nextInstances)
+        === JSON.stringify(this.collapsedInstanceIds)) {
       return false;
     }
-    this._collapsedGroupIds = next;
+    this._collapsedGroupIds = nextGroups;
+    this._collapsedInstanceIds = nextInstances;
     this.dispatchEvent(new CustomEvent('outliner-collapse-change', {
       bubbles: true,
-      detail: { collapsedGroupIds: [...next] },
+      detail: {
+        collapsedGroupIds: [...nextGroups],
+        collapsedInstanceIds: [...nextInstances],
+      },
     }));
     this.render();
     return true;
+  }
+
+  setCollapsedGroupIds(ids) {
+    return this.setCollapsedState({ collapsedGroupIds: ids });
+  }
+
+  setCollapsedInstanceIds(ids) {
+    return this.setCollapsedState({ collapsedInstanceIds: ids });
   }
 
   toggleGroupCollapsed(id) {
     if (this._store?.scene.nodes[id]?.kind !== 'group') return false;
     return this.setCollapsedGroupIds(
       toggleCollapsedGroup(this.collapsedGroupIds, id),
+    );
+  }
+
+  toggleInstanceCollapsed(id) {
+    if (!collectInstanceParentIds(this._store?.scene)
+      .includes(id)) return false;
+    return this.setCollapsedInstanceIds(
+      toggleCollapsedInstance(this.collapsedInstanceIds, id),
     );
   }
 
@@ -132,11 +181,29 @@ export class SceneOutliner extends HTMLElement {
     );
   }
 
+  // Reveal nested instances under their display parent (after a
+  // drag/move of one of them, so its row is visible).
+  expandInstanceParent(id) {
+    if (!id || !isInstanceCollapsed(this.collapsedInstanceIds, id)) return;
+    this.setCollapsedInstanceIds(
+      this.collapsedInstanceIds.filter((parentId) => parentId !== id),
+    );
+  }
+
   setAllGroupsCollapsed(collapsed) {
     if (!this._store) return false;
     return this.setCollapsedGroupIds(setAllGroupsCollapsed(
       this.collapsedGroupIds,
       collectGroupIds(this._store.scene),
+      collapsed,
+    ));
+  }
+
+  setAllInstancesCollapsed(collapsed) {
+    if (!this._store) return false;
+    return this.setCollapsedInstanceIds(setAllInstancesCollapsed(
+      this.collapsedInstanceIds,
+      collectInstanceParentIds(this._store.scene),
       collapsed,
     ));
   }
@@ -151,7 +218,7 @@ export class SceneOutliner extends HTMLElement {
         if (id) this.startRename(id);
         return;
       }
-      if (!['scene', 'selection'].includes(detail.kind)) return;
+      if (!['scene', 'selection', 'outliner'].includes(detail.kind)) return;
       // Don't clobber the inline rename editor mid-typing; a
       // deleted renaming target cancels the edit instead.
       if (this._renamingId) {
@@ -188,18 +255,19 @@ export class SceneOutliner extends HTMLElement {
   startRename(id) {
     if (!this._store?.scene.nodes[id]) return;
     this._contextMenu = null;
-    // A selected node inside a collapsed group renames in place:
-    // expand its ancestors so the inline editor has a row.
-    const expanded = expandAncestors(
-      this.collapsedGroupIds, this._store.scene, id,
+    // A selected node hidden by a collapsed group (or nested
+    // under a collapsed instance parent) renames in place:
+    // expand whatever hides it so the inline editor has a row.
+    const expanded = expandOutlinerAncestors(
+      {
+        collapsedGroupIds: this.collapsedGroupIds,
+        collapsedInstanceIds: this.collapsedInstanceIds,
+      },
+      this._store.scene,
+      id,
+      { nestInstances: this._store.nestInstancesInOutliner !== false },
     );
-    if (JSON.stringify(expanded) !== JSON.stringify(this.collapsedGroupIds)) {
-      this._collapsedGroupIds = expanded;
-      this.dispatchEvent(new CustomEvent('outliner-collapse-change', {
-        bubbles: true,
-        detail: { collapsedGroupIds: [...expanded] },
-      }));
-    }
+    this.setCollapsedState(expanded);
     this._renamingId = id;
     this.render();
     const input = this.querySelector('[data-rename-input]');
@@ -249,6 +317,9 @@ export class SceneOutliner extends HTMLElement {
     const store = this._store;
     const { id } = this._contextMenu;
     const groupIds = collectGroupIds(store.scene);
+    const nestInstances = store.nestInstancesInOutliner !== false;
+    const instanceParentIds = nestInstances
+      ? collectInstanceParentIds(store.scene) : [];
     return {
       selectionCount: store.selection.nodes.length,
       rootCount: store.selectedRootIds().length,
@@ -269,6 +340,15 @@ export class SceneOutliner extends HTMLElement {
       ),
       anyGroupExpanded: groupIds.some(
         (groupId) => !isGroupCollapsed(this.collapsedGroupIds, groupId),
+      ),
+      isInstanceParent: instanceParentIds.includes(id),
+      instancesCollapsed: isInstanceCollapsed(this.collapsedInstanceIds, id),
+      hasAnyInstanceParent: instanceParentIds.length > 0,
+      anyInstancesCollapsed: instanceParentIds.some(
+        (parentId) => isInstanceCollapsed(this.collapsedInstanceIds, parentId),
+      ),
+      anyInstancesExpanded: instanceParentIds.some(
+        (parentId) => !isInstanceCollapsed(this.collapsedInstanceIds, parentId),
       ),
       moveTargets: store.moveToGroupTargets(),
       canMoveToRoot: store.canMoveSelectionToRoot(),
@@ -302,7 +382,10 @@ export class SceneOutliner extends HTMLElement {
       const result = store.moveNodesToParent(
         store.selection.nodes, parentId,
       );
-      if (result.changed) this.expandGroup(parentId);
+      if (result.changed) {
+        this.expandGroup(parentId);
+        this.revealNestedSelection();
+      }
     }
     else if (action === 'move-up') store.reorderNode(id, 'up');
     else if (action === 'move-down') store.reorderNode(id, 'down');
@@ -310,16 +393,33 @@ export class SceneOutliner extends HTMLElement {
     else if (action === 'send-to-back') store.reorderNode(id, 'back');
     else if (action === 'toggle-collapse-group') {
       this.toggleGroupCollapsed(id);
+    } else if (action === 'toggle-collapse-instances') {
+      this.toggleInstanceCollapsed(id);
     } else if (action === 'collapse-all-groups') {
       this.setAllGroupsCollapsed(true);
     } else if (action === 'expand-all-groups') {
       this.setAllGroupsCollapsed(false);
+    } else if (action === 'collapse-all-instances') {
+      this.setAllInstancesCollapsed(true);
+    } else if (action === 'expand-all-instances') {
+      this.setAllInstancesCollapsed(false);
     } else if (action === 'frame') {
       // modeler-app frames the active pane on this event (same
       // route as View > Frame Selection).
       this.dispatchEvent(new CustomEvent('frame', { bubbles: true }));
     }
     this.render();
+  }
+
+  // After moving nested instance(s), expand their display
+  // parent so the moved rows are visible where they now sit in
+  // the list (their actual group may have just changed).
+  revealNestedSelection() {
+    if (this._store.nestInstancesInOutliner === false) return;
+    const { parentById } = instanceDisplayRelations(this._store.scene);
+    for (const id of this._store.selection.nodes) {
+      this.expandInstanceParent(parentById.get(id));
+    }
   }
 
   render() {
@@ -330,7 +430,13 @@ export class SceneOutliner extends HTMLElement {
     const contextFocus = this._contextMenu
       && this.contains(document.activeElement)
       ? document.activeElement.dataset?.contextAction : null;
-    const row = (id, depth, parentId = null, siblingIndex = 0) => {
+    const displayTree = buildOutlinerDisplayTree(store.scene, {
+      nestInstances: store.nestInstancesInOutliner !== false,
+      collapsedGroupIds: this.collapsedGroupIds,
+      collapsedInstanceIds: this.collapsedInstanceIds,
+    });
+    const row = (entry) => {
+      const { id, depth } = entry;
       const node = store.scene.nodes[id];
       const selected = store.selection.nodes.includes(id);
       const swatch = node.kind === 'object'
@@ -338,21 +444,27 @@ export class SceneOutliner extends HTMLElement {
         : node.kind === 'reference'
           ? `<span class="swatch reference-swatch">${REFERENCE_ICON}</span>`
           : '<span class="swatch group-swatch"></span>';
-      const collapsed = node.kind === 'group'
-        && isGroupCollapsed(this.collapsedGroupIds, id);
-      const children = node.kind === 'group' && !collapsed
-        ? node.children.map((child, at) => row(child, depth + 1, id, at)).join('')
-        : '';
+      const collapsed = entry.groupCollapsed || entry.instanceCollapsed;
+      const collapsible = node.kind === 'group' || entry.isInstanceParent;
+      const collapseKind = node.kind === 'group' ? 'group' : 'instance';
+      const children = entry.displayChildren.map(row).join('');
       const maskTarget = node.kind === 'object' && node.maskFor
         ? store.scene.nodes[node.maskFor]
         : null;
       const label = maskTarget
         ? `${node.name} — mask → ${maskTarget.name}`
         : node.name;
-      const instances = node.kind === 'object'
-        ? instanceCount(store.scene, id) : 0;
+      const instances = entry.instanceCount;
+      const instanceParent = entry.instanceParentId
+        ? store.scene.nodes[entry.instanceParentId]
+        : null;
       const title = (instances > 1
-        ? `Instance — shares mesh/materials with ${instances - 1} other`
+        ? `${instanceParent
+            ? `Instance of ${instanceParent.name} (shown nested under it; actual hierarchy unchanged)`
+            : entry.isInstanceParent
+              ? `Instance parent — earliest-created of ${instances} sharing one mesh; the others nest beneath it in this list`
+              : 'Instance'}`
+          + ` — shares mesh/materials with ${instances - 1} other`
           + `${instances > 2 ? 's' : ''}; edits propagate to all`
           + ' — Shift-click to add to selection'
         : maskTarget
@@ -364,8 +476,15 @@ export class SceneOutliner extends HTMLElement {
         + (node.kind === 'group'
           ? ` — ${collapsed ? 'collapsed' : 'expanded'}`
             + ` (${node.children.length} child${node.children.length === 1 ? '' : 'ren'}`
-            + `${collapsed ? ' hidden in list' : ''}); Left/Right collapses/expands`
-          : '')
+            + `${collapsed ? ' hidden in list' : ''}`
+            + `${entry.nestedElsewhereCount
+              ? `; ${entry.nestedElsewhereCount} shown under instance parent`
+              : ''}); Left/Right collapses/expands`
+          : entry.isInstanceParent
+            ? ` — instances ${collapsed ? 'collapsed' : 'expanded'}`
+              + ` (${instances - 1} nested${collapsed ? ' hidden in list' : ''});`
+              + ' Left/Right collapses/expands'
+            : '')
         + ' — drag to move into/out of a group; double-click or right-click to rename';
       const ownVisibility = nodeVisibility(node);
       const effective = effectiveVisibility(store.scene, id);
@@ -397,16 +516,22 @@ export class SceneOutliner extends HTMLElement {
               ${node.locked ? LOCK_ICON : UNLOCK_ICON}</sed-button>
           </sed-tooltip>` : '';
       const toggles = eye + lock;
-      const disclosure = node.kind === 'group' ? `
+      const disclosure = collapsible ? `
           <sed-button variant="icon" data-disclosure="${escapeHtml(id)}"
+            data-disclosure-kind="${collapseKind}"
             class="outliner-disclosure"
             data-focus-key="disclosure-${escapeHtml(id)}"
             aria-expanded="${!collapsed}"
-            aria-label="${collapsed ? 'Expand' : 'Collapse'} ${escapeHtml(node.name)}"
-            title="${collapsed ? 'Expand' : 'Collapse'} group">
+            aria-label="${collapsed ? 'Expand' : 'Collapse'} ${escapeHtml(node.name)}${collapseKind === 'instance' ? ' instances' : ''}"
+            title="${collapsed ? 'Expand' : 'Collapse'} ${collapseKind === 'instance' ? 'instances' : 'group'}">
             <span aria-hidden="true">${collapsed ? '▸' : '▾'}</span>
           </sed-button>`
         : '<span class="outliner-disclosure-spacer" aria-hidden="true"></span>';
+      const badgeLabel = entry.isInstanceParent
+        ? `instance parent, ${instances} sharing`
+        : instanceParent
+          ? `instance of ${instanceParent.name}, ${instances} sharing`
+          : `instance, ${instances} sharing`;
       const main = this._renamingId === id ? `
             <span class="outliner-rename" style="--depth:${depth}">
               ${swatch}
@@ -415,24 +540,31 @@ export class SceneOutliner extends HTMLElement {
                 value="${escapeHtml(node.name)}"></sed-input>
             </span>` : `
             <sed-button variant="row" toggle data-node="${escapeHtml(id)}"
-              data-parent="${escapeHtml(parentId ?? '')}"
+              data-parent="${escapeHtml(entry.actualParentId ?? '')}"
+              data-display-parent="${escapeHtml(entry.displayParentId ?? '')}"
+              data-first-display-child="${escapeHtml(entry.displayChildren[0]?.id ?? '')}"
+              data-collapse-kind="${collapsible ? collapseKind : ''}"
+              data-collapsed="${collapsed}"
               data-focus-key="row-${escapeHtml(id)}"
               class="outliner-row${effective !== 'on' ? ` outliner-${effective}` : ''}" ${selected ? 'pressed' : ''}
               style="--depth:${depth}" title="${escapeHtml(title)}"
-              ${node.kind === 'group' ? `aria-expanded="${!collapsed}"` : ''}
+              ${collapsible ? `aria-expanded="${!collapsed}"` : ''}
               aria-haspopup="menu">
               ${swatch}<span>${escapeHtml(label)}</span>
               ${instances > 1
-                ? `<span class="instance-badge" aria-label="instance, ${instances} sharing">⧉ ×${instances}</span>`
+                ? `<span class="instance-badge${entry.isInstanceParent ? ' instance-parent-badge' : ''}${instanceParent ? ' nested-instance-badge' : ''}" aria-label="${escapeHtml(badgeLabel)}">⧉ ×${instances}</span>`
                 : ''}
               <span class="kind">${escapeHtml(node.kind)}</span>
             </sed-button>`;
       return `
         <li role="treeitem"
-          ${node.kind === 'group' ? `aria-expanded="${!collapsed}"` : ''}>
+          ${collapsible ? `aria-expanded="${!collapsed}"` : ''}>
           <div class="outliner-row-wrap" data-row-wrap="${escapeHtml(id)}"
-            data-parent="${escapeHtml(parentId ?? '')}"
-            data-sibling-index="${siblingIndex}" data-depth="${depth}"
+            data-parent="${escapeHtml(entry.actualParentId ?? '')}"
+            data-display-parent="${escapeHtml(entry.displayParentId ?? '')}"
+            data-sibling-index="${entry.actualSiblingIndex}" data-depth="${depth}"
+            ${instanceParent ? 'data-nested-instance="true"' : ''}
+            ${entry.isInstanceParent ? 'data-instance-parent="true"' : ''}
             style="--depth:${depth}">
             ${disclosure}
             ${main}
@@ -452,8 +584,8 @@ export class SceneOutliner extends HTMLElement {
       </div>` : '';
     this.innerHTML = `
       <h2>Scene</h2>
-      ${store.scene.roots.length
-        ? `<ul class="outliner" role="tree" aria-label="Scene">${store.scene.roots.map((id, at) => row(id, 0, null, at)).join('')}</ul>
+      ${displayTree.length
+        ? `<ul class="outliner" role="tree" aria-label="Scene">${displayTree.map(row).join('')}</ul>
       <div class="outliner-root-drop" data-root-drop hidden>Drop here to move to root</div>`
         : '<p class="hint">Empty scene — add a primitive to begin.</p>'}
       ${contextMenu}`;
@@ -679,6 +811,7 @@ export class SceneOutliner extends HTMLElement {
     if (result.changed && drag.target.parentId) {
       this.expandGroup(drag.target.parentId);
     }
+    if (result.changed) this.revealNestedSelection();
     this.render();
     const [first] = drag.ids;
     if (first) {
@@ -707,35 +840,40 @@ export class SceneOutliner extends HTMLElement {
       });
       button.addEventListener('keydown', (event) => {
         if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-          // Tree keys: Right expands a collapsed group (or steps
-          // into its first child), Left collapses an expanded
-          // group (or steps out to the parent row).
-          const node = store.scene.nodes[id];
-          const collapsed = node?.kind === 'group'
-            && isGroupCollapsed(this.collapsedGroupIds, id);
-          if (event.key === 'ArrowRight' && collapsed) {
+          // Tree keys: Right expands a collapsed group/instance
+          // parent (or steps into its first display child), Left
+          // collapses an expanded one (or steps out to the
+          // display parent row — the instance parent for a
+          // nested instance, else the actual group).
+          const collapseKind = button.dataset.collapseKind;
+          const collapsed = button.dataset.collapsed === 'true';
+          const toggle = () => (collapseKind === 'instance'
+            ? this.toggleInstanceCollapsed(id)
+            : this.toggleGroupCollapsed(id));
+          if (event.key === 'ArrowRight' && collapseKind && collapsed) {
             event.preventDefault();
-            this.toggleGroupCollapsed(id);
+            toggle();
             this.querySelector(
               `[data-focus-key="row-${CSS.escape(id)}"]`,
             )?.focus();
           } else if (event.key === 'ArrowRight'
-            && node?.kind === 'group' && node.children.length) {
+            && button.dataset.firstDisplayChild) {
             event.preventDefault();
             this.querySelector(
-              `[data-focus-key="row-${CSS.escape(node.children[0])}"]`,
+              `[data-focus-key="row-${CSS.escape(button.dataset.firstDisplayChild)}"]`,
             )?.focus();
           } else if (event.key === 'ArrowLeft'
-            && node?.kind === 'group' && !collapsed) {
+            && collapseKind && !collapsed) {
             event.preventDefault();
-            this.toggleGroupCollapsed(id);
+            toggle();
             this.querySelector(
               `[data-focus-key="row-${CSS.escape(id)}"]`,
             )?.focus();
-          } else if (event.key === 'ArrowLeft' && button.dataset.parent) {
+          } else if (event.key === 'ArrowLeft'
+            && button.dataset.displayParent) {
             event.preventDefault();
             this.querySelector(
-              `[data-focus-key="row-${CSS.escape(button.dataset.parent)}"]`,
+              `[data-focus-key="row-${CSS.escape(button.dataset.displayParent)}"]`,
             )?.focus();
           }
         } else if (event.key === 'F2') {
@@ -754,7 +892,11 @@ export class SceneOutliner extends HTMLElement {
     // is deliberately unchanged.
     this.querySelectorAll('[data-disclosure]').forEach((button) => {
       button.addEventListener('click', () => {
-        this.toggleGroupCollapsed(button.dataset.disclosure);
+        if (button.dataset.disclosureKind === 'instance') {
+          this.toggleInstanceCollapsed(button.dataset.disclosure);
+        } else {
+          this.toggleGroupCollapsed(button.dataset.disclosure);
+        }
       });
     });
     // Right-click anywhere on the row (label, eye, lock) opens

@@ -181,6 +181,9 @@ export const buildMenus = (state) => [
         'Perspective Camera in Ortho Views', {
           kind: 'checkbox', checked: state.showPerspectiveCamera,
         }),
+      item('toggle-nest-instances', 'Nest Instances in Outliner', {
+        kind: 'checkbox', checked: state.nestInstancesInOutliner,
+      }),
       item('toggle-grid', 'Grid', {
         kind: 'checkbox', checked: state.showGrid,
       }),
@@ -280,6 +283,7 @@ export const menuStateFromStore = (store) => {
     canRecalculateOutside: store.canRecalculateOutside(),
     showNormals: store.showNormals,
     showPerspectiveCamera: Boolean(store.showPerspectiveCamera),
+    nestInstancesInOutliner: store.nestInstancesInOutliner !== false,
     // Active pane's grid (per-pane toggles live in pane headers).
     showGrid: store.grid.show !== false,
     snap: store.grid.snap,

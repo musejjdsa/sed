@@ -186,3 +186,15 @@ approved to build until Sampson explicitly asks for that item.
   semantics. 2+ items, groups/reference planes, parent-adjusted,
   one undo, diagnostics, perspective/<2/element/ancestor/locked
   refusals with reasons.~~
+
+## Nest instances in outliner — done in v1.45.0
+- ~~Optional setting (View menu + All Preferences > General, on by
+  default, persisted with the layout): instances nest beneath the
+  earliest-created node sharing their meshId in the Scene list,
+  collapsible like groups (disclosure, Left/Right, context-menu
+  Collapse/Expand Instances + All; collapse state persists).
+  Display only — actual hierarchy unchanged, so drag reparent,
+  reorder, eye, selection, rename and context actions keep
+  operating on real group membership; instances in different
+  groups gather under the parent, and a parent inside a collapsed
+  group hides the whole display subtree.~~

@@ -904,8 +904,13 @@ diagnostics-panel {
     & sed-button[variant="icon"] svg { width: 15px; height: 15px; }
   }
 
-  /* Group disclosure triangle; non-group rows keep the same
-     column via the spacer so labels stay aligned. */
+  /* Nested instance rows: faint guide at the display indent. */
+  & .outliner-row-wrap[data-nested-instance] {
+    box-shadow: inset 1px 0 0 rgb(255 255 255 / 0.14);
+  }
+
+  /* Group/instance disclosure triangle; other rows keep the
+     same column via the spacer so labels stay aligned. */
   & .outliner-disclosure,
   & .outliner-disclosure-spacer {
     flex: none;
@@ -959,6 +964,10 @@ diagnostics-panel {
 
       & + .kind { margin-left: 6px; }
     }
+
+    /* Nested instances read as children of their display parent
+       (depth indent does most of it; badge stays accent). */
+    & .nested-instance-badge { opacity: 0.85; }
   }
 
   & .swatch {
