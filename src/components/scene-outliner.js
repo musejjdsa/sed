@@ -19,14 +19,25 @@
 // (view/outliner-state.js; modeler-app owns storage and listens
 // for 'outliner-collapse-change').
 //
+// Drag a row (pointer events, touch included) into a group
+// (drop on the group's middle), between siblings (drop on a
+// row's top/bottom edge — reorder, or reparent when the row
+// lives elsewhere), or out to the root (drop zone under the
+// list, or between root rows). Dragging a row in a
+// multi-selection drags the whole selection. The insertion
+// indicator paints valid / no-op / invalid (own descendant)
+// from planReparent; world transforms are preserved by the
+// store. Escape cancels; a plain click still just selects.
+//
 // Context menu: right-click a row selects it (an existing
 // multi-selection containing it is preserved) and opens a themed
 // menu — Rename, Duplicate, Delete, Group/Ungroup (contextual),
-// Frame, Visibility On/Ghost/Off submenu, sibling reorder
-// (Move Up/Down, Bring to Front/Send to Back, disabled at the
-// ends), Merge & Weld when applicable. Escape/outside click closes; arrows/Home/End
-// navigate, Right/Left open/close the submenu; the panel is
-// clamped inside the viewport.
+// Move to Group submenu / Move to Root (keyboard alternative to
+// dragging), Frame, Visibility On/Ghost/Off submenu, sibling
+// reorder (Move Up/Down, Bring to Front/Send to Back, disabled
+// at the ends), Merge & Weld when applicable. Escape/outside
+// click closes; arrows/Home/End navigate, Right/Left open/close
+// the submenu; the panel is clamped inside the viewport.
 
 import {
   EYE_GHOST_ICON, EYE_ICON, EYE_OFF_ICON, LOCK_ICON, REFERENCE_ICON,
@@ -41,7 +52,10 @@ import {
   buildOutlinerContextMenu, clampMenuPosition,
 } from './outliner-menu-model.js';
 import { attachSubmenuHover } from './submenu-hover.js';
-import { instanceCount } from '../model/scene-model.js';
+import {
+  instanceCount, normalizeNodeSelection, planReparent,
+} from '../model/scene-model.js';
+import { resolveOutlinerDrop } from './outliner-drop-model.js';
 import {
   collectGroupIds, expandAncestors, isGroupCollapsed,
   normalizeCollapsedGroupIds, setAllGroupsCollapsed,
@@ -106,6 +120,15 @@ export class SceneOutliner extends HTMLElement {
     if (this._store?.scene.nodes[id]?.kind !== 'group') return false;
     return this.setCollapsedGroupIds(
       toggleCollapsedGroup(this.collapsedGroupIds, id),
+    );
+  }
+
+  // Reveal a group a drop/move just landed in, so the moved row
+  // is visible in the list afterwards.
+  expandGroup(id) {
+    if (!isGroupCollapsed(this.collapsedGroupIds, id)) return;
+    this.setCollapsedGroupIds(
+      this.collapsedGroupIds.filter((groupId) => groupId !== id),
     );
   }
 
@@ -247,6 +270,8 @@ export class SceneOutliner extends HTMLElement {
       anyGroupExpanded: groupIds.some(
         (groupId) => !isGroupCollapsed(this.collapsedGroupIds, groupId),
       ),
+      moveTargets: store.moveToGroupTargets(),
+      canMoveToRoot: store.canMoveSelectionToRoot(),
     };
   }
 
@@ -270,6 +295,15 @@ export class SceneOutliner extends HTMLElement {
     else if (action === 'group') store.groupSelected();
     else if (action === 'ungroup') store.ungroupSelected();
     else if (action === 'merge-weld') store.mergeAndWeldSelected();
+    else if (action === 'move-to-root') {
+      store.moveNodesToParent(store.selection.nodes, null);
+    } else if (action.startsWith('move-to-group:')) {
+      const parentId = action.slice('move-to-group:'.length);
+      const result = store.moveNodesToParent(
+        store.selection.nodes, parentId,
+      );
+      if (result.changed) this.expandGroup(parentId);
+    }
     else if (action === 'move-up') store.reorderNode(id, 'up');
     else if (action === 'move-down') store.reorderNode(id, 'down');
     else if (action === 'bring-to-front') store.reorderNode(id, 'front');
@@ -296,7 +330,7 @@ export class SceneOutliner extends HTMLElement {
     const contextFocus = this._contextMenu
       && this.contains(document.activeElement)
       ? document.activeElement.dataset?.contextAction : null;
-    const row = (id, depth, parentId = null) => {
+    const row = (id, depth, parentId = null, siblingIndex = 0) => {
       const node = store.scene.nodes[id];
       const selected = store.selection.nodes.includes(id);
       const swatch = node.kind === 'object'
@@ -307,7 +341,7 @@ export class SceneOutliner extends HTMLElement {
       const collapsed = node.kind === 'group'
         && isGroupCollapsed(this.collapsedGroupIds, id);
       const children = node.kind === 'group' && !collapsed
-        ? node.children.map((child) => row(child, depth + 1, id)).join('')
+        ? node.children.map((child, at) => row(child, depth + 1, id, at)).join('')
         : '';
       const maskTarget = node.kind === 'object' && node.maskFor
         ? store.scene.nodes[node.maskFor]
@@ -332,7 +366,7 @@ export class SceneOutliner extends HTMLElement {
             + ` (${node.children.length} child${node.children.length === 1 ? '' : 'ren'}`
             + `${collapsed ? ' hidden in list' : ''}); Left/Right collapses/expands`
           : '')
-        + ' — double-click or right-click to rename';
+        + ' — drag to move into/out of a group; double-click or right-click to rename';
       const ownVisibility = nodeVisibility(node);
       const effective = effectiveVisibility(store.scene, id);
       const next = nextVisibility(ownVisibility);
@@ -397,6 +431,8 @@ export class SceneOutliner extends HTMLElement {
         <li role="treeitem"
           ${node.kind === 'group' ? `aria-expanded="${!collapsed}"` : ''}>
           <div class="outliner-row-wrap" data-row-wrap="${escapeHtml(id)}"
+            data-parent="${escapeHtml(parentId ?? '')}"
+            data-sibling-index="${siblingIndex}" data-depth="${depth}"
             style="--depth:${depth}">
             ${disclosure}
             ${main}
@@ -417,7 +453,8 @@ export class SceneOutliner extends HTMLElement {
     this.innerHTML = `
       <h2>Scene</h2>
       ${store.scene.roots.length
-        ? `<ul class="outliner" role="tree" aria-label="Scene">${store.scene.roots.map((id) => row(id, 0)).join('')}</ul>`
+        ? `<ul class="outliner" role="tree" aria-label="Scene">${store.scene.roots.map((id, at) => row(id, 0, null, at)).join('')}</ul>
+      <div class="outliner-root-drop" data-root-drop hidden>Drop here to move to root</div>`
         : '<p class="hint">Empty scene — add a primitive to begin.</p>'}
       ${contextMenu}`;
     this.wire();
@@ -448,15 +485,222 @@ export class SceneOutliner extends HTMLElement {
     );
   }
 
+  // --- drag-and-drop reparenting -------------------------------------------
+  // Pointer events throughout (mouse + touch + pen). The drag
+  // state lives outside the rendered DOM (ghost/indicator are
+  // fixed-position elements on document.body), so a re-render
+  // mid-drag cannot strand it; in practice nothing emits until
+  // the drop lands in the store.
+  startRowDrag(event, id) {
+    if (event.button !== 0 || event.shiftKey || event.metaKey
+      || event.ctrlKey || event.altKey || this._renamingId
+      || this._drag) return;
+    const store = this._store;
+    const ids = store.selection.nodes.includes(id)
+      ? normalizeNodeSelection(store.scene, store.selection.nodes)
+      : [id];
+    const drag = {
+      pointerId: event.pointerId,
+      ids,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+      target: null,
+      plan: null,
+      ghost: null,
+      indicator: null,
+    };
+    this._drag = drag;
+    const move = (moveEvent) => {
+      if (moveEvent.pointerId !== drag.pointerId) return;
+      if (!drag.active) {
+        const distance = Math.hypot(
+          moveEvent.clientX - drag.startX,
+          moveEvent.clientY - drag.startY,
+        );
+        if (distance < 5) return;
+        this.beginRowDrag(drag);
+      }
+      moveEvent.preventDefault();
+      this.updateRowDrag(drag, moveEvent.clientX, moveEvent.clientY);
+    };
+    const finish = (upEvent, cancelled) => {
+      if (upEvent.pointerId !== drag.pointerId) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('keydown', key, true);
+      this._drag = null;
+      if (!drag.active) return; // plain click: selection proceeds
+      this.endRowDrag(drag, cancelled);
+    };
+    const up = (upEvent) => finish(upEvent, false);
+    const cancel = (cancelEvent) => finish(cancelEvent, true);
+    const key = (keyEvent) => {
+      if (keyEvent.key !== 'Escape' || !drag.active) return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      finish({ pointerId: drag.pointerId }, true);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('keydown', key, true);
+  }
+
+  beginRowDrag(drag) {
+    drag.active = true;
+    this.closeContextMenu();
+    this.classList.add('outliner-dragging');
+    for (const id of drag.ids) {
+      this.querySelector(`[data-row-wrap="${CSS.escape(id)}"]`)
+        ?.classList.add('outliner-drag-source');
+    }
+    const rootDrop = this.querySelector('[data-root-drop]');
+    if (rootDrop) rootDrop.hidden = false;
+    const names = drag.ids.map(
+      (id) => this._store.scene.nodes[id]?.name ?? id,
+    );
+    drag.ghost = document.createElement('div');
+    drag.ghost.className = 'outliner-drag-ghost';
+    drag.ghost.textContent = names.length === 1
+      ? names[0]
+      : `${names[0]} + ${names.length - 1} more`;
+    drag.indicator = document.createElement('div');
+    drag.indicator.className = 'outliner-drop-indicator';
+    drag.indicator.hidden = true;
+    document.body.append(drag.ghost, drag.indicator);
+  }
+
+  updateRowDrag(drag, x, y) {
+    drag.ghost.style.left = `${x + 12}px`;
+    drag.ghost.style.top = `${y + 10}px`;
+    this.autoScrollOutliner(y);
+    const rootDrop = this.querySelector('[data-root-drop]');
+    const rootRect = rootDrop?.getBoundingClientRect();
+    let target = null;
+    if (rootRect && x >= rootRect.left && x <= rootRect.right
+      && y >= rootRect.top && y <= rootRect.bottom) {
+      target = { kind: 'root', targetId: null, parentId: null, index: null };
+    } else {
+      const bounds = this.getBoundingClientRect();
+      if (x >= bounds.left - 8 && x <= bounds.right + 8) {
+        const rows = [...this.querySelectorAll('[data-row-wrap]')]
+          .map((wrap) => {
+            const rect = wrap.getBoundingClientRect();
+            return {
+              id: wrap.dataset.rowWrap,
+              parentId: wrap.dataset.parent || null,
+              kind: this._store.scene.nodes[wrap.dataset.rowWrap]?.kind,
+              siblingIndex: Number(wrap.dataset.siblingIndex),
+              depth: Number(wrap.dataset.depth),
+              top: rect.top,
+              bottom: rect.bottom,
+              left: rect.left,
+              right: rect.right,
+            };
+          });
+        target = resolveOutlinerDrop(rows, y);
+        if (target) {
+          target.row = rows.find((row) => row.id === target.targetId);
+        }
+      }
+    }
+    drag.target = target;
+    drag.plan = target
+      ? planReparent(this._store.scene, drag.ids, target.parentId, target.index)
+      : null;
+    this.paintDropIndicator(drag, rootDrop);
+  }
+
+  paintDropIndicator(drag, rootDrop) {
+    const { target, plan, indicator } = drag;
+    const state = !plan ? 'invalid'
+      : !plan.ok ? 'invalid'
+        : plan.changed ? 'valid' : 'noop';
+    drag.ghost.classList.toggle('outliner-drag-invalid', state === 'invalid');
+    if (rootDrop) {
+      rootDrop.classList.toggle(
+        'outliner-root-drop-hot', target?.kind === 'root' && state === 'valid',
+      );
+      rootDrop.classList.toggle(
+        'outliner-root-drop-invalid',
+        target?.kind === 'root' && state !== 'valid',
+      );
+    }
+    if (!target || target.kind === 'root' || !target.row) {
+      indicator.hidden = true;
+      return;
+    }
+    const { row } = target;
+    indicator.hidden = false;
+    indicator.className = `outliner-drop-indicator outliner-drop-${state}`
+      + (target.kind === 'into' ? ' outliner-drop-into' : '');
+    indicator.style.left = `${row.left + row.depth * 18}px`;
+    indicator.style.width = `${Math.max(24, row.right - row.left - row.depth * 18)}px`;
+    if (target.kind === 'into') {
+      indicator.style.top = `${row.top}px`;
+      indicator.style.height = `${row.bottom - row.top}px`;
+    } else {
+      indicator.style.top = `${target.kind === 'before' ? row.top : row.bottom}px`;
+      indicator.style.height = '0px';
+    }
+  }
+
+  autoScrollOutliner(y) {
+    let element = this.parentElement;
+    while (element) {
+      const { overflowY } = getComputedStyle(element);
+      if ((overflowY === 'auto' || overflowY === 'scroll')
+        && element.scrollHeight > element.clientHeight) {
+        const rect = element.getBoundingClientRect();
+        if (y < rect.top + 28) element.scrollTop -= 14;
+        else if (y > rect.bottom - 28) element.scrollTop += 14;
+        return;
+      }
+      element = element.parentElement;
+    }
+  }
+
+  endRowDrag(drag, cancelled) {
+    drag.ghost?.remove();
+    drag.indicator?.remove();
+    this.classList.remove('outliner-dragging');
+    // The click that follows pointerup must not re-select (or
+    // toggle) after a drag; wire() checks this stamp.
+    this._suppressClickUntil = Date.now() + 250;
+    if (cancelled || !drag.target) {
+      this.render();
+      return;
+    }
+    const result = this._store.moveNodesToParent(
+      drag.ids, drag.target.parentId, drag.target.index,
+    );
+    if (result.changed && drag.target.parentId) {
+      this.expandGroup(drag.target.parentId);
+    }
+    this.render();
+    const [first] = drag.ids;
+    if (first) {
+      this.querySelector(`[data-focus-key="row-${CSS.escape(first)}"]`)
+        ?.focus();
+    }
+  }
+
   wire() {
     const store = this._store;
     this.querySelectorAll('[data-node]').forEach((button) => {
       const id = button.dataset.node;
+      button.addEventListener('pointerdown', (event) => {
+        this.startRowDrag(event, id);
+      });
       button.addEventListener('click', (event) => {
+        if (Date.now() < (this._suppressClickUntil ?? 0)) return;
         if (event.shiftKey) store.toggleNode(id);
         else store.selectNodes([id]);
       });
       button.addEventListener('dblclick', (event) => {
+        if (Date.now() < (this._suppressClickUntil ?? 0)) return;
         event.preventDefault();
         store.selectNodes([id]);
         this.startRename(id);

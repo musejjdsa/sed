@@ -130,3 +130,13 @@ approved to build until Sampson explicitly asks for that item.
   not connect) and self-unions them before subtracting, measuring
   against the cleaned volume; untouched targets keep their exact
   mesh. Regression fixture in tests/fixtures/.~~
+
+## Outliner drag into/out of groups — done in v1.41.0
+- ~~Drag an outliner row into a group (drop on its middle),
+  between siblings (row top/bottom edge: reorder or reparent),
+  or out to the root (drop zone under the list / between root
+  rows); multi-selection drags together, insertion indicator
+  valid/no-op/invalid, own-descendant drops refused, world
+  transforms preserved, Escape cancels, touch pointer events.
+  Context-menu Move to Group submenu + Move to Root as the
+  keyboard alternative. One undo, diagnostics.~~

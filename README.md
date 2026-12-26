@@ -102,6 +102,7 @@ src/components/             custom web elements (light DOM panels)
   tool-panel.js             contextual sidebar: face ops, materials
   scene-outliner.js         object/group tree, tri-state eye, rename + context menu
   outliner-menu-model.js    pure context-menu structure + clamping (tested)
+  outliner-drop-model.js    pure drag drop-target resolution (tested)
   view/outliner-state.js    pure outliner group collapse state (tested)
   inspector-panel.js        numeric position/rotation, move up/down
 scripts/bundle.mjs          zero-dependency single-file bundler (Try-It)
@@ -522,6 +523,17 @@ children in place with world transforms preserved — ungrouping an
 inner group leaves the outer group intact.
 Clicking a grouped object in the viewport selects its top-level
 group; the outliner can select a child or inner group inside it.
+Drag an outliner row to move it into a group (drop on the
+group's middle), between siblings (drop on a row's top/bottom
+edge — reorder, or reparent when that row lives elsewhere), or
+out to the root (the drop zone under the list, or between root
+rows); dragging a row in a multi-selection drags the whole
+selection, the insertion indicator shows valid / no-op / invalid
+(a group cannot drop into itself or its own descendant), world
+transforms are preserved, and Escape cancels. The context
+menu's Move to Group submenu (current parent checked, cycle
+destinations disabled) and Move to Root are the keyboard
+alternative. One undo step either way.
 Groups collapse/expand in the outliner via the disclosure triangle
 on the group row (or `Left`/`Right` on the focused row; right-click
 offers Collapse/Expand Group and Collapse/Expand All Groups) —
@@ -531,7 +543,8 @@ node id (never in scene JSON).
 Rename any object/group/reference plane by double-clicking its
 outliner row, pressing `F2` with it selected, right-clicking it
 (context menu: Rename, Duplicate, Duplicate Linked, Make Single
-User when applicable, Delete, Group/Ungroup, Frame,
+User when applicable, Delete, Group/Ungroup, Move to Group /
+Move to Root, Frame,
 Visibility On/Ghost/Off, Collapse/Expand Group + All Groups,
 Move Up/Down and Bring to Front/Send
 to Back within the parent, Merge & Weld when applicable), or editing

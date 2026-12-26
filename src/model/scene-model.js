@@ -1747,6 +1747,87 @@ export const ungroupNode = (scene, groupId) => {
   return children;
 };
 
+// --- Reparenting (outliner drag / Move to Group) ---------------------------
+// Move one or more nodes under a destination group (or the root,
+// parentId null), optionally at an insertion index in the
+// destination list. The index is in pre-move list terms — the
+// position the insertion line sat at before the dragged rows were
+// lifted out — so dropping "after row N" is index N+1 whether or
+// not a dragged row sat above it. World transforms are preserved
+// exactly (local position/rotation are recomputed under the new
+// parent, like group/ungroup). Empty groups left behind are kept:
+// dragging the last child out does not dissolve the group.
+//
+// planReparent validates without mutating, so the outliner can
+// paint a drop target valid/invalid while dragging and the store
+// can refuse with a reason and no undo step. A destination that is
+// a dragged node or inside a dragged subtree would create a cycle
+// and is refused; landing exactly where the nodes already sit is
+// an unchanged no-op.
+export const planReparent = (scene, ids, parentId = null, index = null) => {
+  const moved = normalizeNodeSelection(scene, ids);
+  const refuse = (reason) => ({
+    ok: false, changed: false, ids: moved, parentId, index, reason,
+  });
+  if (!moved.length) return refuse('nothing to move');
+  if (parentId !== null && scene.nodes[parentId]?.kind !== 'group') {
+    return refuse('destination is not a group');
+  }
+  if (parentId !== null && moved.some(
+    (id) => id === parentId || descendantsOf(scene, id).includes(parentId),
+  )) {
+    return refuse('a group cannot move into itself or its own descendant');
+  }
+  const destination = parentId
+    ? scene.nodes[parentId].children
+    : scene.roots;
+  const insertAt = index === null || index === undefined
+    ? destination.length
+    : Math.max(0, Math.min(Math.trunc(index), destination.length));
+  if (!Number.isFinite(insertAt)) return refuse('invalid insertion point');
+  // Rows lifted out of the destination list itself shift the
+  // insertion point left by however many sat above it.
+  const liftedAbove = moved.filter((id) => {
+    const at = destination.indexOf(id);
+    return at >= 0 && at < insertAt;
+  }).length;
+  const adjustedIndex = insertAt - liftedAbove;
+  const remaining = destination.filter((id) => !moved.includes(id));
+  const result = [
+    ...remaining.slice(0, adjustedIndex),
+    ...moved,
+    ...remaining.slice(adjustedIndex),
+  ];
+  const sameParent = moved.every((id) => parentOf(scene, id) === parentId);
+  const changed = !sameParent
+    || result.length !== destination.length
+    || result.some((id, at) => destination[at] !== id);
+  return {
+    ok: true,
+    changed,
+    ids: moved,
+    parentId,
+    index: insertAt,
+    adjustedIndex,
+    reason: changed ? null : 'already there',
+  };
+};
+
+export const reparentNodes = (scene, ids, parentId = null, index = null) => {
+  const plan = planReparent(scene, ids, parentId, index);
+  if (!plan.ok || !plan.changed) return plan;
+  const worldMatrices = new Map(
+    plan.ids.map((id) => [id, worldMatrix(scene, id)]),
+  );
+  for (const id of plan.ids) detachNode(scene, id);
+  const destination = parentId
+    ? scene.nodes[parentId].children
+    : scene.roots;
+  destination.splice(plan.adjustedIndex, 0, ...plan.ids);
+  for (const id of plan.ids) setFromWorldMatrix(scene, id, worldMatrices.get(id));
+  return plan;
+};
+
 // Copy a node (and descendants for groups) offset in world space.
 // Plain duplicate deep-copies meshes (independent from the source;
 // instances inside a copied group stay instances of each other).

@@ -985,6 +985,83 @@ diagnostics-panel {
   }
 }
 
+/* Outliner drag-and-drop: rows take pointer drags (touch-action
+   none so a touch drag moves the row instead of scrolling the
+   sidebar; the rest of the sidebar still scrolls). The ghost
+   follows the pointer; the indicator is an insertion line
+   (before/after) or a box around a group (into), coloured by
+   the planReparent verdict. */
+.outliner .outliner-row {
+  touch-action: none;
+  cursor: grab;
+}
+scene-outliner.outliner-dragging {
+  cursor: grabbing;
+  user-select: none;
+
+  & .outliner-row { cursor: grabbing; }
+  & .outliner-drag-source { opacity: 0.45; }
+}
+.outliner-root-drop {
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+
+  &.outliner-root-drop-hot {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: rgb(255 180 84 / 0.12);
+  }
+  &.outliner-root-drop-invalid {
+    border-color: var(--sed-danger);
+    color: var(--sed-danger);
+  }
+}
+.outliner-drag-ghost {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  padding: 3px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.45);
+
+  &.outliner-drag-invalid {
+    border-color: var(--sed-danger);
+    color: var(--sed-danger);
+  }
+}
+.outliner-drop-indicator {
+  position: fixed;
+  z-index: 89;
+  pointer-events: none;
+  border-top: 2px solid var(--accent);
+
+  &.outliner-drop-noop { border-top-color: var(--muted); }
+  &.outliner-drop-invalid { border-top-color: var(--sed-danger); }
+  &.outliner-drop-into {
+    border: 2px solid var(--accent);
+    border-radius: 6px;
+    background: rgb(255 180 84 / 0.12);
+  }
+  &.outliner-drop-into.outliner-drop-noop {
+    border-color: var(--muted);
+    background: transparent;
+  }
+  &.outliner-drop-into.outliner-drop-invalid {
+    border-color: var(--sed-danger);
+    background: rgb(255 122 114 / 0.12);
+  }
+}
+
 /* Outliner context menu: fixed at the cursor, clamped to the
    viewport by scene-outliner.js; submenu flips left near the
    right edge. Panel/item styling comes from the menu rules. */
