@@ -1880,6 +1880,127 @@ export const meshInWorld = (scene, id) => {
   };
 };
 
+// Split a mesh into its closed shells: face components connected
+// through manifold edges (exactly two faces). Edges shared by
+// more faces — where Merge & Weld joined overlapping solids and
+// welded their coincident vertices, so two shells share an edge
+// and four faces meet there — do not connect components, which
+// is what lets the original shells come apart again. Every
+// component must itself be a closed, consistently wound solid
+// (each of its edges used twice, opposite directions, nonzero
+// volume); otherwise null (open/non-manifold soup we cannot
+// clean). Shells share the vertex array; faceMaterials ride
+// along per face.
+const splitSolidShells = (mesh) => {
+  if (!mesh?.vertices?.length || !mesh?.faces?.length) return null;
+  const edgeUses = new Map();
+  for (let faceIndex = 0; faceIndex < mesh.faces.length; faceIndex += 1) {
+    const face = mesh.faces[faceIndex];
+    if (!Array.isArray(face) || face.length < 3
+      || new Set(face).size !== face.length
+      || face.some((vi) => !Number.isInteger(vi)
+        || vi < 0 || vi >= mesh.vertices.length)) return null;
+    face.forEach((a, i) => {
+      const b = face[(i + 1) % face.length];
+      const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+      if (!edgeUses.has(key)) edgeUses.set(key, []);
+      edgeUses.get(key).push({ face: faceIndex, forward: a < b });
+    });
+  }
+  const adjacency = mesh.faces.map(() => new Set());
+  for (const uses of edgeUses.values()) {
+    if (uses.length !== 2) continue;
+    adjacency[uses[0].face].add(uses[1].face);
+    adjacency[uses[1].face].add(uses[0].face);
+  }
+  const seen = new Set();
+  const shells = [];
+  for (let start = 0; start < mesh.faces.length; start += 1) {
+    if (seen.has(start)) continue;
+    const faceIndices = [];
+    const queue = [start];
+    seen.add(start);
+    while (queue.length) {
+      const faceIndex = queue.pop();
+      faceIndices.push(faceIndex);
+      for (const next of adjacency[faceIndex]) {
+        if (!seen.has(next)) {
+          seen.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    // The component alone must be closed: counting only its own
+    // faces, every edge is used exactly twice in opposite
+    // directions (a shared edge contributes its two faces from
+    // this shell; the other shell's pair is counted there).
+    const ownUses = new Map();
+    for (const faceIndex of faceIndices) {
+      const face = mesh.faces[faceIndex];
+      face.forEach((a, i) => {
+        const b = face[(i + 1) % face.length];
+        const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+        if (!ownUses.has(key)) ownUses.set(key, []);
+        ownUses.get(key).push(a < b);
+      });
+    }
+    for (const uses of ownUses.values()) {
+      if (uses.length !== 2 || uses[0] === uses[1]) return null;
+    }
+    const faces = faceIndices.map((index) => mesh.faces[index]);
+    if (Math.abs(signedVolume({ vertices: mesh.vertices, faces })) <= 1e-9) {
+      return null;
+    }
+    shells.push({
+      vertices: mesh.vertices,
+      faces,
+      faceMaterials: faceIndices.map(
+        (index) => mesh.faceMaterials?.[index] ?? null,
+      ),
+    });
+  }
+  return shells;
+};
+
+// A joined object whose shells overlap (Merge & Weld of
+// intersecting solids) is not one solid: its signed volume
+// double-counts the overlaps, BSP subtraction treats the soup's
+// inside/outside by winding parity, and comparing the result
+// volume against that signed volume can read a real cut as "no
+// intersection" (the cut result can even measure larger).
+// Clean such a mesh before boolean work: split it back into
+// shells and union them into one watertight solid with the
+// internal faces resolved. Returns the cleaned mesh, or null
+// when no cleaning is needed (already one clean shell) or
+// possible (open soup, or the union result does not validate —
+// the caller then falls back to the mesh as-is). A single shell
+// that intersects itself cannot be split into its originals;
+// self-union is attempted and adopted only if it validates.
+const cleanSolidMesh = (mesh) => {
+  const shells = splitSolidShells(mesh);
+  if (!shells) return null;
+  let inputs = shells;
+  if (shells.length === 1) {
+    // shellSelfIntersects / analyzeSolidMesh are defined with
+    // the Union code below; bake runs after module load, so the
+    // references resolve by call time.
+    const allFaces = mesh.faces.map((_, index) => index);
+    if (!shellSelfIntersects(mesh, allFaces)) return null;
+    inputs = [mesh, mesh];
+  }
+  const result = unionMeshes(inputs);
+  if (!result.triangles.length || Math.abs(result.volume) <= 1e-9) {
+    return null;
+  }
+  const welded = meshFromTriangles(result.triangles);
+  if (!analyzeSolidMesh(welded).ok) return null;
+  const volume = Math.abs(signedVolume(welded));
+  if (volume <= 1e-9
+    || Math.abs(volume - Math.abs(result.volume))
+      > Math.max(1e-9, volume * 1e-6)) return null;
+  return welded;
+};
+
 // Shared core: bake `maskIds` into every object under `targetId`
 // (the object itself, or each descendant object of a group; the
 // masks themselves are never targets). Returns a summary, or null
@@ -1905,15 +2026,30 @@ const bakeMasksInto = (scene, maskIds, targetId) => {
       madeSingleUser.push(scene.nodes[id].name);
     }
   }
-  const maskWorldMeshes = masks.map((id) => meshInWorld(scene, id));
+  // Masks get the same shell cleaning as targets: a joined,
+  // self-overlapping mask volume must subtract as the solid it
+  // looks like, not as winding-parity soup.
+  const maskWorldMeshes = masks.map((id) => {
+    const world = meshInWorld(scene, id);
+    return cleanSolidMesh(world) ?? world;
+  });
 
   // Compute every cut before mutating, so deleting a swallowed
   // target (or a mask inside the target group) can't disturb the
-  // remaining computations.
+  // remaining computations. A target made of overlapping joined
+  // shells is cleaned (self-unioned) first and measured against
+  // the cleaned volume — its raw signed volume double-counts
+  // the overlaps and misreads real cuts as no-intersection.
+  // The cleaned mesh only replaces the target when a cut
+  // actually bakes; an untouched target keeps its exact mesh.
+  const cleanedIds = [];
   const plans = targetObjectIds.map((id) => {
     const world = meshInWorld(scene, id);
-    const originalVolume = Math.abs(signedVolume(world));
-    const result = subtractMeshes(world, maskWorldMeshes);
+    const cleaned = cleanSolidMesh(world);
+    if (cleaned) cleanedIds.push(id);
+    const effective = cleaned ?? world;
+    const originalVolume = Math.abs(signedVolume(effective));
+    const result = subtractMeshes(effective, maskWorldMeshes);
     const tolerance = Math.max(1e-9, originalVolume * 1e-7);
     let outcome = 'baked';
     if (!result.triangles.length || result.volume <= tolerance) {
@@ -1968,6 +2104,7 @@ const bakeMasksInto = (scene, maskIds, targetId) => {
     bakedIds,
     swallowedIds,
     untouchedIds,
+    cleanedIds,
     outcome,
     madeSingleUser,
   };

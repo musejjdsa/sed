@@ -576,7 +576,10 @@ at it; deleting a mask restores its target. **Bake Mask** (inspector,
 when a mask is selected) makes the cut permanent: the target's mesh is
 replaced in place by the CSG result — triangulated, vertices welded —
 and the mask is removed; **Bake All Masks** on a masked object/group
-applies every mask on it at once. A mask that doesn't intersect its
+applies every mask on it at once. A target (or mask) joined from
+overlapping shells is split back into its shells and self-unioned
+before subtracting, so internal faces resolve instead of the cut
+being misread as no-intersection. A mask that doesn't intersect its
 target is simply removed; one that swallows the target removes both.
 Baking is one undo step. Mask assignments are
 undoable and saved in Export/Import JSON. The outliner labels masks as

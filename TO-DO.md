@@ -111,3 +111,13 @@ approved to build until Sampson explicitly asks for that item.
   of overlapping objects) self-cleans by unioning its shells;
   open / non-manifold / self-intersecting-single-shell sources
   refused with the reason, scene untouched.~~
+
+## Bake Mask joined-shell fix — done in v1.39.1
+- ~~Baking a mask into a target joined from overlapping shells
+  (Merge & Weld) misread the cut as no-intersection — signed
+  volume double-counts shell overlaps and the CSG result measured
+  larger. Bake now splits target/mask back into closed shells
+  (components through manifold edges; four-face shared edges do
+  not connect) and self-unions them before subtracting, measuring
+  against the cleaned volume; untouched targets keep their exact
+  mesh. Regression fixture in tests/fixtures/.~~

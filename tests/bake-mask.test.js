@@ -2,6 +2,8 @@
 // replaced in place by the CSG difference, mask removed — plus the
 // triangle-soup welding helper and element-kind pluralization.
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
 import { Store } from '../src/app/store.js';
@@ -11,7 +13,7 @@ import {
 } from '../src/model/mesh-data.js';
 import {
   createScene, addBox, addSphere, groupNodes, bakeMask, bakeAllMasks,
-  elementKindPlural, masksApplyingTo,
+  elementKindPlural, masksApplyingTo, mergeAndWeld, deserializeScene,
 } from '../src/model/scene-model.js';
 
 const close = (a, b, tol) => Math.abs(a - b) <= tol;
@@ -204,4 +206,75 @@ test('baked volume matches subtractMeshes volume', () => {
   const baked = meshFromTriangles(rendered.triangles);
   assert.ok(close(signedVolume(baked), rendered.volume, 1e-9));
   assert.ok(baked.vertices.length < rendered.triangles.length * 3);
+});
+
+// Regression (v1.39.1): a target joined from overlapping shells
+// (Merge & Weld) has a signed volume that double-counts the
+// overlaps, and the raw CSG result measured larger than it, so
+// bake misread a real cut as no-intersection and deleted the
+// mask with the target restored. Bake now splits the target
+// back into shells and self-unions them before subtracting.
+// Fixture is a trimmed scene: joined target (28v/24f, two edges
+// shared by four faces, signed volume ~0.71) + box mask.
+test('bake joined overlapping shells: cut bakes, one undo', () => {
+  const fixture = JSON.parse(readFileSync(fileURLToPath(
+    new URL('./fixtures/bake-joined-shells.json', import.meta.url),
+  ), 'utf8'));
+  const store = new Store();
+  store.scene = deserializeScene(fixture);
+  const target = store.scene.nodes.n57;
+  assert.equal(target.mesh.vertices.length, 28);
+  assert.equal(target.mesh.faces.length, 24);
+  assert.ok(close(signedVolume(target.mesh), 0.7106, 1e-3),
+    'signed volume double-counts the shell overlaps');
+  const undoDepth = store.undoStack.length;
+  const result = store.bakeMask('n59');
+  assert.equal(result.outcome, 'baked');
+  assert.deepEqual(result.cleanedIds, ['n57']);
+  assert.equal(store.undoStack.length, undoDepth + 1, 'one undo step');
+  assert.equal(store.scene.nodes.n59, undefined, 'mask removed');
+  assert.match(store.status, /Baked Mask into Joined target/);
+  const baked = store.scene.nodes.n57;
+  assert.ok(isWatertight(baked.mesh), 'baked result is a closed manifold');
+  // Cleaned target volume ~0.681; the mask cuts ~0.106 of it.
+  assert.ok(close(signedVolume(baked.mesh), 0.5751, 1e-3),
+    `baked volume ${signedVolume(baked.mesh)}`);
+  store.undo();
+  assert.ok(store.scene.nodes.n59, 'undo restores the mask');
+  assert.equal(store.scene.nodes.n57.mesh.faces.length, 24,
+    'undo restores the joined target');
+});
+
+test('bake overlapping joined boxes: internal faces resolved', () => {
+  const scene = createScene();
+  const a = addBox(scene, { name: 'A', position: [0, 0, 0] });
+  const b = addBox(scene, { name: 'B', position: [1, 0, 0] });
+  mergeAndWeld(scene, [a, b]);
+  assert.ok(close(signedVolume(scene.nodes[a].mesh), 16, 1e-9),
+    'signed volume counts the overlap twice');
+  const mask = addBox(scene, {
+    name: 'Mask', position: [0.5, 0, 0], size: [1, 1, 1],
+  });
+  scene.nodes[mask].maskFor = a;
+  const result = bakeMask(scene, mask);
+  assert.equal(result.outcome, 'baked');
+  assert.deepEqual(result.cleanedIds, [a]);
+  // Union volume 12 minus the 1m mask cube in the overlap.
+  assert.ok(close(signedVolume(scene.nodes[a].mesh), 11, 1e-6),
+    `baked volume ${signedVolume(scene.nodes[a].mesh)}`);
+  assert.ok(isWatertight(scene.nodes[a].mesh));
+});
+
+test('bake joined shells, mask misses: target mesh exactly untouched', () => {
+  const scene = createScene();
+  const a = addBox(scene, { name: 'A', position: [0, 0, 0] });
+  const b = addBox(scene, { name: 'B', position: [1, 0, 0] });
+  mergeAndWeld(scene, [a, b]);
+  const meshBefore = JSON.stringify(scene.nodes[a].mesh);
+  const mask = addBox(scene, { name: 'Far', position: [10, 0, 0] });
+  scene.nodes[mask].maskFor = a;
+  const result = bakeMask(scene, mask);
+  assert.equal(result.outcome, 'no-intersection');
+  assert.equal(JSON.stringify(scene.nodes[a].mesh), meshBefore,
+    'cleaning never rewrites an untouched target');
 });
