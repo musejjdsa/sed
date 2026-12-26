@@ -52,7 +52,8 @@ import {
 } from '../model/materials.js';
 import { faceCenter, faceNormal } from '../model/mesh-data.js';
 import {
-  applyAlignInView, planAlignInView,
+  applyAlignInView, applyDistributeInView, planAlignInView,
+  planDistributeInView,
 } from '../model/align.js';
 import { normalizePivot } from '../model/pivot.js';
 import { parseLengthToMetres, formatMetres } from '../model/units.js';
@@ -824,6 +825,69 @@ export class Store extends EventTarget {
     this.recordDiagnostic(label, 'success',
       `${movingName} -> ${referenceNames.join(', ')} in `
       + `${viewLabel} view; delta (${deltaText}); depth untouched`);
+    return plan;
+  }
+
+  // Distribute is available with 3+ node selections and no
+  // element selection. Perspective stays enabled so choosing it
+  // explains the ortho-only refusal instead of silently greying
+  // out (same as Align).
+  canDistributeSelected() {
+    return !this.selection.elements.length
+      && this.selectedRootIds().length >= 3;
+  }
+
+  // Distribute Horizontally / Vertically in the active ortho
+  // view (model/align.js): every selected item takes part, bbox
+  // centres end up evenly spaced along the chosen screen axis
+  // (centre-to-centre, not equal gaps), the outermost two never
+  // move, and the other view axis + depth are untouched. One
+  // undo step; already-even adds no history; refusals
+  // (perspective, <3 selected, element selection, ancestor +
+  // descendant, locked interior reference) leave scene + history
+  // untouched.
+  distributeSelectedInView(direction = 'horizontal', view = this.view) {
+    const label = direction === 'vertical'
+      ? 'Distribute Vertically'
+      : 'Distribute Horizontally';
+    if (this.selection.elements.length) {
+      const reason = 'Distribute works on whole objects — switch '
+        + 'to Object mode and select at least three items';
+      this.setStatus(`Distribute refused — ${reason}`);
+      this.recordDiagnostic(label, 'refused', reason);
+      return { ok: false, reason };
+    }
+    const plan = planDistributeInView(
+      this.scene, this.selection.nodes, view, direction,
+    );
+    if (!plan.ok) {
+      this.setStatus(`Distribute refused — ${plan.reason}`);
+      this.recordDiagnostic(label, 'refused', plan.reason);
+      return plan;
+    }
+    const names = plan.moves.map((move) => this.scene.nodes[move.id].name);
+    const viewLabel = view[0].toUpperCase() + view.slice(1);
+    if (!plan.changed) {
+      this.setStatus(
+        `${names.length} items are already evenly spaced `
+        + `${direction}ly in the ${viewLabel} view`,
+      );
+      this.recordDiagnostic(label, 'info',
+        `${names.join(', ')} already evenly spaced in `
+        + `${viewLabel} view; outermost unmoved`);
+      return plan;
+    }
+    this.mutate((scene) => applyDistributeInView(scene, plan));
+    const moved = plan.moves.filter((move) => move.delta
+      .some((component) => component !== 0));
+    this.setStatus(
+      `${label}: spaced ${names.length} items evenly in the `
+      + `${viewLabel} view (outermost unmoved)`,
+    );
+    this.recordDiagnostic(label, 'success',
+      `${names.join(', ')} in ${viewLabel} view; `
+      + `${moved.length} moved; centre-to-centre spacing; `
+      + 'outermost, other axis and depth untouched');
     return plan;
   }
 

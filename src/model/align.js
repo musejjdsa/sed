@@ -1,4 +1,4 @@
-// Align / Center in the current orthographic view.
+// Align / Center / Distribute in the current orthographic view.
 //
 // The active (last-selected) node is the only thing that moves;
 // every other selected node is a stationary reference and their
@@ -145,5 +145,132 @@ export const planAlignInView = (
 export const applyAlignInView = (scene, plan) => {
   if (!plan?.ok || !plan.changed) return false;
   translateNodeWorld(scene, plan.activeId, plan.delta);
+  return true;
+};
+
+export const DISTRIBUTIONS = ['horizontal', 'vertical'];
+
+// Plan a distribute without mutating the scene. Unlike align,
+// every selected item takes part and there is no active/reference
+// split: items sort by world-bbox centre along the chosen screen
+// axis, the outermost two stay exactly where they are, and the
+// interior items move (on that axis only) so bbox centres are
+// evenly spaced — centre-to-centre spacing, the standard
+// "distribute centres" rule, not equal edge-to-edge gaps (items
+// of different sizes therefore keep different gaps). The other
+// view axis and the depth axis are never touched.
+// Returns { ok:false, reason } or { ok:true, changed, view,
+// direction, moves } where moves is sorted along the screen axis
+// and each entry is { id, delta, outermost, from, to } with
+// from/to the screen-axis bbox centres before/after (outermost
+// entries always carry a zero delta).
+export const planDistributeInView = (
+  scene, selectedIds, view, direction = 'horizontal',
+) => {
+  if (!ALIGN_VIEW_AXES[view]) {
+    return {
+      ok: false,
+      reason: 'Distribute needs an orthographic view — switch the '
+        + 'active pane to Front, Right, Rear, Left or Top',
+    };
+  }
+  if (!DISTRIBUTIONS.includes(direction)) {
+    return { ok: false, reason: `unknown distribution "${direction}"` };
+  }
+  // An ancestor plus its descendant would move the descendant
+  // twice (once with the ancestor, once on its own), so refuse
+  // before the normalizer silently drops the descendant.
+  const rawIds = [...new Set(selectedIds ?? [])]
+    .filter((id) => scene.nodes[id]);
+  for (const id of rawIds) {
+    const subtree = new Set(descendantsOf(scene, id));
+    const nested = rawIds.find((other) => other !== id && subtree.has(other));
+    if (nested) {
+      return {
+        ok: false,
+        reason: `${scene.nodes[id].name} contains `
+          + `${scene.nodes[nested].name} — distribute separate items`,
+      };
+    }
+  }
+  const ids = normalizeNodeSelection(scene, selectedIds);
+  if (ids.length < 3) {
+    return {
+      ok: false,
+      reason: 'select at least three items to distribute between '
+        + 'the outermost two',
+    };
+  }
+  const viewAxis = ALIGN_VIEW_AXES[view][direction === 'horizontal' ? 0 : 1];
+  const items = ids.map((id, order) => {
+    const bounds = nodeBoundsWorld(scene, id);
+    return bounds
+      ? { id, order, bounds, center: screenEdges(bounds, viewAxis).center }
+      : null;
+  });
+  if (items.some((entry) => !entry)) {
+    return { ok: false, reason: 'nothing with bounds to distribute' };
+  }
+  // Screen-axis order; selection order breaks centre ties so the
+  // result is deterministic.
+  items.sort((a, b) => (a.center - b.center) || (a.order - b.order));
+  const first = items[0].center;
+  const last = items[items.length - 1].center;
+  const moves = items.map((entry, index) => {
+    const outermost = index === 0 || index === items.length - 1;
+    const target = outermost
+      ? entry.center
+      : first + ((last - first) * index) / (items.length - 1);
+    const delta = [0, 0, 0];
+    // Screen-space shift, converted back to a world-axis delta.
+    if (!outermost) {
+      delta[viewAxis.axis] = viewAxis.sign * (target - entry.center);
+    }
+    return {
+      id: entry.id,
+      delta,
+      outermost,
+      from: entry.center,
+      to: target,
+      bounds: entry.bounds,
+    };
+  });
+  // A locked reference plane can sit at an end (it never moves)
+  // but refuses as an interior item that would have to move.
+  const locked = moves.find((move) => !move.outermost
+    && scene.nodes[move.id].kind === 'reference'
+    && scene.nodes[move.id].locked
+    && move.delta.some((component) => Math.abs(component) > EPSILON));
+  if (locked) {
+    return {
+      ok: false,
+      reason: `${scene.nodes[locked.id].name} is locked — unlock `
+        + 'it to distribute it',
+    };
+  }
+  const changed = moves.some((move) => move.delta
+    .some((component) => Math.abs(component) > EPSILON));
+  return {
+    ok: true,
+    changed,
+    view,
+    direction,
+    moves: changed
+      ? moves
+      : moves.map((move) => ({ ...move, delta: [0, 0, 0] })),
+  };
+};
+
+// Apply a distribute plan: translate each interior item by its
+// planned world delta (parent-adjusted by translateNodeWorld, so
+// an item inside a rotated group still lands exactly). The
+// outermost items carry zero deltas and are never touched.
+export const applyDistributeInView = (scene, plan) => {
+  if (!plan?.ok || !plan.changed) return false;
+  for (const move of plan.moves) {
+    if (move.delta.some((component) => component !== 0)) {
+      translateNodeWorld(scene, move.id, move.delta);
+    }
+  }
   return true;
 };

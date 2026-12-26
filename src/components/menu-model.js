@@ -32,6 +32,14 @@ const alignSubmenu = (state) => item('align', 'Align', {
       disabled: !state.canAlign,
     }),
     item('align-vertical-max', 'Align Top', { disabled: !state.canAlign }),
+    sep(),
+    // Distribute centres: 3+ items, outermost two unmoved.
+    item('distribute-horizontal', 'Distribute Horizontally', {
+      disabled: !state.canDistribute,
+    }),
+    item('distribute-vertical', 'Distribute Vertically', {
+      disabled: !state.canDistribute,
+    }),
   ],
 });
 
@@ -243,6 +251,7 @@ export const menuStateFromStore = (store) => {
     canUnion: store.canUnionSelected(),
     canCleanup: store.canCleanupSelected(),
     canAlign: store.canAlignSelected(),
+    canDistribute: store.canDistributeSelected(),
     canMakeSingleUser: store.canMakeSingleUser(),
     deleteLabel: DELETE_LABELS[store.mode] ?? 'Delete',
     cleaveArmed: store.cleaveArmed,

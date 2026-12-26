@@ -168,3 +168,12 @@ approved to build until Sampson explicitly asks for that item.
   descendants number against all scene names as they are copied,
   and material duplicates follow the same rule. Manual rename
   collisions remain allowed.~~
+
+## Distribute — done in v1.44.0
+- ~~Edit/Model > Align > Distribute Horizontally / Vertically:
+  3+ selected items in the active ortho view, bbox centres
+  evenly spaced along the screen axis (centre-to-centre, not
+  equal gaps), outermost items unmoved, other axis + depth
+  untouched, groups/reference planes included, parent-adjusted,
+  one undo, diagnostics, perspective/<3/element/ancestor/locked
+  refusals with reasons.~~
