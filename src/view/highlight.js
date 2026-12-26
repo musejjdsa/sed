@@ -47,6 +47,7 @@ export const RENDER_ORDER = Object.freeze({
   elementHighlight: 9,
   elementDots: 10,
   gizmo: 20, // transform gizmo: depthTest off, always on top
+  pivot: 21, // custom pivot marker: above the gizmo it centres
 });
 
 // Depth treatment for element overlay lines/dots (hover + selected

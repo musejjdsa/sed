@@ -53,7 +53,12 @@ approved to build until Sampson explicitly asks for that item.
 - Mirror and Array.
 - Bridge between two edge loops.
 - Bevel.
-- Pivot/origin editing.
+- ~~Pivot/origin editing.~~ Done in v1.36.0 (custom pivot: drag marker
+  with grid/vertex/Shift-alignment snap, numeric XYZ, set-to-centroid /
+  reset; Rotate + Scale gizmos and inspector Rotation Δ act about it,
+  Move unchanged; Set Origin to Pivot re-origins appearance-identical,
+  instances made single-user first; pivot persists with the layout,
+  not in scene JSON).
 
 ## Known limitations to revisit
 - Phone-width layout overflow.

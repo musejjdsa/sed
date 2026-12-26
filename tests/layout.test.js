@@ -87,6 +87,7 @@ test('normalizeLayout falls back per-part and renormalizes rows', () => {
     gridSettings: normalizeGridSettings(null),
     ghostSettings: normalizeGhostSettings(null),
     diagnosticSettings: { enabled: true, historySize: 100 },
+    pivot: { enabled: false, point: [0, 0, 0] },
   });
   const restored = normalizeLayout({
     views: ['rear', 'bogus', 'front', 'front'], // duplicates allowed
