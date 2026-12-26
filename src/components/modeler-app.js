@@ -24,6 +24,7 @@ import { perspectiveCameraDescriptors } from '../view/perspective-camera.js';
 import {
   restoreCameraRig, snapshotCameraRig,
 } from '../model/isolation.js';
+import { buildGlbExport } from '../model/gltf-export.js';
 import { RELEASE_URL, VERSION } from '../version.js';
 
 // Internal key kept from before the rename to SED so saved layouts
@@ -746,6 +747,7 @@ export class ModelerApp extends HTMLElement {
         this.activePane().controller.frame({ announce: false, useSelection: false });
       },
       'export-scene': () => this.exportScene(),
+      'export-glb': () => this.exportGlb(),
       undo: () => store.undo(),
       redo: () => store.redo(),
       duplicate: () => store.duplicateSelected(),
@@ -853,5 +855,34 @@ export class ModelerApp extends HTMLElement {
     this.store.recordDiagnostic('Export scene', 'success',
       `${Object.keys(this.store.scene.nodes).length} node(s) `
       + 'exported as sed-scene.json');
+  }
+
+  // File > Export GLB: binary glTF 2.0 of the visible raw
+  // objects (Ghost/Off and reference planes excluded, masks
+  // uncut — see src/model/gltf-export.js).
+  exportGlb() {
+    const { bytes, summary } = buildGlbExport(this.store.scene);
+    const blob = new Blob([bytes], { type: 'model/gltf-binary' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'sed-scene.glb';
+    link.click();
+    URL.revokeObjectURL(url);
+    const excluded = summary.excludedHidden + summary.excludedReferences;
+    this.store.setStatus(
+      `Exported GLB: ${summary.objects} object(s), `
+      + `${summary.triangles} triangle(s)`
+      + (excluded ? ` (${excluded} hidden/reference item(s) excluded)` : ''),
+    );
+    this.store.recordDiagnostic('Export GLB', 'success',
+      `${summary.objects} object(s) in ${summary.groups} group(s), `
+      + `${summary.meshes} mesh(es), ${summary.materials} material(s), `
+      + `${summary.triangles} triangle(s), ${bytes.length} byte(s) `
+      + 'exported as sed-scene.glb'
+      + (excluded
+        ? `; excluded ${summary.excludedHidden} Ghost/Off object(s) and `
+          + `${summary.excludedReferences} reference plane(s)`
+        : ''));
   }
 }

@@ -40,8 +40,15 @@ approved to build until Sampson explicitly asks for that item.
   inset/flip/segments propagate like any other edit.~~
 
 ## 4. Export / import interchange
-- Export OBJ and/or glTF so models can leave SED.
-- Consider OBJ import.
+- ~~Export glTF so models can leave SED.~~ GLB (binary glTF 2.0)
+  export done in v1.47.0: File > Export GLB, hierarchy/names/
+  transforms preserved, instances share one mesh, per-face
+  materials as primitives with PBR factors, ear-clipped
+  triangulation with flat normals, Y-up metres. Visible (On)
+  raw objects only — Ghost/Off and reference planes excluded,
+  masks export uncut (Bake Mask first for a cut result).
+- Export OBJ (universal fallback) still open.
+- Consider OBJ/glTF import.
 
 ## 5. Cleanup — done in v1.40.0
 - ~~Cleanup (Edit/Model menu + inspector, Object mode): selected
@@ -213,3 +220,16 @@ approved to build until Sampson explicitly asks for that item.
   regardless of stored Ghost/Off (never mutated); external masks
   do not cut an isolated target. Editor state only — never scene
   JSON/autosave/layout; New/Import end it.~~
+
+## GLB export — done in v1.47.0
+- ~~File > Export GLB writes binary glTF 2.0 (`sed-scene.glb`)
+  from a pure exporter (`src/model/gltf-export.js`, no DOM/Three):
+  hierarchy/groups/names/local transforms (quaternion rotation),
+  instances share one mesh, per-face materials as primitives,
+  PBR colour (sRGB hex -> linear)/roughness/metalness/opacity
+  (alphaMode BLEND under 1)/emissive, ear-clipped triangulation,
+  computed flat normals, Y-up metres with no axis conversion.~~
+- ~~Visible raw objects only: Ghost/Off (incl. under Ghost/Off
+  groups) excluded with emptied groups pruned, reference planes
+  always excluded, masks and targets export uncut. Status +
+  diagnostics report counts and exclusions.~~

@@ -53,6 +53,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   scene-model.js            objects/groups/masks, transforms, JSON
   align.js                  Align/Center in ortho view (tested)
   materials.js              material library + assignment rules (tested)
+  gltf-export.js            binary glTF (.glb) export (tested)
   reference.js              reference image planes: defaults, orientation
   visibility.js             tri-state On/Ghost/Off visibility (tested)
 src/app/
@@ -174,7 +175,7 @@ header). Each pane header sets its own view/render style/grid visibility; keys `
 `2` Right, `3` Rear, `4` Left, `5` Top, `6` Perspective and `F` (frame
 selection — the whole scene when nothing is selected) act on the
 active pane / its view type. The top bar holds the
-menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/
+menu bar (File: New Scene/Import/Export JSON/Export GLB; Edit: undo/duplicate/
 duplicate linked/make single user/delete/
 group/Merge & Weld/Boolean Union/Cleanup/Align; Model: add primitives/reference,
 cleave/inset/extrude/split/bake/Boolean Union/Cleanup/Align, Apply Transforms,
@@ -437,6 +438,18 @@ Split/extrude/inset/cleave halves inherit the source face's material, the
 cleave cap and mask-bake cavity take the object default, and
 dissolving a seam between two materials falls back to the default.
 Old scenes migrate their flat object colours into shared materials.
+
+**Export GLB** (File menu) writes binary glTF 2.0 (`sed-scene.glb`)
+for Blender, Unity, Unreal and web viewers. Hierarchy, names and
+local transforms are preserved; instances share one glTF mesh;
+polygon faces triangulate (ear-clipped, flat normals) into one
+primitive per effective material, with colour/roughness/metalness/
+opacity/emissive as PBR factors. Only effectively-visible (On)
+objects export — Ghost/Off objects (including under Ghost/Off
+groups) and reference image planes are excluded, and groups left
+empty are dropped. Masks export raw: mask and target both export
+uncut, so Bake Mask first for a cut result. Coordinates are
+already Y-up metres, glTF's convention, so nothing is rescaled.
 
 Cleave (`C`): in Face mode, with a face selected, press `C` and a
 ghost vertex rides the nearest visible edge of the face as you move
