@@ -43,6 +43,9 @@ import {
 } from './grid-coverage.js';
 import { isRenderMode } from './render-modes.js';
 import { normalLinePositions } from './normals.js';
+import {
+  perspectiveCameraColor, perspectiveCameraFrustum,
+} from './perspective-camera.js';
 import { candidatesInRect } from './marquee.js';
 import { nearestEdgePoint2D } from '../model/cleave.js';
 import { elementKey } from '../app/store.js';
@@ -161,7 +164,20 @@ export class ThreeView {
     this.gridGroup = new THREE.Group();
     this.modelGroup = new THREE.Group();
     this.overlayGroup = new THREE.Group();
-    this.scene.add(this.gridGroup, this.modelGroup, this.overlayGroup);
+    // Perspective-camera frustums (ortho panes only), rebuilt
+    // independently of the selection overlay so orbiting a
+    // Perspective pane updates ortho panes without touching
+    // their model/selection geometry.
+    this.cameraOverlayGroup = new THREE.Group();
+    this.cameraLabelTextures = new Map(); // label+colour -> texture
+    // Set by modeler-app: called when this pane's Perspective
+    // camera aspect changes on resize, so ortho panes redraw
+    // the frustum with the new aspect live.
+    this.onCameraChange = null;
+    this.scene.add(
+      this.gridGroup, this.modelGroup, this.overlayGroup,
+      this.cameraOverlayGroup,
+    );
 
     new ResizeObserver(() => this.resize()).observe(container);
     this.resize();
@@ -295,10 +311,16 @@ export class ThreeView {
     this.cachedWidth = w;
     this.cachedHeight = h;
     this.renderer.setSize(w, h);
+    const aspectBefore = this.rig.aspect;
     this.rig.setAspect(w / h);
     this.rebuildGrid();
     this.rebuildOverlay(); // gizmo size is screen-constant
     this.requestRender();
+    // A Perspective pane's aspect is part of its frustum shape:
+    // let the app refresh the ortho panes' camera overlays.
+    if (!this.rig.isOrtho && this.rig.aspect !== aspectBefore) {
+      this.onCameraChange?.();
+    }
   }
 
   get width() { return this.cachedWidth || this.container.clientWidth; }
@@ -1199,6 +1221,155 @@ export class ThreeView {
     this.drawGizmo();
     this.drawFaceArrow();
     this.drawPivot();
+    this.rebuildPerspectiveCameraOverlay();
+  }
+
+  // Label texture for a Perspective camera marker, cached by
+  // label + colour (orbit drags rebuild the overlay per move;
+  // the text itself never changes). Dark pill, coloured border
+  // and text, matching the frustum colour.
+  perspectiveCameraLabelTexture(label, color) {
+    const key = `${label}|${color}`;
+    if (this.cameraLabelTextures.has(key)) {
+      return this.cameraLabelTextures.get(key);
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 96;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'rgba(10, 14, 22, 0.88)';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.roundRect(4, 4, canvas.width - 8, canvas.height - 8, 22);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.font = '600 42px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 2);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    this.cameraLabelTextures.set(key, texture);
+    return texture;
+  }
+
+  // Draw every Perspective pane's camera in this ortho pane:
+  // position marker (oriented box), frustum cone lines + near /
+  // target-plane rectangles with a faint fill, centre view
+  // direction with a cone + target diamond, and a text label.
+  // Depth-test off so the camera reads through the model, in a
+  // blue family distinct from accent/normals/pivot. Never drawn
+  // in a Perspective pane itself. Descriptors come from the
+  // store provider modeler-app installs (one per Perspective
+  // pane); navigation there refreshes this overlay live.
+  rebuildPerspectiveCameraOverlay() {
+    for (const child of [...this.cameraOverlayGroup.children]) {
+      disposeObject(child);
+    }
+    this.cameraOverlayGroup.clear();
+    if (!this.store.showPerspectiveCamera || !this.rig.isOrtho) return;
+    const descriptors = this.store.perspectiveCameras?.() ?? [];
+    // Screen-constant marker/label sizing in this ortho pane.
+    const px = this.rig.metresPerPixel(this.height || 600);
+    const size = px * 10;
+    descriptors.forEach((descriptor, index) => {
+      const frustum = perspectiveCameraFrustum(descriptor);
+      if (!frustum) return;
+      const color = perspectiveCameraColor(index);
+      const add = (object, order = RENDER_ORDER.perspectiveCamera) => {
+        object.renderOrder = order;
+        this.cameraOverlayGroup.add(object);
+        return object;
+      };
+      const lineMaterial = new THREE.LineBasicMaterial({
+        color, transparent: true, opacity: 0.95,
+        depthTest: false, depthWrite: false,
+      });
+      const lineGeometry = new THREE.BufferGeometry();
+      lineGeometry.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(frustum.positions, 3),
+      );
+      add(new THREE.LineSegments(lineGeometry, lineMaterial));
+
+      // Faint fills on the near / target-plane rectangles so the
+      // cone reads as a volume, not just wireframe.
+      const fillRect = (corners, opacity) => {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute([
+            ...corners[0], ...corners[1], ...corners[2],
+            ...corners[0], ...corners[2], ...corners[3],
+          ], 3),
+        );
+        add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+          color, transparent: true, opacity,
+          depthTest: false, depthWrite: false,
+          side: THREE.DoubleSide,
+        })));
+      };
+      fillRect(frustum.nearCorners, 0.14);
+      fillRect(frustum.farCorners, 0.06);
+
+      const solidMaterial = new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity: 0.95,
+        depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+      });
+      const position = toVector3(frustum.position);
+      const target = toVector3(frustum.target);
+      const forward = toVector3(frustum.forward);
+      // Camera body: box oriented by the camera basis (local
+      // -Z is the view direction, as in Three.js cameras).
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(size * 1.5, size, size * 1.1),
+        solidMaterial,
+      );
+      body.position.copy(position);
+      body.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+        toVector3(frustum.right),
+        toVector3(frustum.up),
+        forward.clone().negate(),
+      ));
+      add(body);
+      // View-direction cone just in front of the body.
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(size * 0.55, size * 1.7, 20),
+        solidMaterial,
+      );
+      cone.position.copy(position).addScaledVector(
+        forward, Math.min(frustum.nearDistance, size * 3.2),
+      );
+      cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), forward);
+      add(cone);
+      // Orbit-target diamond at the far end of the direction line.
+      const diamond = new THREE.Mesh(
+        new THREE.OctahedronGeometry(size * 0.55),
+        solidMaterial,
+      );
+      diamond.position.copy(target);
+      add(diamond);
+
+      // Label pill above the marker in screen space: a plane
+      // facing this ortho camera, offset along screen-up.
+      const labelWidth = px * 156;
+      const labelHeight = px * 30;
+      const label = new THREE.Mesh(
+        new THREE.PlaneGeometry(labelWidth, labelHeight),
+        new THREE.MeshBasicMaterial({
+          map: this.perspectiveCameraLabelTexture(frustum.label, color),
+          transparent: true, depthTest: false, depthWrite: false,
+        }),
+      );
+      label.position.copy(position).addScaledVector(
+        toVector3(this.rig.def.v), labelHeight * 0.5 + size * 1.15,
+      );
+      label.quaternion.copy(this.rig.orthoCamera.quaternion);
+      add(label, RENDER_ORDER.perspectiveCamera + 1);
+    });
+    this.requestRender();
   }
 
   // Custom pivot marker layout: world point + screen-constant

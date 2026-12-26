@@ -124,6 +124,13 @@ export class Store extends EventTarget {
     // top-bar/View-menu Grid toggle acts on the active pane).
     this.grid = { cell: 1, snap: true, show: true };
     this.showNormals = false; // face-normal arrows (View menu toggle)
+    // Perspective pane camera(s) drawn in ortho panes (View menu
+    // / All Preferences > General; persisted with the layout).
+    this.showPerspectiveCamera = false;
+    // Set by modeler-app: () => [perspective-camera descriptors]
+    // for every Perspective pane, so ortho panes can draw their
+    // position/frustum. Null in standalone/test use.
+    this.perspectiveCameras = null;
     // Preferences > Spotlight Grid: Perspective floor grid only
     // around the selection (persisted with the layout).
     this.spotlightGrid = false;
@@ -304,6 +311,13 @@ export class Store extends EventTarget {
     if (value === this.showNormals) return;
     this.showNormals = value;
     this.emit('normals');
+  }
+
+  setShowPerspectiveCamera(show) {
+    const value = Boolean(show);
+    if (value === this.showPerspectiveCamera) return;
+    this.showPerspectiveCamera = value;
+    this.emit('perspective-camera');
   }
 
   setGridSettings(patch) {

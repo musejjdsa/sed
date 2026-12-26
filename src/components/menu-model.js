@@ -168,6 +168,10 @@ export const buildMenus = (state) => [
       item('toggle-normals', 'Normals', {
         kind: 'checkbox', checked: state.showNormals,
       }),
+      item('toggle-perspective-camera',
+        'Perspective Camera in Ortho Views', {
+          kind: 'checkbox', checked: state.showPerspectiveCamera,
+        }),
       item('toggle-grid', 'Grid', {
         kind: 'checkbox', checked: state.showGrid,
       }),
@@ -265,6 +269,7 @@ export const menuStateFromStore = (store) => {
     canFlipFaces: store.canFlipFaces(),
     canRecalculateOutside: store.canRecalculateOutside(),
     showNormals: store.showNormals,
+    showPerspectiveCamera: Boolean(store.showPerspectiveCamera),
     // Active pane's grid (per-pane toggles live in pane headers).
     showGrid: store.grid.show !== false,
     snap: store.grid.snap,

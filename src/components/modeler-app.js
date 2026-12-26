@@ -20,6 +20,7 @@ import {
 } from '../view/layout.js';
 import { loadReferenceImageFile } from '../app/reference-image.js';
 import { isRenderMode } from '../view/render-modes.js';
+import { perspectiveCameraDescriptors } from '../view/perspective-camera.js';
 import { RELEASE_URL, VERSION } from '../version.js';
 
 // Internal key kept from before the rename to SED so saved layouts
@@ -107,6 +108,7 @@ export class ModelerApp extends HTMLElement {
     this.layout = loadLayout();
     // Before panes/toolbar are built, so first render honours them.
     this.store.showNormals = this.layout.showNormals;
+    this.store.showPerspectiveCamera = this.layout.showPerspectiveCamera;
     this.store.spotlightGrid = this.layout.spotlightGrid;
     this.store.gridSettings = this.layout.gridSettings;
     this.store.ghostSettings = this.layout.ghostSettings;
@@ -128,6 +130,26 @@ export class ModelerApp extends HTMLElement {
     this.layoutEl = this.querySelector('[data-pane-layout]');
     this.columnEl = this.querySelector('[data-pane-column]');
     this.panes = this.buildPanes();
+    // Perspective-camera overlay provider: one descriptor per
+    // Perspective pane, read live from its rig so ortho panes
+    // track orbit/pan/zoom/frame/resize. View resize callbacks
+    // cover aspect changes (frustum shape) the same way.
+    this.store.perspectiveCameras = () => perspectiveCameraDescriptors(
+      this.panes.map((pane) => ({
+        paneId: pane.id,
+        viewType: pane.viewType,
+        position: pane.rig.perspCamera.position.toArray(),
+        target: pane.rig.orbitTarget.toArray(),
+        fov: pane.rig.perspCamera.fov,
+        aspect: pane.rig.aspect,
+      })),
+    );
+    for (const pane of this.panes) {
+      pane.view.onCameraChange = () => (
+        this.refreshPerspectiveCameraOverlays(pane.id)
+      );
+    }
+    this.refreshPerspectiveCameraOverlays();
     this.buildSeparators();
     this.applyLayout();
     // Effective pane minimums depend on the layout area size, so
@@ -168,6 +190,7 @@ export class ModelerApp extends HTMLElement {
       pane.view.rebuildGrid();
       pane.view.rebuildOverlay();
       pane.view.requestRender();
+      this.refreshPerspectiveCameraOverlays(detail.paneId);
     });
     this.addEventListener('pane-frame', ({ detail }) => {
       this.panes[detail.paneId].controller.frame();
@@ -269,6 +292,7 @@ export class ModelerApp extends HTMLElement {
         onActivate: () => this.activatePane(id),
         isActive: () => this.layout.activePane === id,
         setView: (newView) => this.setPaneView(id, newView),
+        onCameraChange: () => this.refreshPerspectiveCameraOverlays(id),
       });
       return {
         id, element, rig, view, controller, viewType, renderMode, gridVisible,
@@ -305,8 +329,24 @@ export class ModelerApp extends HTMLElement {
     pane.view.rebuildGrid();
     pane.view.rebuildOverlay();
     pane.view.requestRender();
+    // This pane may have joined/left the Perspective set the
+    // other ortho panes draw cameras for.
+    this.refreshPerspectiveCameraOverlays(id);
     if (id === this.layout.activePane) this.store.setView(viewType);
     this.saveLayout();
+  }
+
+  // Redraw the Perspective-camera overlay in every ortho pane
+  // (except the pane whose camera just moved — it never draws
+  // its own). No-op while the setting is off; toggling it goes
+  // through onStoreChange, which rebuilds all panes so the
+  // overlay also clears when switched off.
+  refreshPerspectiveCameraOverlays(sourcePaneId = null) {
+    if (!this.store.showPerspectiveCamera || !this.panes) return;
+    for (const pane of this.panes) {
+      if (pane.id === sourcePaneId || !pane.rig.isOrtho) continue;
+      pane.view.rebuildPerspectiveCameraOverlay();
+    }
   }
 
   // Rendering mode belongs to the pane (not its view type): changing
@@ -553,6 +593,12 @@ export class ModelerApp extends HTMLElement {
         pane.view.rebuildOverlay();
         pane.view.requestRender();
       }
+    } else if (kind === 'perspective-camera') {
+      this.layout.showPerspectiveCamera = this.store.showPerspectiveCamera;
+      this.saveLayout();
+      for (const pane of this.panes) {
+        pane.view.rebuildPerspectiveCameraOverlay();
+      }
     } else if (kind === 'diagnostics') {
       // Settings persist with the layout; entries/open state don't.
       if (JSON.stringify(this.layout.diagnosticSettings)
@@ -627,6 +673,9 @@ export class ModelerApp extends HTMLElement {
       'recalculate-outside': () => store.recalculateOutsideSelected(),
       frame: () => this.activePane().controller.frame(),
       'toggle-normals': () => store.setShowNormals(!store.showNormals),
+      'toggle-perspective-camera': () => store.setShowPerspectiveCamera(
+        !store.showPerspectiveCamera,
+      ),
       'toggle-grid': () => store.setGrid({ show: store.grid.show === false }),
       'toggle-snap': () => store.setGrid({ snap: !store.grid.snap }),
       'layout-reset': () => this.resetLayout(),
@@ -641,7 +690,8 @@ export class ModelerApp extends HTMLElement {
   }
 
   // View > Reset Layout: default pane views/render modes/grid
-  // visibility/separators/active pane. Normals, spotlight
+  // visibility/separators/active pane. Normals, perspective-
+  // camera overlay, spotlight
   // preference + scene are untouched.
   resetLayout() {
     this.layout = {

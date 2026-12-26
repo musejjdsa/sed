@@ -149,3 +149,14 @@ approved to build until Sampson explicitly asks for that item.
   references never move, parent-adjusted, one undo, diagnostics,
   perspective/<2/element/locked refusals with reasons. Selection
   now tracks the active (last-touched) node explicitly.~~
+
+## Perspective Camera in Ortho Views — done in v1.43.0
+- ~~Optional setting (View menu checkbox + All Preferences >
+  General, persisted with the layout, off by default): ortho
+  panes draw every Perspective pane's camera — oriented position
+  marker, `Perspective · Pane N` label, frustum cone (near +
+  target-plane rectangles, faint fill) to the orbit target,
+  centre view direction with cone + target diamond, depth-test
+  off, distinct blue-family colour per pane. Orbit/pan/zoom/
+  frame/resize update the ortho overlays live; never drawn in a
+  Perspective pane itself.~~

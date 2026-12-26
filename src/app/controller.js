@@ -46,7 +46,8 @@ export class Controller {
     this.store = store;
     this.rig = rig;
     this.view = view;
-    // { onActivate, isActive, setView } — supplied by modeler-app; the
+    // { onActivate, isActive, setView, onCameraChange } — supplied
+    // by modeler-app; the
     // defaults keep a lone controller working standalone.
     this.hooks = hooks;
     this.drag = null;
@@ -425,6 +426,13 @@ export class Controller {
   }
 
   // --- navigation ---------------------------------------------------------------
+  // Tell the app this pane's camera moved, so ortho panes can
+  // redraw this pane's Perspective camera/frustum live (when
+  // that setting is on). Cheap no-op otherwise.
+  notifyCameraChange() {
+    this.hooks.onCameraChange?.();
+  }
+
   onWheel(event) {
     this.hooks.onActivate?.();
     this.pickCycle.reset(); // camera moved: the stack changed
@@ -434,6 +442,7 @@ export class Controller {
     this.view.rebuildGrid();
     this.view.rebuildOverlay();
     this.view.requestRender();
+    this.notifyCameraChange();
     this.refreshFaceCleaveOverlay();
     this.refreshObjectCleave();
   }
@@ -449,7 +458,11 @@ export class Controller {
     );
     this.rig.frame(box);
     this.view.rebuildGrid();
+    // Screen-constant overlay sizes (gizmo/pivot/camera marker)
+    // depend on the new zoom.
+    this.view.rebuildOverlay();
     this.view.requestRender();
+    this.notifyCameraChange();
     this.refreshFaceCleaveOverlay();
     this.refreshObjectCleave();
     if (announce) {
@@ -2183,6 +2196,7 @@ export class Controller {
       this.rig.pan(dx, dy, this.view.height);
       this.view.rebuildGrid();
       this.view.requestRender();
+      this.notifyCameraChange();
       this.refreshFaceCleaveOverlay();
       this.refreshObjectCleave();
       return;
@@ -2192,6 +2206,7 @@ export class Controller {
       drag.lastX = event.clientX;
       drag.lastY = event.clientY;
       this.view.requestRender();
+      this.notifyCameraChange();
       this.refreshFaceCleaveOverlay();
       this.refreshObjectCleave();
       return;
