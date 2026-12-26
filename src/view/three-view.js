@@ -26,7 +26,8 @@ import {
   sceneBoundsWorld, selectionBoundsWorld, worldMatrix,
 } from '../model/scene-model.js';
 import {
-  isReferencePickable, referenceCenter, referenceHeight,
+  isReferencePickable, referenceCenter, referenceDisplaySize,
+  referenceUV,
 } from '../model/reference.js';
 import { effectiveVisibility } from '../model/visibility.js';
 import { transformPoint, transformDirection } from '../model/mat4.js';
@@ -566,12 +567,13 @@ export class ThreeView {
     group.rotation.set(
       ...(node.bakedRotationDeg ?? [0, 0, 0]).map((d) => d * Math.PI / 180),
     );
-    const height = referenceHeight(node);
-    const geometry = new THREE.PlaneGeometry(node.width, height);
+    const display = referenceDisplaySize(node);
+    const height = display.height;
+    const geometry = new THREE.PlaneGeometry(display.width, height);
     const uv = geometry.getAttribute('uv');
     for (let i = 0; i < uv.count; i += 1) {
-      if (node.flipH) uv.setX(i, 1 - uv.getX(i));
-      if (node.flipV) uv.setY(i, 1 - uv.getY(i));
+      const [u, v] = referenceUV(node, uv.getX(i), uv.getY(i));
+      uv.setXY(i, u, v);
     }
     const depth = node.depth;
     const ghostCfg = this.store.ghostSettings;
@@ -614,6 +616,7 @@ export class ThreeView {
         : depth === 'front'
           ? RENDER_ORDER.frontReference
           : RENDER_ORDER.normalReference;
+    mesh.position.set(display.offsetX, display.offsetY, 0);
     mesh.userData.nodeId = node.id;
     if (isReferencePickable(node, {
       mode: this.store.mode,
@@ -622,11 +625,13 @@ export class ThreeView {
     })) {
       this.referencePickMeshes.push(mesh);
     }
-    const w = node.width / 2;
+    const w = display.width / 2;
     const h = height / 2;
     const borderGeometry = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-w, -h, 0), new THREE.Vector3(w, -h, 0),
-      new THREE.Vector3(w, h, 0), new THREE.Vector3(-w, h, 0),
+      new THREE.Vector3(display.offsetX - w, display.offsetY - h, 0),
+      new THREE.Vector3(display.offsetX + w, display.offsetY - h, 0),
+      new THREE.Vector3(display.offsetX + w, display.offsetY + h, 0),
+      new THREE.Vector3(display.offsetX - w, display.offsetY + h, 0),
     ]);
     const border = new THREE.LineLoop(borderGeometry, new THREE.LineBasicMaterial({
       color: visibilityGhost

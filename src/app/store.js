@@ -33,7 +33,8 @@ import {
   isParametricPrimitiveIntact,
 } from '../model/scene-model.js';
 import {
-  fitReference, normalizeReference, referenceRotationForView,
+  appliedCropFields, fitReference, normalizeCrop, normalizeReference,
+  referenceRotationForView,
 } from '../model/reference.js';
 import {
   VISIBILITY_LABELS, effectiveVisibility, nextVisibility,
@@ -2664,6 +2665,44 @@ export class Store extends EventTarget {
     } else {
       this.mutate(apply);
     }
+  }
+
+  // Pending crop edit (display fractions or null). Transient form
+  // streams during preview drags; caller begins history once.
+  setReferenceCrop(id, crop, { transient = false } = {}) {
+    if (this.scene.nodes[id]?.kind !== 'reference') return false;
+    this.updateReference(id, { crop: normalizeCrop(crop) }, { transient });
+    return true;
+  }
+
+  resetReferenceCrop(id) {
+    const node = this.scene.nodes[id];
+    if (node?.kind !== 'reference' || !normalizeCrop(node.crop)) return false;
+    this.updateReference(id, { crop: null });
+    this.setStatus(`${node.name}: crop reset`);
+    this.recordDiagnostic('Reset crop', 'success', node.name);
+    return true;
+  }
+
+  // Bake a pending crop: caller supplies the cropped image (pixels
+  // outside dropped, see cropReferenceImage); width/aspect/baked
+  // offset adjust so world appearance is unchanged, crop clears —
+  // afterwards it is simply an uncropped image. One undo step.
+  applyReferenceCrop(id, { image, aspect } = {}) {
+    const node = this.scene.nodes[id];
+    if (node?.kind !== 'reference' || !normalizeCrop(node.crop) || !image) {
+      this.recordDiagnostic('Apply crop', 'refused',
+        node ? `${node.name}: no pending crop` : 'no reference selected');
+      return false;
+    }
+    const fields = appliedCropFields(node, aspect);
+    this.mutate((scene) => normalizeReference(
+      Object.assign(scene.nodes[id], { image, ...fields }),
+    ));
+    this.setStatus(`${node.name}: crop applied (outside pixels dropped)`);
+    this.recordDiagnostic('Apply crop', 'success',
+      `${node.name}: width ${fields.width.toFixed(3)}m, crop cleared`);
+    return true;
   }
 
   // Re-orient a plane to face a view, keeping its position.

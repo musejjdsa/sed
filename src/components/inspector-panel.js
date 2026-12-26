@@ -9,8 +9,10 @@
 // (objects/groups) and reference-plane settings. Scale factors are
 // relative and reset to 1 after applying; rotation deltas reset to 0.
 
-import { loadReferenceImageFile } from '../app/reference-image.js';
-import { referenceHeight } from '../model/reference.js';
+import {
+  cropReferenceImage, loadReferenceImageFile,
+} from '../app/reference-image.js';
+import { normalizeCrop, referenceHeight } from '../model/reference.js';
 import {
   elementsCentroidWorld, elementKindPlural,
   isParametricPrimitiveIntact, normalizePrimitiveParams,
@@ -38,6 +40,7 @@ export class InspectorPanel extends HTMLElement {
       // Don't clobber a value the user is typing or a slider being
       // dragged (opacity streams transient scene changes). The focused
       // element is the control host (its field lives in shadow DOM).
+      if (this._cropDragging) return; // preview drag updates itself
       if (this.contains(document.activeElement)
         && ['SED-INPUT', 'SED-SLIDER'].includes(document.activeElement?.tagName)) return;
       this.render();
@@ -80,7 +83,7 @@ export class InspectorPanel extends HTMLElement {
         <div class="vector-fields">
           ${values.map((value, axis) => `
             <label><span>${AXES[axis]}</span>
-              <sed-input type="text" ${dataAttr}="${axis}"
+              <sed-input type="text" unit="m" ${dataAttr}="${axis}"
                 aria-label="${label} ${AXES[axis]}"
                 value="${formatMetres(value)}"></sed-input>
             </label>`).join('')}
@@ -99,7 +102,7 @@ export class InspectorPanel extends HTMLElement {
         <div class="vector-fields dimension-fields">
           ${dims.size.map((value, axis) => `
             <label><span>${DIM_LABELS[axis]}</span>
-              <sed-input type="text" data-dimension-axis="${axis}"
+              <sed-input type="text" unit="m" data-dimension-axis="${axis}"
                 aria-label="${DIM_LABELS[axis]} (${AXES[axis]}, metres or ft/in/cm)"
                 title="${DIM_LABELS[axis]} — metres, or 23.75ft / 23'9&quot; / 6in / 250cm"
                 value="${formatMetres(value)}"></sed-input>
@@ -199,7 +202,7 @@ export class InspectorPanel extends HTMLElement {
         <div class="vector-fields">
           ${store.pivot.point.map((value, axis) => `
             <label><span>${AXES[axis]}</span>
-              <sed-input type="text" data-pivot-axis="${axis}"
+              <sed-input type="text" unit="m" data-pivot-axis="${axis}"
                 aria-label="Pivot ${AXES[axis]} (m, or ft/in/cm)"
                 value="${formatMetres(value)}"></sed-input>
             </label>`).join('')}
@@ -389,6 +392,38 @@ export class InspectorPanel extends HTMLElement {
     const checkbox = (attr, label, checked) => `
       <sed-checkbox data-ref-${attr} data-focus-key="ref-${attr}"
         ${checked ? 'checked' : ''}>${label}</sed-checkbox>`;
+    const crop = node.kind === 'reference' ? normalizeCrop(node.crop) : null;
+    const cropRect = crop ?? { left: 0, top: 0, right: 1, bottom: 1 };
+    const pct = (v) => Math.round(v * 1000) / 10;
+    const cropField = node.kind === 'reference' && node.image ? `
+        <div class="crop-preview" data-crop-preview
+          style="aspect-ratio: ${node.aspect}"
+          title="Drag the rectangle or its corners to crop">
+          <img alt="" draggable="false" src="${escapeHtml(node.image)}"
+            style="transform: scale(${node.flipH ? -1 : 1}, ${node.flipV ? -1 : 1})">
+          <div class="crop-rect" data-crop-rect style="
+            left:${cropRect.left * 100}%; top:${cropRect.top * 100}%;
+            width:${(cropRect.right - cropRect.left) * 100}%;
+            height:${(cropRect.bottom - cropRect.top) * 100}%">
+            ${['nw', 'ne', 'sw', 'se'].map((corner) => `
+              <span class="crop-handle crop-${corner}" data-crop-handle="${corner}"></span>`).join('')}
+          </div>
+        </div>
+        <div class="vector-fields crop-fields">
+          ${['left', 'top', 'right', 'bottom'].map((edge) => `
+            <label><span>${edge[0].toUpperCase()} %</span>
+              <sed-input type="number" step="1" min="0" max="100"
+                data-crop-edge="${edge}" aria-label="Crop ${edge} percent"
+                value="${pct(cropRect[edge])}"></sed-input>
+            </label>`).join('')}
+        </div>
+        <div class="button-grid">
+          <sed-button data-crop-apply ${crop ? '' : 'disabled'}
+            title="Bake the crop: drop pixels outside the rectangle">Apply Crop</sed-button>
+          <sed-button data-crop-reset ${crop ? '' : 'disabled'}
+            title="Discard the pending crop">Reset Crop</sed-button>
+        </div>`
+      : '';
     const referenceField = node.kind === 'reference' ? `
       <fieldset>
         <legend>Reference image</legend>
@@ -396,9 +431,10 @@ export class InspectorPanel extends HTMLElement {
           Replace image…</sed-file-button>
         <label class="field">
           <span>Width (m) <span>height ${round(referenceHeight(node))} m</span></span>
-          <sed-input type="text" data-ref-width
+          <sed-input type="text" unit="m" data-ref-width
             aria-label="Reference width (m, or ft/in/cm)" value="${formatMetres(node.width)}"></sed-input>
         </label>
+        ${cropField}
         <label class="field">
           <span>Opacity <span data-ref-opacity-out>${Math.round(node.opacity * 100)}%</span></span>
           <sed-slider min="0" max="1" step="0.01" data-ref-opacity
@@ -542,7 +578,7 @@ export class InspectorPanel extends HTMLElement {
       if (!file) return;
       try {
         const { image, aspect } = await loadReferenceImageFile(file);
-        store.updateReference(node.id, { image, aspect });
+        store.updateReference(node.id, { image, aspect, crop: null });
         store.setStatus(`Replaced image on ${node.name} (width kept, height refit)`);
       } catch (error) {
         store.setStatus(`Reference image failed: ${error.message}`);
@@ -588,10 +624,98 @@ export class InspectorPanel extends HTMLElement {
     toggle('[data-ref-flip-h]', 'flipH', 'flip horizontal');
     toggle('[data-ref-flip-v]', 'flipV', 'flip vertical');
     toggle('[data-ref-locked]', 'locked', 'locked');
+    this.wireCrop(node);
     this.querySelectorAll('[data-ref-align]').forEach((button) => {
       button.addEventListener('click', () => {
         store.alignReference(node.id, button.dataset.refAlign);
       });
+    });
+  }
+
+  // Crop preview: drag the rectangle to move it, corners to resize.
+  // Streams transient updates (plane follows live), history begun
+  // once at drag start so the whole drag is one undo step. Numeric
+  // % fields commit on change. Apply bakes pixels via canvas.
+  wireCrop(node) {
+    const store = this._store;
+    const preview = this.querySelector('[data-crop-preview]');
+    if (!preview) return;
+    const rectEl = preview.querySelector('[data-crop-rect]');
+    const current = () => normalizeCrop(store.scene.nodes[node.id]?.crop)
+      ?? { left: 0, top: 0, right: 1, bottom: 1 };
+    const paint = (crop) => {
+      rectEl.style.left = `${crop.left * 100}%`;
+      rectEl.style.top = `${crop.top * 100}%`;
+      rectEl.style.width = `${(crop.right - crop.left) * 100}%`;
+      rectEl.style.height = `${(crop.bottom - crop.top) * 100}%`;
+      this.querySelectorAll('[data-crop-edge]').forEach((input) => {
+        input.value = String(Math.round(crop[input.dataset.cropEdge] * 1000) / 10);
+      });
+    };
+    preview.addEventListener('pointerdown', (event) => {
+      const handle = event.target.dataset?.cropHandle ?? null;
+      if (!handle && event.target !== rectEl) return;
+      event.preventDefault();
+      const box = preview.getBoundingClientRect();
+      const start = current();
+      const startX = (event.clientX - box.left) / box.width;
+      const startY = (event.clientY - box.top) / box.height;
+      let historyBegun = false;
+      this._cropDragging = true;
+      preview.setPointerCapture(event.pointerId);
+      const move = (moveEvent) => {
+        const dx = (moveEvent.clientX - box.left) / box.width - startX;
+        const dy = (moveEvent.clientY - box.top) / box.height - startY;
+        const next = { ...start };
+        if (!handle) {
+          const w = start.right - start.left;
+          const h = start.bottom - start.top;
+          next.left = Math.min(Math.max(start.left + dx, 0), 1 - w);
+          next.top = Math.min(Math.max(start.top + dy, 0), 1 - h);
+          next.right = next.left + w;
+          next.bottom = next.top + h;
+        } else {
+          if (handle.includes('w')) next.left = start.left + dx;
+          if (handle.includes('e')) next.right = start.right + dx;
+          if (handle.includes('n')) next.top = start.top + dy;
+          if (handle.includes('s')) next.bottom = start.bottom + dy;
+        }
+        const crop = normalizeCrop(next);
+        if (!historyBegun) { store.beginHistory(); historyBegun = true; }
+        store.setReferenceCrop(node.id, crop, { transient: true });
+        paint(crop ?? { left: 0, top: 0, right: 1, bottom: 1 });
+      };
+      const up = () => {
+        preview.removeEventListener('pointermove', move);
+        preview.removeEventListener('pointerup', up);
+        preview.removeEventListener('pointercancel', up);
+        this._cropDragging = false;
+        this.render(); // refresh Apply/Reset enabled state
+      };
+      preview.addEventListener('pointermove', move);
+      preview.addEventListener('pointerup', up);
+      preview.addEventListener('pointercancel', up);
+    });
+    this.querySelectorAll('[data-crop-edge]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const value = Number.parseFloat(input.value);
+        if (!Number.isFinite(value)) { this.render(); return; }
+        const next = { ...current(), [input.dataset.cropEdge]: value / 100 };
+        store.setReferenceCrop(node.id, next);
+      });
+    });
+    this.querySelector('[data-crop-reset]')?.addEventListener('click', () => {
+      store.resetReferenceCrop(node.id);
+    });
+    this.querySelector('[data-crop-apply]')?.addEventListener('click', async () => {
+      const live = store.scene.nodes[node.id];
+      if (!live || !normalizeCrop(live.crop)) return;
+      try {
+        const baked = await cropReferenceImage(live);
+        store.applyReferenceCrop(node.id, baked);
+      } catch (error) {
+        store.setStatus(`Apply crop failed: ${error.message}`);
+      }
     });
   }
 }
