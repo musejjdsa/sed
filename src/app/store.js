@@ -760,13 +760,17 @@ export class Store extends EventTarget {
       && this.selectedRootIds().length >= 2;
   }
 
-  // Align / Center in the active ortho view (model/align.js):
-  // the active (last-selected) node moves; every other selected
+  // Align / Center in the active ortho view (model/align.js).
+  // Center in View / Center Horizontally / Vertically: the
+  // active (last-selected) node moves; every other selected
   // node/group is a stationary reference whose combined world
-  // bbox is the target. Only the view-plane axes move — depth is
-  // untouched. One undo step; already-aligned adds no history;
-  // refusals (perspective, <2 selected, element selection,
-  // locked/overlapping active) leave scene + history untouched.
+  // bbox is the target. Align Left/Right/Bottom/Top: almost
+  // every selected item moves to the extreme item's screen edge
+  // and the extreme item(s) stay. Only the view-plane axes move
+  // — depth is untouched. One undo step; already-aligned adds
+  // no history; refusals (perspective, <2 selected, element
+  // selection, locked mover, overlapping selection) leave
+  // scene + history untouched.
   alignSelectedInView(alignment = 'center', view = this.view) {
     const labels = {
       center: 'Center in View',
@@ -780,8 +784,9 @@ export class Store extends EventTarget {
     const label = labels[alignment] ?? 'Align';
     if (this.selection.elements.length) {
       const reason = 'Align works on whole objects — switch to '
-        + 'Object mode and select the reference(s), then the '
-        + 'object to move last';
+        + 'Object mode and select at least two items (for '
+        + 'centering, select the reference(s) first and the '
+        + 'object to move last)';
       this.setStatus(`Align refused — ${reason}`);
       this.recordDiagnostic(label, 'refused', reason);
       return { ok: false, reason };
@@ -798,13 +803,49 @@ export class Store extends EventTarget {
       this.recordDiagnostic(label, 'refused', plan.reason);
       return plan;
     }
+    const viewLabel = view[0].toUpperCase() + view.slice(1);
+    if (plan.mode === 'edge') {
+      const extremeWord = {
+        'horizontal-min': 'leftmost',
+        'horizontal-max': 'rightmost',
+        'vertical-min': 'bottommost',
+        'vertical-max': 'topmost',
+      }[alignment];
+      const names = plan.moves
+        .map((move) => this.scene.nodes[move.id].name);
+      const extremeNames = plan.extremeIds
+        .map((id) => this.scene.nodes[id].name);
+      if (!plan.changed) {
+        this.setStatus(
+          `${names.length} items are already aligned to the `
+          + `${extremeWord} edge in the ${viewLabel} view`,
+        );
+        this.recordDiagnostic(label, 'info',
+          `${names.join(', ')} already share the ${extremeWord} `
+          + `edge in ${viewLabel} view`);
+        return plan;
+      }
+      this.mutate((scene) => applyAlignInView(scene, plan));
+      const moved = plan.moves.filter((move) => move.delta
+        .some((component) => component !== 0));
+      this.setStatus(
+        `${label}: moved ${moved.length} of ${names.length} `
+        + `items to the ${extremeWord} edge in the ${viewLabel} `
+        + `view (${extremeNames.join(', ')} unmoved)`,
+      );
+      this.recordDiagnostic(label, 'success',
+        `${names.join(', ')} in ${viewLabel} view; `
+        + `${moved.length} moved; extreme unmoved: `
+        + `${extremeNames.join(', ')}; other axis and depth `
+        + 'untouched');
+      return plan;
+    }
     const movingName = this.scene.nodes[plan.activeId].name;
     const referenceNames = plan.referenceIds
       .map((id) => this.scene.nodes[id].name);
     const referenceLabel = referenceNames.length === 1
       ? referenceNames[0]
       : `${referenceNames.length} reference objects`;
-    const viewLabel = view[0].toUpperCase() + view.slice(1);
     if (!plan.changed) {
       this.setStatus(
         `${movingName} is already aligned with ${referenceLabel} `
