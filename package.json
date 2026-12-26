@@ -1,6 +1,6 @@
 {
   "name": "sed",
-  "version": "1.54.0",
+  "version": "1.55.0",
   "private": true,
   "type": "module",
   "description": "SED — basic Three.js modeling webapp: 4 panes (5 orthographic views + perspective), editable mesh topology, grid snapping, split/extrude, grouping, per-pane rendered/solids/wireframe modes, reference image planes. No build step.",

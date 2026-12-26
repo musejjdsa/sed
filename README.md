@@ -110,6 +110,7 @@ src/components/             custom web elements (light DOM panels)
   pie-menu.js               Alt+Q radial mode/gizmo picker
   pie-menu-model.js         pure pie slices/geometry (tested)
   status-hint-model.js      pure status-bar tool hint (tested)
+  empty-state-model.js      pure empty-scene starter prompt (tested)
   tool-panel.js             sidebar Materials library
   scene-outliner.js         object/group tree, tri-state eye, rename + context menu
   outliner-menu-model.js    pure context-menu structure + clamping (tested)
@@ -786,7 +787,11 @@ planes facing their views.
 
 Undo/redo: `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`). File > New Scene
 resets to the starter scene (undoable; autosave then holds the new
-scene). File > Export/Import saves/loads the whole scene (`sed-scene.json`; scene
+scene). When the scene is empty (everything deleted, or an empty
+scene imported — empty groups don't count as content), Perspective
+panes show a faint centred starter prompt — Add Box (B), Import,
+Reference Image — which disappears as soon as any object or
+reference plane exists; ortho panes stay clean grid. File > Export/Import saves/loads the whole scene (`sed-scene.json`; scene
 files exported before the rename import unchanged; serialized
 coordinates round to 6 decimal places, with a per-mesh guard that
 keeps sub-micron sliver geometry unrounded rather than collapsing
