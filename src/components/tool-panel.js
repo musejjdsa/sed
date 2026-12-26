@@ -115,7 +115,7 @@ export class ToolPanel extends HTMLElement {
           <sed-button data-action="cleave" toggle
             ${store.cleaveArmed ? 'pressed' : ''}
             ${selection.face ? '' : 'disabled'}
-            title="Cleave (C): click two edge points (Shift snaps to vertices)">
+            title="Cleave (C): click two edge points (Shift snaps to vertices, Alt to edge intersections)">
             Cleave<kbd>C</kbd></sed-button>
         </div>
         <p class="hint">Negative distance extrudes inward.</p>

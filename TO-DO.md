@@ -86,3 +86,14 @@ approved to build until Sampson explicitly asks for that item.
   Children hide in the list only (scene/selection/inspector
   untouched; rename inside a collapsed group expands ancestors);
   state persists with the layout by node id, not in scene JSON.~~
+
+## Cleave Alt edge-intersection snap — done in v1.38.0
+- ~~Hold Alt during face two-point cleave hover/placement and object
+  cleave endpoint drag (ortho panes) to snap to the nearest projected
+  intersection of two visible edges within 16px, overriding
+  vertex/midpoint/Shift-alignment/grid while held; magenta marker,
+  `Snap edge intersection` status. Occlusion-consistent (Solids/
+  Rendered both edges directly visible at the crossing, Wireframe
+  through); shared-vertex meetings excluded (vertex snap); parallel/
+  collinear never snap; Alt press/release re-snaps live; Alt+left
+  cleaves instead of panning while armed.~~

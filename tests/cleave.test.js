@@ -12,6 +12,7 @@ import {
   nearestEdgePoint2D, snapEdgeParameter, alignmentSnapEdgeParameter,
   midpointSnapEdgeParameter, resolveFaceCleaveSnap,
   resolveObjectCleaveEndpoint, objectCleaveSnapStatus,
+  segmentIntersection2D, nearestEdgeIntersection2D,
   clipMeshByPlane,
 } from '../src/model/cleave.js';
 import { cleaveFace, cleaveFaceBetween } from '../src/model/operations.js';
@@ -521,7 +522,7 @@ test('store cleave: arm rules, two clicks split, undo restores exact mesh', () =
   assert.equal(store.placeFaceCleavePoint({ a: 5, b: 4, t: 0.5 }), null);
   assert.match(store.status, /different edges/);
   assert.deepEqual(store.cleavePoint,
-    { a: 4, b: 5, t: 0.25, midpoint: false });
+    { a: 4, b: 5, t: 0.25, midpoint: false, intersection: false });
   assert.equal(store.cleaveArmed, true);
   // Second click on the top edge splits, one undo step.
   const result = store.placeFaceCleavePoint({ a: 6, b: 7, t: 0.75 });
@@ -846,4 +847,173 @@ test('store object cleave: shared drag/preview endpoints, cleared on disarm', ()
   store.disarmCleave();
   assert.equal(store.cleaveObjectDrag, null);
   assert.equal(store.cleaveObjectPreview, null);
+});
+
+
+// --- Alt edge-intersection snap (v1.38.0) -----------------------------------
+// Screen-space edges: { nodeId, a, b, ax, ay, bx, by } in pane px.
+const screenEdge = (nodeId, a, b, ax, ay, bx, by, extra = {}) => ({
+  nodeId, a, b, ax, ay, bx, by, ...extra,
+});
+
+test('segment intersection: crossing, parallel, collinear, extension', () => {
+  const horiz = screenEdge('n1', 0, 1, 0, 50, 100, 50);
+  const vert = screenEdge('n2', 0, 1, 30, 0, 30, 100);
+  const hit = segmentIntersection2D(horiz, vert);
+  assert.deepEqual([hit.x, hit.y, hit.t, hit.u], [30, 50, 0.3, 0.5]);
+  // Parallel distinct lines never cross.
+  assert.equal(segmentIntersection2D(
+    horiz, screenEdge('n2', 0, 1, 0, 60, 100, 60),
+  ), null);
+  // Collinear overlap has no unique crossing point.
+  assert.equal(segmentIntersection2D(
+    horiz, screenEdge('n2', 0, 1, 20, 50, 80, 50),
+  ), null);
+  // Lines cross only beyond a segment end: no snap.
+  assert.equal(segmentIntersection2D(
+    horiz, screenEdge('n2', 0, 1, 130, 0, 130, 100),
+  ), null);
+  // Degenerate (edge-on) segment: no crossing.
+  assert.equal(segmentIntersection2D(
+    screenEdge('n1', 0, 1, 50, 50, 50, 50), vert,
+  ), null);
+});
+
+test('nearest edge intersection: threshold, shared endpoints, T-junction', () => {
+  const horiz = screenEdge('n1', 0, 1, 0, 50, 100, 50);
+  const vert = screenEdge('n2', 0, 1, 30, 0, 30, 100);
+  const hit = nearestEdgeIntersection2D(34, 54, [horiz, vert]);
+  assert.equal(hit.kind, 'intersection');
+  assert.deepEqual([hit.x, hit.y], [30, 50]);
+  assert.ok(close(hit.dist, Math.hypot(4, 4)));
+  // Exactly at the 16px threshold counts; beyond it does not.
+  assert.ok(nearestEdgeIntersection2D(46, 50, [horiz, vert]));
+  assert.equal(nearestEdgeIntersection2D(47, 50, [horiz, vert]), null);
+  // Custom threshold.
+  assert.equal(nearestEdgeIntersection2D(40, 50, [horiz, vert], {
+    thresholdPx: 8,
+  }), null);
+  // Edges sharing a vertex meet at that vertex only: excluded
+  // (vertex snap territory), even with the cursor right on it.
+  const legA = screenEdge('n1', 0, 1, 0, 0, 50, 50);
+  const legB = screenEdge('n1', 1, 2, 50, 50, 100, 0);
+  assert.equal(nearestEdgeIntersection2D(50, 50, [legA, legB]), null);
+  // Coincident corners of different objects: endpoint-on-endpoint
+  // is excluded too.
+  const cornerA = screenEdge('n1', 0, 1, 0, 0, 50, 50);
+  const cornerB = screenEdge('n2', 3, 4, 50, 50, 100, 50);
+  assert.equal(nearestEdgeIntersection2D(50, 50, [cornerA, cornerB]), null);
+  // T-junction: one endpoint on another edge's interior counts.
+  const tee = screenEdge('n2', 0, 1, 50, 50, 50, 100);
+  const teeHit = nearestEdgeIntersection2D(50, 52, [horiz, tee]);
+  assert.deepEqual([teeHit.x, teeHit.y, teeHit.t, teeHit.u], [50, 50, 0.5, 0]);
+  // Occluded edges never take part; accept() can veto a crossing
+  // (occlusion at the point) and the next-nearest wins instead.
+  assert.equal(nearestEdgeIntersection2D(30, 50, [
+    horiz, { ...vert, visible: false },
+  ]), null);
+  const vert2 = screenEdge('n3', 0, 1, 40, 0, 40, 100);
+  const vetoed = nearestEdgeIntersection2D(32, 50, [horiz, vert, vert2], {
+    accept: (candidate) => candidate.otherEdge.nodeId !== 'n2'
+      && candidate.edge.nodeId !== 'n2',
+  });
+  assert.deepEqual([vetoed.x, vetoed.y], [40, 50]);
+});
+
+test('nearest edge intersection: primary edges orient and restrict', () => {
+  // Face mode: crossings must involve a primary (face) edge, and
+  // t runs along it.
+  const faceEdge = screenEdge('n1', 4, 5, 0, 50, 100, 50, { primary: true });
+  const crosser = screenEdge('n2', 0, 1, 30, 0, 30, 100);
+  const bystanderA = screenEdge('n3', 0, 1, 60, 0, 60, 100);
+  const bystanderB = screenEdge('n4', 0, 1, 20, 60, 100, 60);
+  const hit = nearestEdgeIntersection2D(31, 51, [
+    crosser, faceEdge, bystanderA, bystanderB,
+  ]);
+  assert.equal(hit.edge, faceEdge);
+  assert.equal(hit.t, 0.3);
+  // A nearer crossing between two non-primary edges is ignored:
+  // cursor on the bystander crossing (60,60), the primary
+  // crossing at (60,50) 10px away still wins.
+  const only = nearestEdgeIntersection2D(60, 60, [
+    faceEdge, bystanderA, bystanderB,
+  ]);
+  assert.deepEqual([only.x, only.y], [60, 50]);
+  assert.equal(only.edge, faceEdge);
+});
+
+test('Alt intersection wins over vertex/midpoint/grid and Shift snaps', () => {
+  const candidates = [
+    {
+      kind: 'vertex', x: 100, y: 100, world: [1, 2, 1],
+      nodeId: 'n1', index: 6, label: 'vertex 6 of Box A',
+    },
+    {
+      kind: 'midpoint', x: 104, y: 100, world: [0, 2, 1],
+      nodeId: 'n1', edge: [6, 7], label: 'midpoint of edge 6–7 of Box A',
+    },
+  ];
+  const intersection = {
+    x: 108, y: 96, dist: 5, world: [0.25, 2.25, 0],
+    edges: [{ nodeId: 'n1', a: 0, b: 1 }, { nodeId: 'n2', a: 2, b: 3 }],
+  };
+  const base = {
+    px: 105, py: 99, candidates, axes: [0, 1], cell: 1, gridSnap: true,
+  };
+  // Alt held: intersection beats the nearer vertex/midpoint.
+  const snapped = resolveObjectCleaveEndpoint([0.4, 1.6, 0], {
+    ...base, altKey: true, intersection,
+  });
+  assert.equal(snapped.snap.kind, 'intersection');
+  assert.deepEqual(snapped.world, [0.25, 2.25, 0]);
+  assert.equal(objectCleaveSnapStatus(snapped), 'Snap edge intersection');
+  // Alt + Shift: intersection still wins over alignment.
+  assert.equal(resolveObjectCleaveEndpoint([0.4, 1.6, 0], {
+    ...base, altKey: true, shiftKey: true, intersection,
+  }).snap.kind, 'intersection');
+  // No Alt: the candidate is ignored, vertex wins as before.
+  assert.equal(resolveObjectCleaveEndpoint([0.4, 1.6, 0], {
+    ...base, intersection,
+  }).snap.kind, 'vertex');
+  // Alt but no crossing in range: normal priority resumes.
+  assert.equal(resolveObjectCleaveEndpoint([0.4, 1.6, 0], {
+    ...base, altKey: true, intersection: null,
+  }).snap.kind, 'vertex');
+  // Face ghost: Alt intersection beats Shift corner/alignment
+  // and midpoint.
+  const faceBase = {
+    a: [0, 0, 0], b: [2, 0, 0], t: 0.5,
+    px: 100, py: 0, ax: 0, ay: 0, bx: 200, by: 0,
+    axes: [0, 1], cell: 1, gridSnap: true,
+  };
+  const face = resolveFaceCleaveSnap({
+    ...faceBase,
+    altKey: true,
+    shiftKey: true,
+    intersectionSnap: { t: 0.3, dist: 4 },
+    alignmentSnap: { t: 0.8, axis: 0, value: 1.6, vertexIndex: 2 },
+  });
+  assert.equal(face.t, 0.3);
+  assert.equal(face.snap.kind, 'intersection');
+  // Without Alt the intersection candidate is ignored (midpoint).
+  assert.equal(resolveFaceCleaveSnap({
+    ...faceBase, intersectionSnap: { t: 0.3, dist: 4 },
+  }).snap.kind, 'midpoint');
+});
+
+test('store cleave ghost: intersection snap flags the placed marker', () => {
+  const store = new Store();
+  const cube = addBox(store.scene, { name: 'Cube', position: [0, 1, 0] });
+  store.setMode('face');
+  store.selectElement('face', { nodeId: cube, index: 0 });
+  store.armCleave();
+  store.setCleaveGhost({
+    a: 4, b: 5, t: 0.3, snap: { kind: 'intersection', t: 0.3, dist: 2 },
+  });
+  assert.equal(store.cleaveGhost.snap.kind, 'intersection');
+  store.placeFaceCleavePoint({
+    a: 4, b: 5, t: 0.3, snap: { kind: 'intersection', t: 0.3, dist: 2 },
+  });
+  assert.equal(store.cleavePoint.intersection, true);
+  assert.equal(store.cleavePoint.midpoint, false);
 });

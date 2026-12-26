@@ -2161,8 +2161,10 @@ export class Store extends EventTarget {
         a: point.a,
         b: point.b,
         t: point.t,
-        // Distinct placed marker when placed on a midpoint snap.
+        // Distinct placed marker when placed on a midpoint or
+        // Alt edge-intersection snap.
         midpoint: point.snap?.kind === 'midpoint',
+        intersection: point.snap?.kind === 'intersection',
       };
       this.emit('cleave');
       this.setStatus('Cleave: click a point on another edge');
@@ -2195,9 +2197,11 @@ export class Store extends EventTarget {
     this.recordDiagnostic('Face cleave', 'success',
       `face ${target.index} of ${nodeName}: `
       + `edge ${first.a}–${first.b} t=${first.t.toFixed(3)}`
-      + `${first.midpoint ? ' (midpoint)' : ''} to `
+      + `${first.midpoint ? ' (midpoint)' : ''}`
+      + `${first.intersection ? ' (edge intersection)' : ''} to `
       + `edge ${point.a}–${point.b} t=${point.t.toFixed(3)}`
-      + `${point.snap?.kind === 'midpoint' ? ' (midpoint)' : ''}`);
+      + `${point.snap?.kind === 'midpoint' ? ' (midpoint)' : ''}`
+      + `${point.snap?.kind === 'intersection' ? ' (edge intersection)' : ''}`);
     this.disarmCleave();
     this.commitSnapshot(before);
     this.selectElement('face', {
