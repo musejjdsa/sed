@@ -25,6 +25,9 @@ import {
   restoreCameraRig, snapshotCameraRig,
 } from '../model/isolation.js';
 import { buildGlbExport } from '../model/gltf-export.js';
+import {
+  recordRecentCommand,
+} from './command-palette-model.js';
 import { RELEASE_URL, VERSION } from '../version.js';
 
 // Internal key kept from before the rename to SED so saved layouts
@@ -88,7 +91,8 @@ export class ModelerApp extends HTMLElement {
           </footer>
         </aside>
       </main>
-      <preferences-dialog></preferences-dialog>`;
+      <preferences-dialog></preferences-dialog>
+      <command-palette></command-palette>`;
 
     this.store = new Store();
     // Restore the autosaved scene (if any) before panes are built,
@@ -168,9 +172,12 @@ export class ModelerApp extends HTMLElement {
     new ResizeObserver(() => this.applyLayout()).observe(this.layoutEl);
 
     for (const selector of ['view-toolbar', 'tool-panel', 'scene-outliner',
-      'inspector-panel', 'preferences-dialog', 'diagnostics-panel']) {
+      'inspector-panel', 'preferences-dialog', 'diagnostics-panel',
+      'command-palette']) {
       this.querySelector(selector).store = this.store;
     }
+    this.querySelector('command-palette').recentIds =
+      this.layout.recentCommands;
     // Outliner group/instance collapse is layout state by node
     // id (list presentation only; scene JSON/autosave never
     // carry it).
@@ -215,16 +222,29 @@ export class ModelerApp extends HTMLElement {
     this.querySelector('[data-exit-isolation]')
       .addEventListener('click', () => this.store.exitIsolation());
     this.addEventListener('menu-action', ({ detail }) => {
-      this.onMenuAction(detail.id);
+      this.runMenuCommand(detail.id);
     });
-    // Ctrl+, opens All Preferences (traditional preferences key).
+    this.addEventListener('command-palette-action', ({ detail }) => {
+      this.runMenuCommand(detail.id);
+    });
+    // Ctrl+, opens All Preferences (traditional preferences key);
+    // Ctrl+K / Cmd+K toggles the command palette. Capture phase
+    // so neither fires modelling shortcuts or field editing
+    // first (the palette's own key handling runs after this for
+    // every other key).
     document.addEventListener('keydown', (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === ',') {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      if (event.key === ',') {
         event.preventDefault();
         this.querySelector('preferences-dialog').open('grid');
+      } else if (event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.querySelector('command-palette').toggle();
       }
-    });
+    }, true);
     this.addEventListener('add-reference-file', async ({ detail }) => {
+      this.recordRecentCommand('add-reference');
       try {
         this.store.addReferencePlane(await loadReferenceImageFile(detail.file));
       } catch (error) {
@@ -233,6 +253,7 @@ export class ModelerApp extends HTMLElement {
     });
     this.addEventListener('export-scene', () => this.exportScene());
     this.addEventListener('import-scene', ({ detail }) => {
+      this.recordRecentCommand('import-scene');
       try {
         this.store.importScene(detail.text);
         this.activePane().controller.frame({ announce: false, useSelection: false });
@@ -346,7 +367,9 @@ export class ModelerApp extends HTMLElement {
     const snapshot = this.isolationSnapshot;
     if (!snapshot) return;
     this.isolationSnapshot = null;
+    const recentCommands = this.layout.recentCommands;
     this.layout = JSON.parse(JSON.stringify(snapshot.layout));
+    this.layout.recentCommands = recentCommands;
     this.panes.forEach((pane, id) => {
       const saved = snapshot.panes[id];
       pane.viewType = saved.viewType;
@@ -737,6 +760,31 @@ export class ModelerApp extends HTMLElement {
   }
 
 
+  // Record a command as most-recent for the palette (persisted
+  // with the layout). The palette itself is not recorded.
+  recordRecentCommand(id) {
+    if (!id || id === 'command-palette') return;
+    this.layout.recentCommands = recordRecentCommand(
+      this.layout.recentCommands, id,
+    );
+    const palette = this.querySelector('command-palette');
+    if (palette) palette.recentIds = this.layout.recentCommands;
+    this.saveLayout();
+  }
+
+  // Single dispatch for menu-bar and command-palette commands:
+  // record the recent, then execute. Import / Add Reference
+  // need the menu bar's file pickers, so they route through its
+  // activate(); their recents record when a file arrives.
+  runMenuCommand(id) {
+    if (id === 'import-scene' || id === 'add-reference') {
+      this.querySelector('sed-menu-bar')?.activate(id);
+      return;
+    }
+    this.recordRecentCommand(id);
+    this.onMenuAction(id);
+  }
+
   // Menu bar actions (menu-model.js ids). Import / reference
   // image arrive as their own events after the file picker.
   onMenuAction(id) {
@@ -796,6 +844,7 @@ export class ModelerApp extends HTMLElement {
       'flip-faces': () => store.flipFacesSelected(),
       'recalculate-outside': () => store.recalculateOutsideSelected(),
       frame: () => this.activePane().controller.frame(),
+      'command-palette': () => this.querySelector('command-palette').toggle(),
       'toggle-isolation': () => this.toggleIsolation(),
       're-isolate': () => this.reIsolateSelection(),
       'toggle-normals': () => store.setShowNormals(!store.showNormals),

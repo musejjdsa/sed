@@ -102,6 +102,8 @@ src/components/             custom web elements (light DOM panels)
   diagnostics-panel.js      View > Diagnostics log panel
   menu-bar.js               File/Edit/Model/View/Preferences menus
   menu-model.js             pure menu structure + enabled states (tested)
+  command-palette.js        Ctrl+K command search modal
+  command-palette-model.js  pure palette flatten/search/recents (tested)
   tool-panel.js             contextual sidebar: face ops, materials
   scene-outliner.js         object/group tree, tri-state eye, rename + context menu
   outliner-menu-model.js    pure context-menu structure + clamping (tested)
@@ -184,7 +186,12 @@ Isolate Selection/Re-isolate Selection,
 Normals/Perspective Camera in Ortho Views/Grid/Snap toggles,
 Diagnostics, Reset Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
 Grid, All Preferences… `Ctrl+,`), edit-mode and transform-gizmo icons, and grid show (active
-pane)/snap/cell-size. The sidebar
+pane)/snap/cell-size. **Command Palette** (`Ctrl+K` / `Cmd+K`, also
+View menu) searches every menu command by name, menu path, or
+shortcut (substring + fuzzy): type to filter, `↑`/`↓` move,
+`Enter` runs, `Esc` closes. Disabled commands show greyed with
+what they need; an empty query lists recent commands first
+(persisted with the layout). The sidebar
 holds the outliner, inspector, Face operations (Face mode only) and
 Materials (collapsed to a swatch row until expanded).
 

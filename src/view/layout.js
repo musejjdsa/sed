@@ -19,6 +19,9 @@ import { normalizePivot } from '../model/pivot.js';
 import {
   normalizeCollapsedGroupIds, normalizeCollapsedInstanceIds,
 } from './outliner-state.js';
+import {
+  normalizeRecentCommandIds,
+} from '../components/command-palette-model.js';
 
 export const PANE_COUNT = 4;
 export const LARGE_PANE = 3;
@@ -67,6 +70,9 @@ export const DEFAULT_LAYOUT = Object.freeze({
   nestInstancesInOutliner: true,
   // Instance parents collapsed in the Scene list, by node id.
   collapsedOutlinerInstances: Object.freeze([]),
+  // Command-palette recents (command ids, most recent first):
+  // editor state, persists with the layout — never scene JSON.
+  recentCommands: Object.freeze([]),
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -162,6 +168,7 @@ export const normalizeLayout = (raw, validViews) => {
     collapsedOutlinerGroups: [],
     nestInstancesInOutliner: DEFAULT_LAYOUT.nestInstancesInOutliner,
     collapsedOutlinerInstances: [],
+    recentCommands: [],
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -216,5 +223,6 @@ export const normalizeLayout = (raw, validViews) => {
   fallback.collapsedOutlinerInstances = normalizeCollapsedInstanceIds(
     raw.collapsedOutlinerInstances,
   );
+  fallback.recentCommands = normalizeRecentCommandIds(raw.recentCommands);
   return fallback;
 };

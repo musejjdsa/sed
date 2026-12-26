@@ -233,3 +233,23 @@ approved to build until Sampson explicitly asks for that item.
   groups) excluded with emptied groups pruned, reference planes
   always excluded, masks and targets export uncut. Status +
   diagnostics report counts and exclusions.~~
+
+## UX queue — approved 2026-12-26, one at a time
+
+Sampson approved all eight UI/UX suggestions, one at a time with
+regression tests as needed. Order: command palette first, then
+the rest in the order proposed.
+
+- ~~1. Command palette (`Ctrl+K` / `Cmd+K`, View menu): search
+  every menu command (substring + fuzzy over label/menu
+  path/shortcut), Up/Down/Enter/Escape, disabled commands
+  greyed with the reason they need, recent commands first on an
+  empty query (persisted with the layout).~~ Done in v1.48.0.
+- 2. Contextual tool options bar (settings for the active
+  tool/mode under the top menu).
+- 3. Radial/pie menu for mode + gizmo switching.
+- 4. Inspector grouping with collapsible sections.
+- 5. Hover pre-highlight + cursor affordances in every mode.
+- 6. Status-bar contextual tool hints.
+- 7. Outliner filter/search box.
+- 8. Empty-scene starter prompt in the perspective pane.

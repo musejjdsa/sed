@@ -92,6 +92,7 @@ test('normalizeLayout falls back per-part and renormalizes rows', () => {
     collapsedOutlinerGroups: [],
     nestInstancesInOutliner: true,
     collapsedOutlinerInstances: [],
+    recentCommands: [],
   });
   const restored = normalizeLayout({
     views: ['rear', 'bogus', 'front', 'front'], // duplicates allowed
