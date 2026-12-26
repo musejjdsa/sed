@@ -193,6 +193,15 @@ export class ModelerApp extends HTMLElement {
         detail.collapsedInstanceIds ?? [];
       this.saveLayout();
     });
+    // Inspector section collapse is layout state by section id
+    // (presentation only; scene JSON/autosave never carry it).
+    this.querySelector('inspector-panel').collapsedSectionIds =
+      this.layout.collapsedInspectorSections;
+    this.addEventListener('inspector-section-change', ({ detail }) => {
+      this.layout.collapsedInspectorSections =
+        detail.collapsedSectionIds;
+      this.saveLayout();
+    });
 
     this.addEventListener('pane-activate', ({ detail }) => {
       this.activatePane(detail.paneId);
@@ -415,6 +424,8 @@ export class ModelerApp extends HTMLElement {
     this.applyLayout();
     this.activatePane(this.layout.activePane, { force: true });
     this.refreshPerspectiveCameraOverlays();
+    this.querySelector('inspector-panel').collapsedSectionIds =
+      this.layout.collapsedInspectorSections;
     this.saveLayout();
   }
 

@@ -22,6 +22,10 @@ import {
 import {
   normalizeRecentCommandIds,
 } from '../components/command-palette-model.js';
+import {
+  DEFAULT_COLLAPSED_INSPECTOR_SECTIONS,
+  normalizeCollapsedInspectorSections,
+} from '../components/inspector-sections-model.js';
 
 export const PANE_COUNT = 4;
 export const LARGE_PANE = 3;
@@ -73,6 +77,10 @@ export const DEFAULT_LAYOUT = Object.freeze({
   // Command-palette recents (command ids, most recent first):
   // editor state, persists with the layout — never scene JSON.
   recentCommands: Object.freeze([]),
+  // Inspector sections collapsed by id
+  // (components/inspector-sections-model.js): editor state,
+  // persists with the layout — never scene JSON/autosave.
+  collapsedInspectorSections: DEFAULT_COLLAPSED_INSPECTOR_SECTIONS,
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -169,6 +177,7 @@ export const normalizeLayout = (raw, validViews) => {
     nestInstancesInOutliner: DEFAULT_LAYOUT.nestInstancesInOutliner,
     collapsedOutlinerInstances: [],
     recentCommands: [],
+    collapsedInspectorSections: [...DEFAULT_COLLAPSED_INSPECTOR_SECTIONS],
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -224,5 +233,7 @@ export const normalizeLayout = (raw, validViews) => {
     raw.collapsedOutlinerInstances,
   );
   fallback.recentCommands = normalizeRecentCommandIds(raw.recentCommands);
+  fallback.collapsedInspectorSections =
+    normalizeCollapsedInspectorSections(raw.collapsedInspectorSections);
   return fallback;
 };

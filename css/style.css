@@ -1319,6 +1319,34 @@ scene-outliner.outliner-dragging {
   }
 }
 
+/* Collapsible inspector sections: header toggle + body.
+   Collapsed bodies stay in the DOM with [hidden]. */
+.inspector-section {
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.inspector-section-toggle {
+  display: flex;
+  width: 100%;
+  font-weight: 600;
+}
+
+.inspector-section-triangle {
+  display: inline-block;
+  width: 14px;
+  color: var(--muted);
+}
+
+.inspector-section-body {
+  padding: 8px 8px 0;
+
+  &[hidden] { display: none; }
+  & .hint { margin-bottom: 8px; }
+}
+
 fieldset {
   border: 1px solid var(--border);
   border-radius: var(--radius);

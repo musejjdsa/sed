@@ -114,6 +114,7 @@ src/components/             custom web elements (light DOM panels)
   outliner-drop-model.js    pure drag drop-target resolution (tested)
   view/outliner-state.js    pure outliner display tree + collapse state (tested)
   inspector-panel.js        numeric position/rotation, move up/down
+  inspector-sections-model.js pure collapsible-section state (tested)
 scripts/bundle.mjs          zero-dependency single-file bundler (Try-It)
 tests/                      node --test suites (model, layout, render modes, CSG/masks, reference, version, bundle)
 preview/                    verification screenshots (local only, gitignored)
@@ -208,7 +209,12 @@ a slice and release `Alt`, or click a slice, to apply; releasing
 `Alt` with the cursor still centred leaves it open for a click,
 and `Esc` or a click outside cancels. The sidebar
 holds the outliner, inspector and Materials (collapsed to a swatch
-row until expanded).
+row until expanded). Inspector fields group into collapsible
+sections — Transform, Dimensions, Material, Visibility, Segments,
+Reference, Mask, Actions, Pivot (only the ones the selection has);
+Transform/Dimensions/Material/Visibility and the
+selection-specific sections start open, Mask and Pivot start
+collapsed, and the fold state persists with the layout.
 
 Visibility: every Scene-list row (object, group, reference plane)
 has an eye button cycling **On → Ghost → Off → On** (also a
