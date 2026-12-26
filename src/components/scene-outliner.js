@@ -11,6 +11,14 @@
 // context menu's Rename opens an inline editor (Enter/blur commits,
 // Escape cancels, empty reverts — store.renameNode).
 //
+// Filter: the search box under the Scene heading matches names by
+// case-insensitive substring as you type; matches, their display
+// ancestors and descendants of matches stay, context rows dim,
+// and a count + clear (×) button show while filtering. Escape in
+// the box (or ×) clears it. Filtering overrides collapse for
+// display only (disclosures disable; persisted collapse state is
+// untouched) and the query is session-only component state.
+//
 // Groups collapse/expand via the disclosure triangle (or
 // Left/Right on the focused group row): children hide in this
 // list only — scene, selection and inspector are untouched, so a
@@ -65,12 +73,13 @@ import {
 } from '../model/scene-model.js';
 import { resolveOutlinerDrop } from './outliner-drop-model.js';
 import {
-  buildOutlinerDisplayTree, collectGroupIds,
-  collectInstanceParentIds, expandOutlinerAncestors,
+  collectGroupIds, collectInstanceParentIds, expandOutlinerAncestors,
+  filteredOutlinerDisplayTree, flattenOutlinerDisplayTree,
   instanceDisplayRelations, isGroupCollapsed, isInstanceCollapsed,
   normalizeCollapsedGroupIds, normalizeCollapsedInstanceIds,
-  setAllGroupsCollapsed, setAllInstancesCollapsed,
-  toggleCollapsedGroup, toggleCollapsedInstance,
+  normalizeOutlinerFilter, setAllGroupsCollapsed,
+  setAllInstancesCollapsed, toggleCollapsedGroup,
+  toggleCollapsedInstance,
 } from '../view/outliner-state.js';
 
 const EYE_ICONS = { on: EYE_ICON, ghost: EYE_GHOST_ICON, off: EYE_OFF_ICON };
@@ -208,8 +217,34 @@ export class SceneOutliner extends HTMLElement {
     ));
   }
 
+  // Type-to-filter query (raw text as typed; matching normalizes
+  // in outliner-state.js). Session-only: never persisted, never
+  // in scene JSON, and clearing restores the unfiltered list
+  // exactly (collapse state included).
+  get filterQuery() {
+    return this._filterQuery ?? '';
+  }
+
+  get filtering() {
+    return normalizeOutlinerFilter(this.filterQuery) !== '';
+  }
+
+  setFilterQuery(query, { focusFilter = false } = {}) {
+    const next = typeof query === 'string' ? query : '';
+    if (next === this.filterQuery && !focusFilter) return false;
+    this._filterQuery = next;
+    this._focusFilterAfterRender = focusFilter;
+    this.render();
+    return true;
+  }
+
+  clearFilter() {
+    return this.setFilterQuery('', { focusFilter: true });
+  }
+
   set store(store) {
     this._store = store;
+    this._filterQuery = '';
     this._renamingId = null;
     this._contextMenu = null; // { id, x, y }
     store.addEventListener('change', ({ detail }) => {
@@ -255,6 +290,18 @@ export class SceneOutliner extends HTMLElement {
   startRename(id) {
     if (!this._store?.scene.nodes[id]) return;
     this._contextMenu = null;
+    // A node the filter hides renames in place too: clear the
+    // filter so the inline editor has a row (collapse expansion
+    // below handles the rest).
+    if (this.filtering) {
+      const shown = flattenOutlinerDisplayTree(
+        filteredOutlinerDisplayTree(this._store.scene, {
+          nestInstances: this._store.nestInstancesInOutliner !== false,
+          filterQuery: this.filterQuery,
+        }).tree,
+      ).map((entry) => entry.id);
+      if (!shown.includes(id)) this._filterQuery = '';
+    }
     // A selected node hidden by a collapsed group (or nested
     // under a collapsed instance parent) renames in place:
     // expand whatever hides it so the inline editor has a row.
@@ -352,6 +399,7 @@ export class SceneOutliner extends HTMLElement {
       ),
       moveTargets: store.moveToGroupTargets(),
       canMoveToRoot: store.canMoveSelectionToRoot(),
+      filtering: this.filtering,
     };
   }
 
@@ -430,11 +478,20 @@ export class SceneOutliner extends HTMLElement {
     const contextFocus = this._contextMenu
       && this.contains(document.activeElement)
       ? document.activeElement.dataset?.contextAction : null;
-    const displayTree = buildOutlinerDisplayTree(store.scene, {
+    // The filter box re-renders with the list on every keystroke;
+    // capture its caret so typing continues where it left off
+    // (focus restore alone would select-all — see sed-input.js).
+    const filterCaret = focusKey === 'outliner-filter'
+      ? this.querySelector('[data-outliner-filter]')?.selectionOffsets?.()
+      : null;
+    const filtered = filteredOutlinerDisplayTree(store.scene, {
       nestInstances: store.nestInstancesInOutliner !== false,
       collapsedGroupIds: this.collapsedGroupIds,
       collapsedInstanceIds: this.collapsedInstanceIds,
+      filterQuery: this.filterQuery,
     });
+    const displayTree = filtered.tree;
+    const filtering = filtered.query !== '';
     const row = (entry) => {
       const { id, depth } = entry;
       const node = store.scene.nodes[id];
@@ -521,9 +578,12 @@ export class SceneOutliner extends HTMLElement {
             data-disclosure-kind="${collapseKind}"
             class="outliner-disclosure"
             data-focus-key="disclosure-${escapeHtml(id)}"
+            ${filtering ? 'disabled' : ''}
             aria-expanded="${!collapsed}"
             aria-label="${collapsed ? 'Expand' : 'Collapse'} ${escapeHtml(node.name)}${collapseKind === 'instance' ? ' instances' : ''}"
-            title="${collapsed ? 'Expand' : 'Collapse'} ${collapseKind === 'instance' ? 'instances' : 'group'}">
+            title="${filtering
+              ? 'Clear the filter to collapse/expand'
+              : `${collapsed ? 'Expand' : 'Collapse'} ${collapseKind === 'instance' ? 'instances' : 'group'}`}">
             <span aria-hidden="true">${collapsed ? '▸' : '▾'}</span>
           </sed-button>`
         : '<span class="outliner-disclosure-spacer" aria-hidden="true"></span>';
@@ -546,7 +606,8 @@ export class SceneOutliner extends HTMLElement {
               data-collapse-kind="${collapsible ? collapseKind : ''}"
               data-collapsed="${collapsed}"
               data-focus-key="row-${escapeHtml(id)}"
-              class="outliner-row${effective !== 'on' ? ` outliner-${effective}` : ''}" ${selected ? 'pressed' : ''}
+              ${filtering ? `data-filter-match="${Boolean(entry.filterMatch)}"` : ''}
+              class="outliner-row${effective !== 'on' ? ` outliner-${effective}` : ''}${filtering && !entry.filterMatch ? ' outliner-filter-context' : ''}" ${selected ? 'pressed' : ''}
               style="--depth:${depth}" title="${escapeHtml(title)}"
               ${collapsible ? `aria-expanded="${!collapsed}"` : ''}
               aria-haspopup="menu">
@@ -582,12 +643,29 @@ export class SceneOutliner extends HTMLElement {
             .map(contextItemHtml).join('')}
         </div>
       </div>` : '';
+    const filterBar = filtered.totalCount > 0 || this.filterQuery ? `
+      <div class="outliner-filter">
+        <sed-input type="text" data-outliner-filter
+          data-focus-key="outliner-filter"
+          aria-label="Filter scene by name"
+          placeholder="Filter by name…"
+          value="${escapeHtml(this.filterQuery)}"></sed-input>
+        ${filtering ? `
+        <span class="outliner-filter-count" role="status"
+          aria-label="${filtered.matchCount} of ${filtered.totalCount} items match the filter">${filtered.matchCount} / ${filtered.totalCount}</span>
+        <sed-button variant="icon" data-outliner-filter-clear
+          data-focus-key="outliner-filter-clear"
+          aria-label="Clear filter" title="Clear filter (Escape)">×</sed-button>` : ''}
+      </div>` : '';
     this.innerHTML = `
       <h2>Scene</h2>
+      ${filterBar}
       ${displayTree.length
         ? `<ul class="outliner" role="tree" aria-label="Scene">${displayTree.map(row).join('')}</ul>
       <div class="outliner-root-drop" data-root-drop hidden>Drop here to move to root</div>`
-        : '<p class="hint">Empty scene — add a primitive to begin.</p>'}
+        : filtering
+          ? `<p class="hint">No matches for “${escapeHtml(this.filterQuery.trim())}”.</p>`
+          : '<p class="hint">Empty scene — add a primitive to begin.</p>'}
       ${contextMenu}`;
     this.wire();
     if (this._contextMenu) this.positionContextMenu();
@@ -595,8 +673,20 @@ export class SceneOutliner extends HTMLElement {
       this.querySelector(
         `[data-context-action="${CSS.escape(contextFocus)}"]`,
       )?.focus();
+    } else if (this._focusFilterAfterRender) {
+      this._focusFilterAfterRender = false;
+      const input = this.querySelector('[data-outliner-filter]');
+      input?.focus();
+      // Caret to the end, after sed-input's focus select-all.
+      requestAnimationFrame(() => input?.setSelectionRange?.(input.value.length));
     } else if (focusKey) {
       this.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
+      if (focusKey === 'outliner-filter' && filterCaret) {
+        const input = this.querySelector('[data-outliner-filter]');
+        requestAnimationFrame(
+          () => input?.setSelectionRange?.(filterCaret[0], filterCaret[1]),
+        );
+      }
     }
   }
 
@@ -822,6 +912,23 @@ export class SceneOutliner extends HTMLElement {
 
   wire() {
     const store = this._store;
+    const filterInput = this.querySelector('[data-outliner-filter]');
+    if (filterInput) {
+      filterInput.addEventListener('input', () => {
+        this.setFilterQuery(filterInput.value);
+      });
+      // Escape clears the filter and keeps focus in the box.
+      // Capture on the host runs before sed-input's own Escape
+      // (revert + blur), which is the wrong verb here.
+      filterInput.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || !this.filterQuery) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.clearFilter();
+      }, true);
+    }
+    this.querySelector('[data-outliner-filter-clear]')
+      ?.addEventListener('click', () => this.clearFilter());
     this.querySelectorAll('[data-node]').forEach((button) => {
       const id = button.dataset.node;
       button.addEventListener('pointerdown', (event) => {
@@ -850,7 +957,10 @@ export class SceneOutliner extends HTMLElement {
           const toggle = () => (collapseKind === 'instance'
             ? this.toggleInstanceCollapsed(id)
             : this.toggleGroupCollapsed(id));
-          if (event.key === 'ArrowRight' && collapseKind && collapsed) {
+          // While filtering, collapse is overridden for display:
+          // Left/Right only step out/in, never toggle state.
+          if (event.key === 'ArrowRight' && collapseKind && collapsed
+            && !this.filtering) {
             event.preventDefault();
             toggle();
             this.querySelector(
@@ -863,7 +973,7 @@ export class SceneOutliner extends HTMLElement {
               `[data-focus-key="row-${CSS.escape(button.dataset.firstDisplayChild)}"]`,
             )?.focus();
           } else if (event.key === 'ArrowLeft'
-            && collapseKind && !collapsed) {
+            && collapseKind && !collapsed && !this.filtering) {
             event.preventDefault();
             toggle();
             this.querySelector(

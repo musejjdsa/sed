@@ -379,6 +379,69 @@ export class SedInput extends SedControl {
     selection.addRange(range);
   }
 
+  // Caret/selection offsets in the field text, native-input
+  // style; null when the selection is elsewhere. Lets a caller
+  // that re-renders around the field (the outliner filter)
+  // restore the caret instead of losing it to focus select-all.
+  get selectionStart() {
+    return this.selectionOffsets()?.[0] ?? null;
+  }
+
+  get selectionEnd() {
+    return this.selectionOffsets()?.[1] ?? null;
+  }
+
+  selectionOffsets() {
+    const selection = this.shadowRoot.getSelection?.() ?? window.getSelection();
+    if (!selection?.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    const offsetOf = (container, offset) => {
+      if (container === this._field) {
+        // Child-index offset: sum the text before that child.
+        let total = 0;
+        for (let i = 0; i < offset && i < this._field.childNodes.length; i += 1) {
+          total += this._field.childNodes[i].textContent.length;
+        }
+        return total;
+      }
+      if (!this._field.contains(container)) return null;
+      // Text-node offset plus any preceding siblings' text.
+      let total = offset;
+      let node = container;
+      while (node && node !== this._field) {
+        let sibling = node.previousSibling;
+        while (sibling) {
+          total += sibling.textContent.length;
+          sibling = sibling.previousSibling;
+        }
+        node = node.parentNode;
+      }
+      return total;
+    };
+    const start = offsetOf(range.startContainer, range.startOffset);
+    const end = offsetOf(range.endContainer, range.endOffset);
+    return start === null || end === null ? null : [start, end];
+  }
+
+  setSelectionRange(start, end = start) {
+    const length = this.value.length;
+    const clamp = (value) => Math.max(0, Math.min(length, value ?? length));
+    const from = clamp(start);
+    const to = Math.max(from, clamp(end));
+    const selection = this.shadowRoot.getSelection?.() ?? window.getSelection();
+    const range = document.createRange();
+    const text = this._field.firstChild;
+    if (text?.nodeType === Node.TEXT_NODE) {
+      range.setStart(text, from);
+      range.setEnd(text, to);
+    } else {
+      range.selectNodeContents(this._field);
+      range.collapse(false);
+    }
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
   commit() {
     if (this.value === this._committed) return;
     this._committed = this.value;

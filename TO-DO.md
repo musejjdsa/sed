@@ -277,5 +277,12 @@ the rest in the order proposed.
   mode, isolation appends Alt+I exit), transient messages keep
   the left. Pure model in status-hint-model.js, tests in
   tests/status-hint.test.js.
-- 7. Outliner filter/search box.
+- ~~7. Outliner filter/search box.~~ Done in v1.54.0: type-to-
+  filter by name substring (case-insensitive) under the Scene
+  heading; matches + display ancestors + descendants of matches
+  stay (context rows dim), match count + clear (×) while
+  filtering, Escape clears, collapse overridden for display
+  only (persisted state untouched, disclosures disabled).
+  Pure model in outliner-state.js, tests in
+  tests/outliner-filter.test.js.
 - 8. Empty-scene starter prompt in the perspective pane.

@@ -1,6 +1,7 @@
-// Pure outliner display/collapse state: which group rows hide
-// their children in the Scene list, and (optionally, on by
-// default) how instances nest beneath a display parent. This is
+// Pure outliner display/collapse/filter state: which group rows
+// hide their children in the Scene list, (optionally, on by
+// default) how instances nest beneath a display parent, and how
+// the type-to-filter box prunes rows. This is
 // editor/layout state only — nesting/collapsing never changes
 // the scene hierarchy, selection, visibility, or inspector. Ids
 // persist with the layout (view/layout.js), so collapsed rows
@@ -327,11 +328,91 @@ export const isOutlinerRowVisible = (scene, collapsedIds, id, options = {}) => (
 
 // Visible row ids in render order (display tree, collapsed
 // subtrees pruned). Selection/inspector are unaffected — this is
-// only what the list draws.
+// only what the list draws. A non-empty options.filterQuery
+// switches to the filtered tree (collapse overridden, below).
 export const visibleOutlinerIds = (scene, collapsedIds, options = {}) => (
-  flattenOutlinerDisplayTree(buildOutlinerDisplayTree(scene, {
+  flattenOutlinerDisplayTree(filteredOutlinerDisplayTree(scene, {
     nestInstances: options.nestInstances,
     collapsedGroupIds: collapsedIds,
     collapsedInstanceIds: options.collapsedInstanceIds ?? [],
-  })).map((entry) => entry.id)
+    filterQuery: options.filterQuery ?? '',
+  }).tree).map((entry) => entry.id)
 );
+
+// --- type-to-filter --------------------------------------------------
+// The filter box above the list matches node names by
+// case-insensitive substring. A row stays when it matches, when
+// a display descendant matches (ancestors shown, so a match deep
+// in a group/instance nest keeps its context), or when a display
+// ancestor matches (filtering a group/instance-parent name
+// reveals its contents). Everything else prunes. Entries are
+// annotated filterMatch so the list can dim context rows.
+// Filtering overrides collapse for display only — the persisted
+// collapsed ids are never mutated, so clearing the filter
+// restores the exact previous list. The query itself is
+// component state, never persisted or serialized.
+
+// Matching form of a raw query: trimmed, lower-cased; '' means
+// no filtering. Non-strings normalize to ''.
+export const normalizeOutlinerFilter = (raw) => (
+  typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+);
+
+export const outlinerNameMatches = (name, normalizedQuery) => (
+  normalizedQuery !== ''
+  && typeof name === 'string'
+  && name.toLowerCase().includes(normalizedQuery)
+);
+
+// Prune a display tree to matches + ancestors + descendants of
+// matches. Input entries are not mutated (kept entries are
+// shallow copies with pruned displayChildren + filterMatch).
+// Returns { tree, query, matchCount, shownCount, totalCount }:
+// matchCount counts name matches only, shownCount the rows left
+// standing, totalCount every row in the input tree. An empty
+// query returns the tree untouched with matchCount = totalCount.
+export const filterOutlinerTree = (tree, scene, rawQuery) => {
+  const query = normalizeOutlinerFilter(rawQuery);
+  const totalCount = flattenOutlinerDisplayTree(tree).length;
+  if (!query) {
+    return {
+      tree, query, matchCount: totalCount, shownCount: totalCount, totalCount,
+    };
+  }
+  let matchCount = 0;
+  let shownCount = 0;
+  const prune = (entry, ancestorMatched) => {
+    const match = outlinerNameMatches(scene?.nodes?.[entry.id]?.name, query);
+    if (match) matchCount += 1;
+    const children = [];
+    for (const child of entry.displayChildren) {
+      const kept = prune(child, ancestorMatched || match);
+      if (kept) children.push(kept);
+    }
+    if (!match && !ancestorMatched && children.length === 0) return null;
+    shownCount += 1;
+    return { ...entry, displayChildren: children, filterMatch: match };
+  };
+  const filtered = [];
+  for (const entry of tree ?? []) {
+    const kept = prune(entry, false);
+    if (kept) filtered.push(kept);
+  }
+  return { tree: filtered, query, matchCount, shownCount, totalCount };
+};
+
+// The tree the outliner renders for one filter state. With a
+// query, the display tree builds with collapse overridden (no
+// collapsed groups/instances) so matches inside collapsed
+// subtrees still surface with their ancestors; without one it
+// is the plain collapsed display tree. Same return shape as
+// filterOutlinerTree.
+export const filteredOutlinerDisplayTree = (scene, options = {}) => {
+  const query = normalizeOutlinerFilter(options.filterQuery);
+  const tree = buildOutlinerDisplayTree(scene, {
+    nestInstances: options.nestInstances,
+    collapsedGroupIds: query ? [] : options.collapsedGroupIds ?? [],
+    collapsedInstanceIds: query ? [] : options.collapsedInstanceIds ?? [],
+  });
+  return filterOutlinerTree(tree, scene, query);
+};

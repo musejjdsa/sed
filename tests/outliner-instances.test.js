@@ -211,7 +211,7 @@ test('menus + context menu + preferences wiring', () => {
   assert.match(app, /toggle-nest-instances/);
   assert.match(app, /collapsedOutlinerInstances/);
   const outliner = source('../src/components/scene-outliner.js');
-  assert.match(outliner, /buildOutlinerDisplayTree/);
+  assert.match(outliner, /filteredOutlinerDisplayTree/);
   assert.match(outliner, /data-nested-instance/);
   assert.match(outliner, /instance-parent-badge/);
   // Drag rows keep actual parent/index, not display parentage.
