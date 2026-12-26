@@ -125,7 +125,7 @@ export class Store extends EventTarget {
     this.selection = emptySelection();
     // `show` mirrors the ACTIVE pane's grid visibility (per-pane
     // state lives in the layout; modeler-app syncs this so the
-    // top-bar/View-menu Grid toggle acts on the active pane).
+    // options-bar/View-menu Grid toggle acts on the active pane).
     this.grid = { cell: 1, snap: true, show: true };
     this.showNormals = false; // face-normal arrows (View menu toggle)
     // Perspective pane camera(s) drawn in ortho panes (View menu
@@ -150,7 +150,7 @@ export class Store extends EventTarget {
     // around the selection (persisted with the layout).
     this.spotlightGrid = false;
     // Grid presentation (colours/opacity/major-every/axes),
-    // edited in the toolbar popover, persisted with the layout.
+    // edited in the options-bar popover, persisted with the layout.
     this.gridSettings = normalizeGridSettings(null);
     // Ghost-visibility presentation (All Preferences >
     // Appearance), persisted with the layout.
@@ -1110,7 +1110,7 @@ export class Store extends EventTarget {
 
   setExtrudeDistance(distance) {
     this.extrudeDistance = distance;
-    this.emit('grid'); // tool panel re-renders its inputs on grid changes
+    this.emit('grid'); // options bar re-renders its inputs
   }
 
   // --- selection --------------------------------------------------------------
@@ -2554,7 +2554,7 @@ export class Store extends EventTarget {
     if (!Number.isFinite(distance) || distance <= 0) return;
     this.insetDistance = distance;
     if (this.insetArmed) this.setInsetAmount(distance);
-    else this.emit('grid'); // tool panel re-renders its inputs
+    else this.emit('grid'); // options bar re-renders its inputs
   }
 
   // Selected faces grouped by owning object, or null + status

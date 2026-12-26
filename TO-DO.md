@@ -245,8 +245,14 @@ the rest in the order proposed.
   path/shortcut), Up/Down/Enter/Escape, disabled commands
   greyed with the reason they need, recent commands first on an
   empty query (persisted with the layout).~~ Done in v1.48.0.
-- 2. Contextual tool options bar (settings for the active
-  tool/mode under the top menu).
+- ~~2. Contextual tool options bar (settings for the active
+  tool/mode under the top menu).~~ Done in v1.49.0: slim bar
+  under the header — armed cleave/inset state, gizmo snap hint +
+  pivot toggle, per-mode actions (Face extrude/inset distances
+  moved from the sidebar), selection summary, grid
+  show/snap/cell/settings moved from the top toolbar. Pure model
+  in tool-options-model.js, regression tests in
+  tests/tool-options.test.js.
 - 3. Radial/pie menu for mode + gizmo switching.
 - 4. Inspector grouping with collapsible sections.
 - 5. Hover pre-highlight + cursor affordances in every mode.

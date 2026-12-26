@@ -95,7 +95,9 @@ src/components/             custom web elements (light DOM panels)
   modeler-app.js            4-pane layout, separators, persistence, wiring
   view-pane.js              one pane: view drop-down, header toggles, viewport
   icons.js                  inline SVG icons (render styles, modes)
-  view-toolbar.js           top bar: menus, mode/gizmo icons, grid toggles
+  view-toolbar.js           top bar: menus, mode/gizmo icons
+  tool-options-bar.js       contextual options bar under the top menu
+  tool-options-model.js     pure options-bar contents (tested)
   grid-settings-form.js     shared grid form (popover + preferences modal)
   preferences-dialog.js     All Preferences modal (category sidebar)
   preferences-model.js      preference categories (tested)
@@ -104,7 +106,7 @@ src/components/             custom web elements (light DOM panels)
   menu-model.js             pure menu structure + enabled states (tested)
   command-palette.js        Ctrl+K command search modal
   command-palette-model.js  pure palette flatten/search/recents (tested)
-  tool-panel.js             contextual sidebar: face ops, materials
+  tool-panel.js             sidebar Materials library
   scene-outliner.js         object/group tree, tri-state eye, rename + context menu
   outliner-menu-model.js    pure context-menu structure + clamping (tested)
   outliner-drop-model.js    pure drag drop-target resolution (tested)
@@ -185,15 +187,20 @@ Pivot, Flip Faces/Recalculate Outside; View: frame,
 Isolate Selection/Re-isolate Selection,
 Normals/Perspective Camera in Ortho Views/Grid/Snap toggles,
 Diagnostics, Reset Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
-Grid, All Preferences… `Ctrl+,`), edit-mode and transform-gizmo icons, and grid show (active
-pane)/snap/cell-size. **Command Palette** (`Ctrl+K` / `Cmd+K`, also
+Grid, All Preferences… `Ctrl+,`) and edit-mode and transform-gizmo icons.
+Under it, a slim **tool options bar** follows the active tool/mode:
+armed cleave/inset state with Cancel/Commit, gizmo snap hint and
+custom-pivot toggle, Face-mode extrude/inset distances with
+Split/Extrude/Inset/Cleave, vertex/edge Create Face, object
+Duplicate/Group/Cleave/Delete — plus a selection summary and the
+grid group (show active pane/snap/cell-size/settings) pinned right. **Command Palette** (`Ctrl+K` / `Cmd+K`, also
 View menu) searches every menu command by name, menu path, or
 shortcut (substring + fuzzy): type to filter, `↑`/`↓` move,
 `Enter` runs, `Esc` closes. Disabled commands show greyed with
 what they need; an empty query lists recent commands first
 (persisted with the layout). The sidebar
-holds the outliner, inspector, Face operations (Face mode only) and
-Materials (collapsed to a swatch row until expanded).
+holds the outliner, inspector and Materials (collapsed to a swatch
+row until expanded).
 
 Visibility: every Scene-list row (object, group, reference plane)
 has an eye button cycling **On → Ghost → Off → On** (also a
@@ -322,9 +329,9 @@ bar icons). Hover highlights; click selects; drag pulls:
   the normal points at the camera, drag up/down instead). That
   includes an extrusion cap: the arrow moves the cap face, while
   Extrude (`X`) remains the topology-creating push/pull. **Inset** (`I`, or the
-  Face operations button) creates a coplanar frame ring inside the
+  tool options bar button) creates a coplanar frame ring inside the
   selected face(s) without extruding: drag horizontally to adjust the
-  inset amount (or set the exact distance in the tool panel), click/
+  inset amount (or set the exact distance in the options bar), click/
   Enter commits, Escape cancels; the inner face stays selected, ready
   to move/extrude — inset a rectangle, then pull the inner face in for a
   window frame and glass recess. Amounts clamp below the collapse

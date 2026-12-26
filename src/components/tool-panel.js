@@ -1,7 +1,8 @@
-// <tool-panel> — contextual sidebar sections: Face operations
-// (Face mode only) and the Materials library, collapsed to a
-// swatch row until expanded. Modes/gizmos/grid live in the top
-// toolbar; object actions live in the Edit/Model menus.
+// <tool-panel> — the Materials library in the sidebar, collapsed
+// to a swatch row until expanded. Face operations and grid
+// controls live in the contextual tool options bar under the top
+// menu (tool-options-bar.js); modes/gizmos in the top toolbar;
+// object actions in the Edit/Model menus.
 
 import { escapeHtml } from './escape-html.js';
 
@@ -13,8 +14,7 @@ export class ToolPanel extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (!['mode', 'selection', 'scene', 'cleave', 'materials', 'gizmo', 'inset']
-        .includes(detail.kind)) return;
+      if (!['selection', 'scene', 'materials'].includes(detail.kind)) return;
       // Don't clobber a material field being edited / slider being
       // dragged (edits stream transient scene changes).
       if (this.contains(document.activeElement)
@@ -84,74 +84,16 @@ export class ToolPanel extends HTMLElement {
   render() {
     const store = this._store;
     if (!store) return;
-    const { selection } = store;
-    const faceSection = store.mode === 'face' ? `
-      <section>
-        <h2>Face operations</h2>
-        <label class="field">
-          <span>Extrude distance (m)</span>
-          <sed-input type="number" step="0.25" data-extrude-distance
-            aria-label="Extrude distance (m)"
-            value="${store.extrudeDistance}"></sed-input>
-        </label>
-        <label class="field">
-          <span>Inset distance (m)</span>
-          <sed-input type="number" min="0.001" step="0.05" data-inset-distance
-            aria-label="Inset distance (m)"
-            value="${store.insetDistance}"></sed-input>
-        </label>
-        <div class="button-grid">
-          <sed-button data-action="split" ${selection.face ? '' : 'disabled'}
-            title="Split selected face across opposite edge midpoints (S)">
-            Split Face<kbd>S</kbd></sed-button>
-          <sed-button data-action="extrude" ${selection.face ? '' : 'disabled'}
-            title="Extrude selected face along its normal (X)">
-            Extrude<kbd>X</kbd></sed-button>
-          <sed-button data-action="inset" toggle
-            ${store.insetArmed ? 'pressed' : ''}
-            ${selection.elements.some((el) => el.kind === 'face') ? '' : 'disabled'}
-            title="Inset selected face(s) (I): drag to adjust amount, click/Enter commits, Escape cancels">
-            Inset<kbd>I</kbd></sed-button>
-          <sed-button data-action="cleave" toggle
-            ${store.cleaveArmed ? 'pressed' : ''}
-            ${selection.face ? '' : 'disabled'}
-            title="Cleave (C): click two edge points (Shift snaps to vertices, Alt to edge intersections)">
-            Cleave<kbd>C</kbd></sed-button>
-        </div>
-        <p class="hint">Negative distance extrudes inward.</p>
-      </section>` : '';
     this.innerHTML = `
-      ${faceSection}
       <section>
         <h2>Materials</h2>
         ${this.materialsCollapsedRow()}
         ${this.materialsExpanded ? this.materialsSection() : ''}
       </section>`;
-    const actions = {
-      split: () => store.splitSelectedFace(),
-      extrude: () => store.extrudeSelectedFace(),
-      inset: () => (store.insetArmed ? store.commitInset() : store.armInset()),
-      cleave: () => store.toggleCleave(),
-    };
-    this.querySelectorAll('[data-action]').forEach((button) => {
-      button.addEventListener('click', actions[button.dataset.action]);
-    });
     this.querySelector('[data-materials-toggle]')
       .addEventListener('click', () => {
         this.materialsExpanded = !this.materialsExpanded;
         this.render();
-      });
-    this.querySelector('[data-extrude-distance]')
-      ?.addEventListener('change', (event) => {
-        const value = Number.parseFloat(event.target.value);
-        if (Number.isFinite(value) && value !== 0) store.setExtrudeDistance(value);
-        else event.target.value = store.extrudeDistance;
-      });
-    this.querySelector('[data-inset-distance]')
-      ?.addEventListener('change', (event) => {
-        const value = Number.parseFloat(event.target.value);
-        if (Number.isFinite(value) && value > 0) store.setInsetDistance(value);
-        else event.target.value = store.insetDistance;
       });
     this.wireMaterials();
   }

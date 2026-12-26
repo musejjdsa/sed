@@ -97,18 +97,63 @@ view-toolbar {
     & sed-button svg { width: 16px; height: 16px; }
   }
 
-  & .toolbar-cell {
+}
+
+/* Contextual tool options bar (tool-options-bar.js): slim strip
+   under the top menu; contents follow the armed tool / gizmo /
+   edit mode, grid group pinned right. Fixed min-height so the
+   panes don't jump when the context changes. */
+tool-options-bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  min-height: 37px;
+  padding: 4px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+
+  & .tool-options-context,
+  & .tool-options-grid {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  & .tool-options-grid { margin-left: auto; }
+
+  & .tool-options-title {
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  & .tool-options-summary,
+  & .tool-options-text { color: var(--muted); white-space: nowrap; }
+
+  & .tool-options-separator {
+    width: 1px;
+    align-self: stretch;
+    background: var(--border);
+  }
+
+  & .tool-options-number {
     display: flex;
     align-items: center;
     gap: 4px;
     color: var(--muted);
-    font-size: 12px;
 
     & sed-input { width: 64px; }
   }
 
-  /* Grid settings popover (view-toolbar.js): dropdown panel
-     under the grid icon, live-apply, Escape/outside closes. */
+  & sed-tooltip { display: flex; }
+  & sed-button svg { width: 16px; height: 16px; }
+
+  /* Grid settings popover: dropdown panel under the grid icon,
+     live-apply, Escape/outside closes. */
   & .grid-settings-wrap {
     position: relative;
     display: flex;
@@ -128,11 +173,10 @@ view-toolbar {
     border-radius: var(--radius);
     box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
     font-size: 12px;
-
   }
 }
 
-/* Grid-settings form rows, shared by the toolbar popover and
+/* Grid-settings form rows, shared by the options-bar popover and
    Preferences > All Preferences > Grid (grid-settings-form.js). */
 .grid-pop-title {
   font-size: 13px;
