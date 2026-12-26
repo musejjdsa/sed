@@ -1115,6 +1115,26 @@ diagnostics-panel {
   }
 }
 
+/* Outliner type-to-filter: search box + match count + clear.
+   Context rows (ancestors/descendants of matches) dim so the
+   matches themselves stand out. */
+.outliner-filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+
+  & sed-input { flex: 1; min-width: 0; }
+  & .outliner-filter-count {
+    flex: none;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  & sed-button { flex: none; }
+}
+.outliner .outliner-filter-context { opacity: 0.62; }
+
 .outliner {
   list-style: none;
   margin: 0;

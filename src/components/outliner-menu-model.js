@@ -67,36 +67,40 @@ export const buildOutlinerContextMenu = (state) => {
   // Outliner collapse (list only; scene/selection untouched):
   // toggle for a right-clicked group / instance parent, plus
   // Collapse/Expand All whenever the scene has groups or nested
-  // instance parents, disabled when already so.
+  // instance parents, disabled when already so — and disabled
+  // while filtering, which overrides collapse for display only.
   if (state.isGroup || state.hasAnyGroup
     || state.isInstanceParent || state.hasAnyInstanceParent) {
+    const filtering = Boolean(state.filtering);
     items.push({ separator: true });
     if (state.isGroup) {
       items.push(item(
         'toggle-collapse-group',
         state.groupCollapsed ? 'Expand Group' : 'Collapse Group',
+        { disabled: filtering },
       ));
     }
     if (state.isInstanceParent) {
       items.push(item(
         'toggle-collapse-instances',
         state.instancesCollapsed ? 'Expand Instances' : 'Collapse Instances',
+        { disabled: filtering },
       ));
     }
     if (state.hasAnyGroup) {
       items.push(item('collapse-all-groups', 'Collapse All Groups', {
-        disabled: !state.anyGroupExpanded,
+        disabled: filtering || !state.anyGroupExpanded,
       }));
       items.push(item('expand-all-groups', 'Expand All Groups', {
-        disabled: !state.anyGroupCollapsed,
+        disabled: filtering || !state.anyGroupCollapsed,
       }));
     }
     if (state.hasAnyInstanceParent) {
       items.push(item('collapse-all-instances', 'Collapse All Instances', {
-        disabled: !state.anyInstancesExpanded,
+        disabled: filtering || !state.anyInstancesExpanded,
       }));
       items.push(item('expand-all-instances', 'Expand All Instances', {
-        disabled: !state.anyInstancesCollapsed,
+        disabled: filtering || !state.anyInstancesCollapsed,
       }));
     }
   }

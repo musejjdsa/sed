@@ -671,7 +671,14 @@ on the group row (or `Left`/`Right` on the focused row; right-click
 offers Collapse/Expand Group and Collapse/Expand All Groups) —
 children hide in the list only, scene/selection/inspector are
 untouched, and the collapsed state persists with the layout by
-node id (never in scene JSON).
+node id (never in scene JSON). The filter box under the Scene
+heading type-to-filters rows by name (case-insensitive substring):
+matches stay with their display ancestors and descendants, context
+rows dim, a match count and clear (×) button show while filtering,
+and `Escape` in the box clears it. Filtering overrides collapse
+for display only — the persisted collapsed state is untouched, so
+clearing restores the exact previous list — and the query itself is
+session-only.
 Rename any object/group/reference plane by double-clicking its
 outliner row, pressing `F2` with it selected, right-clicking it
 (context menu: Rename, Duplicate, Duplicate Linked, Make Single
