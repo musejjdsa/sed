@@ -238,76 +238,126 @@ export const triangulatePolygon = (points) => {
     normal[2] += (p[0] - q[0]) * (p[1] + q[1]);
   });
   if (Math.hypot(...normal) <= 1e-15) return fan(ring);
-  const drop = normal.indexOf(normal.reduce(
-    (best, c) => (Math.abs(c) > Math.abs(best) ? c : best), 0,
-  ));
-  const pts = points.map((p) => p.filter((_, axis) => axis !== drop));
-  const signedArea2 = ring.reduce((sum, vi, i) => {
-    const p = pts[vi];
-    const q = pts[ring[(i + 1) % ring.length]];
-    return sum + p[0] * q[1] - q[0] * p[1];
-  }, 0);
-  if (Math.abs(signedArea2) <= 1e-15) return fan(ring);
-  const orientation = signedArea2 > 0 ? 1 : -1;
-  const extent = Math.max(
-    ...[0, 1].map((axis) => Math.max(...ring.map((vi) => pts[vi][axis]))
-      - Math.min(...ring.map((vi) => pts[vi][axis]))),
-  );
-  const eps = 1e-12 * Math.max(1, extent * extent);
-  const cross2 = (a, b, c) => (
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-  ) * orientation;
 
-  // Convex (collinear corners allowed): the fan is exact.
-  const convex = ring.every((vi, i) => cross2(
-    pts[ring[(i + ring.length - 1) % ring.length]],
-    pts[vi],
-    pts[ring[(i + 1) % ring.length]],
-  ) >= -eps);
-  if (convex) return fan(ring);
+  // One ear-clipping attempt in the projection that drops `drop`.
+  // Returns { triangles, exact } or null when this projection is
+  // degenerate. `exact` is validated, not assumed: triangulated
+  // area must equal ring area AND every triangle centroid must
+  // lie inside the ring — area alone can coincide while a fan
+  // fills a notch and misses elsewhere. Callers try every axis
+  // (dominant first) so winding/projection handedness (dropping
+  // Y mirrors the ring) can never silently misclassify reflex
+  // vertices: a wrong-handed attempt simply fails validation.
+  const attempt = (drop) => {
+    const pts = points.map((p) => p.filter((_, axis) => axis !== drop));
+    const signedArea2 = ring.reduce((sum, vi, i) => {
+      const p = pts[vi];
+      const q = pts[ring[(i + 1) % ring.length]];
+      return sum + p[0] * q[1] - q[0] * p[1];
+    }, 0);
+    if (Math.abs(signedArea2) <= 1e-15) return null;
+    const orientation = signedArea2 > 0 ? 1 : -1;
+    const extent = Math.max(
+      ...[0, 1].map((axis) => Math.max(...ring.map((vi) => pts[vi][axis]))
+        - Math.min(...ring.map((vi) => pts[vi][axis]))),
+    );
+    const eps = 1e-12 * Math.max(1, extent * extent);
+    const cross2 = (a, b, c) => (
+      (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    ) * orientation;
 
-  // Boundary counts as blocking: a reflex vertex lying exactly
-  // on the ear diagonal (Box 5 / L-shape notch corner) would
-  // otherwise let the ear fill across the notch.
-  const inTriangle = (p, a, b, c) => (
-    cross2(a, b, p) >= -eps && cross2(b, c, p) >= -eps
-    && cross2(c, a, p) >= -eps
-  );
-  const remaining = [...ring];
-  const triangles = [];
-  while (remaining.length > 3) {
-    let clipped = false;
-    for (let i = 0; i < remaining.length; i += 1) {
-      const prev = remaining[(i + remaining.length - 1) % remaining.length];
-      const curr = remaining[i];
-      const next = remaining[(i + 1) % remaining.length];
-      if (cross2(pts[prev], pts[curr], pts[next]) <= eps) continue;
-      const blocked = remaining.some((other) => (
-        other !== prev && other !== curr && other !== next
-        && inTriangle(pts[other], pts[prev], pts[curr], pts[next])
-      ));
-      if (blocked) continue;
-      triangles.push([prev, curr, next]);
-      remaining.splice(i, 1);
-      clipped = true;
-      break;
+    // Convex (collinear corners allowed): the fan is exact.
+    const convex = ring.every((vi, i) => cross2(
+      pts[ring[(i + ring.length - 1) % ring.length]],
+      pts[vi],
+      pts[ring[(i + 1) % ring.length]],
+    ) >= -eps);
+    if (convex) return { triangles: fan(ring), exact: true };
+
+    // Boundary counts as blocking: a reflex vertex lying exactly
+    // on the ear diagonal (Box 5 / L-shape notch corner) would
+    // otherwise let the ear fill across the notch.
+    const inTriangle = (p, a, b, c) => (
+      cross2(a, b, p) >= -eps && cross2(b, c, p) >= -eps
+      && cross2(c, a, p) >= -eps
+    );
+    const remaining = [...ring];
+    const triangles = [];
+    while (remaining.length > 3) {
+      let clipped = false;
+      for (let i = 0; i < remaining.length; i += 1) {
+        const prev = remaining[(i + remaining.length - 1) % remaining.length];
+        const curr = remaining[i];
+        const next = remaining[(i + 1) % remaining.length];
+        if (cross2(pts[prev], pts[curr], pts[next]) <= eps) continue;
+        const blocked = remaining.some((other) => (
+          other !== prev && other !== curr && other !== next
+          && inTriangle(pts[other], pts[prev], pts[curr], pts[next])
+        ));
+        if (blocked) continue;
+        triangles.push([prev, curr, next]);
+        remaining.splice(i, 1);
+        clipped = true;
+        break;
+      }
+      if (clipped) continue;
+      // No ear: a collinear vertex lying between its neighbours
+      // can leave the ring without changing the fill.
+      const collinearAt = remaining.findIndex((vi, i) => {
+        const prev = pts[remaining[(i + remaining.length - 1) % remaining.length]];
+        const curr = pts[vi];
+        const next = pts[remaining[(i + 1) % remaining.length]];
+        const dot = (prev[0] - curr[0]) * (next[0] - curr[0])
+          + (prev[1] - curr[1]) * (next[1] - curr[1]);
+        return Math.abs(cross2(prev, curr, next)) <= eps && dot < 0;
+      });
+      if (collinearAt < 0) return { triangles: fan(ring), exact: false };
+      remaining.splice(collinearAt, 1);
     }
-    if (clipped) continue;
-    // No ear: a collinear vertex lying between its neighbours
-    // can leave the ring without changing the fill.
-    const collinearAt = remaining.findIndex((vi, i) => {
-      const prev = pts[remaining[(i + remaining.length - 1) % remaining.length]];
-      const curr = pts[vi];
-      const next = pts[remaining[(i + 1) % remaining.length]];
-      const dot = (prev[0] - curr[0]) * (next[0] - curr[0])
-        + (prev[1] - curr[1]) * (next[1] - curr[1]);
-      return Math.abs(cross2(prev, curr, next)) <= eps && dot < 0;
-    });
-    if (collinearAt < 0) return fan(ring);
-    remaining.splice(collinearAt, 1);
+    triangles.push([...remaining]);
+
+    const ringArea = Math.abs(signedArea2) / 2;
+    const triArea = triangles.reduce((sum, [a, b, c]) => (
+      sum + Math.abs(cross2(pts[a], pts[b], pts[c])) / 2
+    ), 0);
+    const centroidInside = ([a, b, c]) => {
+      const centroid = [0, 1].map((axis) => (
+        (pts[a][axis] + pts[b][axis] + pts[c][axis]) / 3
+      ));
+      let inside = false;
+      ring.forEach((vi, i) => {
+        const p = pts[vi];
+        const q = pts[ring[(i + 1) % ring.length]];
+        const cross = (centroid[0] - p[0]) * (q[1] - p[1])
+          - (centroid[1] - p[1]) * (q[0] - p[0]);
+        const dot = (centroid[0] - p[0]) * (centroid[0] - q[0])
+          + (centroid[1] - p[1]) * (centroid[1] - q[1]);
+        if (Math.abs(cross) <= eps && dot <= eps) inside = true;
+        if ((p[1] > centroid[1]) !== (q[1] > centroid[1])) {
+          const x = p[0] + ((centroid[1] - p[1]) / (q[1] - p[1]))
+            * (q[0] - p[0]);
+          if (centroid[0] < x) inside = !inside;
+        }
+      });
+      return inside;
+    };
+    const exact = Math.abs(triArea - ringArea)
+      <= 1e-7 * Math.max(1, ringArea)
+      && triangles.every(centroidInside);
+    return { triangles, exact };
+  };
+
+  const axes = [0, 1, 2].sort(
+    (a, b) => Math.abs(normal[b]) - Math.abs(normal[a]),
+  );
+  let fallback = null;
+  for (const drop of axes) {
+    const result = attempt(drop);
+    if (!result) continue;
+    if (result.exact) return result.triangles;
+    fallback ??= result.triangles;
   }
-  triangles.push([...remaining]);
-  return triangles;
+  return fallback ?? fan(ring);
 };
 
 // Triangulate one mesh face into vertex-index triples.
