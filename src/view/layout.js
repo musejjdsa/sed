@@ -34,6 +34,10 @@ export const DEFAULT_LAYOUT = Object.freeze({
   rowFractions: Object.freeze([1 / 3, 1 / 3, 1 / 3]), // left column heights
   renderModes: DEFAULT_RENDER_MODES, // per pane: solids x3 + rendered
   showNormals: false, // face-normal arrows (View menu toggle)
+  // Perspective pane camera(s) drawn in ortho panes: position
+  // marker + frustum cone + label (View menu / All Preferences
+  // > General toggle). Off by default.
+  showPerspectiveCamera: false,
   // Per-pane grid visibility (pane-header toggle): ortho panes
   // draw their view-plane grid, Perspective panes the XZ floor
   // grid. All on by default, Perspective included.
@@ -140,6 +144,7 @@ export const normalizeLayout = (raw, validViews) => {
     rowFractions: [...DEFAULT_LAYOUT.rowFractions],
     renderModes: [...DEFAULT_LAYOUT.renderModes],
     showNormals: DEFAULT_LAYOUT.showNormals,
+    showPerspectiveCamera: DEFAULT_LAYOUT.showPerspectiveCamera,
     gridVisible: [...DEFAULT_LAYOUT.gridVisible],
     spotlightGrid: DEFAULT_LAYOUT.spotlightGrid,
     gridSettings: normalizeGridSettings(null),
@@ -172,6 +177,9 @@ export const normalizeLayout = (raw, validViews) => {
   fallback.renderModes = normalizeRenderModes(raw.renderModes);
   if (typeof raw.showNormals === 'boolean') {
     fallback.showNormals = raw.showNormals;
+  }
+  if (typeof raw.showPerspectiveCamera === 'boolean') {
+    fallback.showPerspectiveCamera = raw.showPerspectiveCamera;
   }
   // Layouts saved before per-pane grids / spotlight existed have
   // neither field: grids default on, spotlight off.

@@ -71,6 +71,7 @@ src/view/
   grid-settings.js          grid colours/opacity/major-every + contrast (tested)
   ghost-settings.js         ghost-visibility presentation prefs (tested)
   normals.js                face-normal arrows for View > Normals (tested)
+  perspective-camera.js  Perspective camera frustum overlay geometry
   face-picking.js           edge-on face screen-distance picking (tested)
   picking.js                occlusion picking + click cycling (tested)
   highlight.js              selected/hover element appearance (tested)
@@ -178,8 +179,8 @@ duplicate linked/make single user/delete/
 group/Merge & Weld/Boolean Union/Cleanup/Align; Model: add primitives/reference,
 cleave/inset/extrude/split/bake/Boolean Union/Cleanup/Align, Apply Transforms,
 Pivot, Flip Faces/Recalculate Outside; View: frame,
-Normals/Grid/Snap toggles, Diagnostics, Reset
-Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
+Normals/Perspective Camera in Ortho Views/Grid/Snap toggles,
+Diagnostics, Reset Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
 Grid, All Preferences… `Ctrl+,`), edit-mode and transform-gizmo icons, and grid show (active
 pane)/snap/cell-size. The sidebar
 holds the outliner, inspector, Face operations (Face mode only) and
@@ -218,6 +219,18 @@ with the defaults: grids on, spotlight off); double-click
 resets are the way back to separator defaults. On narrow screens the
 right panel moves to a strip along the bottom so the panes keep usable
 width.
+
+**Show Perspective Camera in Ortho Views** (View menu, or
+Preferences > All Preferences > General; off by default, persisted
+with the layout) draws every Perspective pane's camera in the ortho
+panes: an oriented position marker with a `Perspective · Pane N`
+label, the frustum cone (near + target-plane rectangles, faint
+fill) out to its orbit target, and the centre view direction with
+a cone and target diamond. Depth-test is off so it reads through
+the model; multiple Perspective panes each get their own colour
+and label, and orbiting/panning/zooming/framing/resizing a
+Perspective pane updates the ortho overlays live. It is never
+drawn in a Perspective pane itself.
 
 Navigation per pane: mouse wheel zooms (to the cursor in ortho views).
 Ortho panes pan with middle/right-drag or Space/Alt-drag (while

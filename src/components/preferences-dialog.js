@@ -3,7 +3,8 @@
 // content panel per category. Grid is the full grid-settings form
 // (grid-settings-form.js, shared with the top-bar popover) plus
 // the spotlight size/feather/opacity/colour section; General
-// holds the theme placeholder (Dark active, Light disabled).
+// holds the theme placeholder (Dark active, Light disabled)
+// and the Perspective-camera-in-ortho-views toggle.
 // Everything live-applies and persists through the store/layout,
 // exactly like the popover — there is no Apply/Cancel.
 //
@@ -46,7 +47,8 @@ export class PreferencesDialog extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (!['grid', 'diagnostics', 'appearance'].includes(detail.kind) || !this._open) return;
+      if (!['grid', 'diagnostics', 'appearance', 'perspective-camera']
+        .includes(detail.kind) || !this._open) return;
       // Don't clobber the control being edited (the form updates
       // its own readouts); external changes (popover/menu) sync
       // when focus is elsewhere.
@@ -106,6 +108,11 @@ export class PreferencesDialog extends HTMLElement {
   categoryHtml(store) {
     if (this._category === 'general') {
       return `
+        <div class="grid-pop-subtitle">Views</div>
+        <sed-checkbox data-show-perspective-camera
+          ${store.showPerspectiveCamera ? 'checked' : ''}>
+          Show Perspective Camera in Ortho Views
+        </sed-checkbox>
         <div class="grid-pop-subtitle">Theme</div>
         <div class="prefs-theme-row" aria-current="true">
           <span class="prefs-theme-check" aria-hidden="true">✓</span> Dark
@@ -210,6 +217,12 @@ export class PreferencesDialog extends HTMLElement {
         )?.focus();
       });
     });
+    if (this._category === 'general') {
+      this.querySelector('[data-show-perspective-camera]')
+        ?.addEventListener('change', (event) => {
+          store.setShowPerspectiveCamera(event.target.checked);
+        });
+    }
     if (this._category === 'diagnostics') {
       this.querySelector('[data-diag-enabled]')
         ?.addEventListener('change', (event) => {

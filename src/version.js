@@ -3,7 +3,7 @@
 // they match), then tag the release vX.Y.Z on GitHub so RELEASE_URL
 // resolves. See the Development section of the README.
 
-export const VERSION = '1.42.0';
+export const VERSION = '1.43.0';
 
 export const RELEASE_URL =
   `https://github.com/musejjdsa/sed/releases/tag/v${VERSION}`;

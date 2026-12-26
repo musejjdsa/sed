@@ -82,6 +82,7 @@ test('normalizeLayout falls back per-part and renormalizes rows', () => {
     rowFractions: [1 / 3, 1 / 3, 1 / 3],
     renderModes: ['solids', 'solids', 'solids', 'rendered'],
     showNormals: false,
+    showPerspectiveCamera: false,
     gridVisible: [true, true, true, true],
     spotlightGrid: false,
     gridSettings: normalizeGridSettings(null),
