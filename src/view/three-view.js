@@ -26,8 +26,8 @@ import {
   sceneBoundsWorld, selectionBoundsWorld, worldMatrix,
 } from '../model/scene-model.js';
 import {
-  isReferencePickable, referenceCenter, referenceDisplaySize,
-  referenceUV,
+  isReferencePickable, referenceCenter, referenceCorners,
+  referenceDisplaySize, referenceUV,
 } from '../model/reference.js';
 import { effectiveVisibility } from '../model/visibility.js';
 import {
@@ -55,7 +55,8 @@ import { elementKey } from '../app/store.js';
 import { faceMaterial } from '../model/materials.js';
 import {
   ACCENT, MASK_TINT, RENDER_ORDER, edgeOnHoverStyle, elementStyle,
-  elementVisualState, objectEdgeColor, overlayDepthSettings,
+  elementVisualState, objectEdgeColor, objectHoverStyle,
+  overlayDepthSettings,
 } from './highlight.js';
 import {
   gizmoHandles, pickGizmoHandle, pickFaceArrow as pickFaceArrowAt,
@@ -1250,6 +1251,49 @@ export class ThreeView {
       const style = elementStyle('face', stateOf(el));
       drawFace(el, style.color, style.opacity);
       if (style.outline) drawFaceOutline(el, style.color);
+    }
+
+    // Whole-item pre-highlight: hovering an object (Object mode,
+    // or a body in an element mode) or a reference plane redraws
+    // its edges / border in the pale hover family, brightened
+    // when already selected — the same read as element hover, in
+    // every mode and render mode. Depth follows the edge rule,
+    // so occluded parts hide with the item in Solids/Rendered.
+    if (this.hover?.kind === 'object') {
+      const node = scene.nodes[this.hover.nodeId];
+      const style = objectHoverStyle(this.store.isInSelection(this.hover.nodeId));
+      const depth = overlayDepthSettings(this.renderMode);
+      const material = new THREE.LineBasicMaterial({
+        color: style.color,
+        transparent: depth.transparent,
+        opacity: style.opacity,
+        depthWrite: depth.depthWrite,
+        depthTest: depth.depthTest,
+        depthFunc: THREE.LessEqualDepth,
+      });
+      let lines = null;
+      if (node?.kind === 'object' && objectIds.includes(node.id)) {
+        const verts = worldVerts(node.id);
+        const positions = [];
+        for (const [a, b] of edgesOf(node.mesh)) {
+          positions.push(verts[a], verts[b]);
+        }
+        lines = new THREE.LineSegments(
+          new THREE.BufferGeometry().setFromPoints(positions), material,
+        );
+      } else if (node?.kind === 'reference') {
+        const matrix = new THREE.Matrix4()
+          .fromArray(worldMatrix(scene, node.id));
+        const corners = referenceCorners(node)
+          .map((corner) => toVector3(corner).applyMatrix4(matrix));
+        lines = new THREE.LineLoop(
+          new THREE.BufferGeometry().setFromPoints(corners), material,
+        );
+      }
+      if (lines) {
+        lines.renderOrder = RENDER_ORDER.elementHighlight;
+        this.overlayGroup.add(lines);
+      }
     }
 
     this.drawGizmo();

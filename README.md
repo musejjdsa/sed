@@ -76,6 +76,7 @@ src/view/
   face-picking.js           edge-on face screen-distance picking (tested)
   picking.js                occlusion picking + click cycling (tested)
   highlight.js              selected/hover element appearance (tested)
+  cursor.js                 pane cursor affordances (tested)
   marquee.js                marquee rectangle inclusion math (tested)
   cleave-overlay.js         cleave SVG overlay show/hide (tested)
   gizmo.js                  transform gizmo handles + drag math (tested)
@@ -168,7 +169,14 @@ a subdued slate in Wireframe (dark-on-dark was indiscernible
 there), and ordinary edges always draw above the grid, so a
 grid-aligned cube stays readable in ortho panes. The selected
 edge still stands out. The hovered element is the element a
-click at that spot selects.
+click at that spot selects. Whole items pre-highlight the same
+way: hovering an object or reference plane (Object mode, or an
+object body in an element mode) redraws its edges/border pale,
+brightened when already selected. The cursor names the next
+action: crosshair for cleave/marquee, ew-resize for inset,
+grab over anything hovered, the pivot, the face arrow, gizmo
+handles (nwse-resize for Scale) and while Space arms pan,
+grabbing during drags.
 
 Rendering mode belongs to the pane, not the view: changing a pane's
 view keeps its mode. Defaults are Solids in the three stacked panes and

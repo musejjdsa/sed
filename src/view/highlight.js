@@ -138,6 +138,17 @@ export const edgeOnHoverStyle = () => ({
   outline: true,
 });
 
+// Object/reference pre-highlight: hovering a whole item (Object
+// mode, or an object body in an element mode) redraws its edges /
+// border in the pale hover family — the same read as a hovered
+// element, so "this is what a click selects" looks identical in
+// every mode. A selected item brightens instead of dropping to
+// pale, matching selected+hover elements.
+export const objectHoverStyle = (selected) => ({
+  color: selected ? SELECTED_HOVER : HOVER,
+  opacity: 1,
+});
+
 // Colour for an object's ordinary edge lines. Only a selected
 // object in Object mode gets accent edges (that IS the selection
 // indication there); a selected element's owner and every other
