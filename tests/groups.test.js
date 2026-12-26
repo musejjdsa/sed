@@ -399,7 +399,7 @@ test('outliner and inspector handle nested groups (source level)', () => {
     new URL('../src/components/scene-outliner.js', import.meta.url), 'utf8',
   );
   // Recursive rows with depth indentation, shift-click toggle.
-  assert.match(outliner, /row\(child, depth \+ 1\)/);
+  assert.match(outliner, /row\(child, depth \+ 1, id\)/);
   assert.match(outliner, /toggleNode/);
   const inspector = readFileSync(
     new URL('../src/components/inspector-panel.js', import.meta.url), 'utf8',

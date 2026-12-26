@@ -138,6 +138,14 @@ export class ModelerApp extends HTMLElement {
       'inspector-panel', 'preferences-dialog', 'diagnostics-panel']) {
       this.querySelector(selector).store = this.store;
     }
+    // Outliner group collapse is layout state by node id (list
+    // presentation only; scene JSON/autosave never carry it).
+    this.querySelector('scene-outliner').collapsedGroupIds =
+      this.layout.collapsedOutlinerGroups;
+    this.addEventListener('outliner-collapse-change', ({ detail }) => {
+      this.layout.collapsedOutlinerGroups = detail.collapsedGroupIds;
+      this.saveLayout();
+    });
 
     this.addEventListener('pane-activate', ({ detail }) => {
       this.activatePane(detail.paneId);

@@ -883,9 +883,25 @@ diagnostics-panel {
     display: flex;
     align-items: center;
     gap: 2px;
+    padding-left: calc(var(--depth, 0) * 18px);
 
     & .outliner-row { flex: 1; min-width: 0; }
     & sed-button[variant="icon"] svg { width: 15px; height: 15px; }
+  }
+
+  /* Group disclosure triangle; non-group rows keep the same
+     column via the spacer so labels stay aligned. */
+  & .outliner-disclosure,
+  & .outliner-disclosure-spacer {
+    flex: none;
+    width: 18px;
+  }
+  & .outliner-disclosure {
+    --sed-icon-button-padding: 1px;
+    justify-content: center;
+    font-size: 11px;
+    line-height: 1;
+    color: var(--muted);
   }
 
   /* Tri-state eye: On full, Ghost muted, Off faintest; rows
@@ -903,14 +919,14 @@ diagnostics-panel {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding-left: calc(8px + var(--depth) * 18px);
+    padding-left: 4px;
 
     & sed-input { flex: 1; min-width: 0; }
   }
 
   & .outliner-row {
     width: 100%;
-    --sed-row-indent: calc(8px + var(--depth) * 18px);
+    --sed-row-indent: 4px;
 
     & .kind {
       margin-left: auto;

@@ -78,3 +78,11 @@ approved to build until Sampson explicitly asks for that item.
   once), click-drag scrub (Escape cancels, release commits once),
   ArrowUp/Down step — metre fields 1m, Shift 10m; other fields
   step / Shift 10x.~~
+
+## Outliner collapse — done in v1.37.1
+- ~~Collapse/expand groups in the Scene list: disclosure triangle on
+  group rows, Left/Right tree keys on the focused row, context-menu
+  Collapse/Expand Group + Collapse/Expand All Groups, aria-expanded.
+  Children hide in the list only (scene/selection/inspector
+  untouched; rename inside a collapsed group expands ancestors);
+  state persists with the layout by node id, not in scene JSON.~~

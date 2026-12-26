@@ -102,6 +102,7 @@ src/components/             custom web elements (light DOM panels)
   tool-panel.js             contextual sidebar: face ops, materials
   scene-outliner.js         object/group tree, tri-state eye, rename + context menu
   outliner-menu-model.js    pure context-menu structure + clamping (tested)
+  view/outliner-state.js    pure outliner group collapse state (tested)
   inspector-panel.js        numeric position/rotation, move up/down
 scripts/bundle.mjs          zero-dependency single-file bundler (Try-It)
 tests/                      node --test suites (model, layout, render modes, CSG/masks, reference, version, bundle)
@@ -500,11 +501,18 @@ children in place with world transforms preserved — ungrouping an
 inner group leaves the outer group intact.
 Clicking a grouped object in the viewport selects its top-level
 group; the outliner can select a child or inner group inside it.
+Groups collapse/expand in the outliner via the disclosure triangle
+on the group row (or `Left`/`Right` on the focused row; right-click
+offers Collapse/Expand Group and Collapse/Expand All Groups) —
+children hide in the list only, scene/selection/inspector are
+untouched, and the collapsed state persists with the layout by
+node id (never in scene JSON).
 Rename any object/group/reference plane by double-clicking its
 outliner row, pressing `F2` with it selected, right-clicking it
 (context menu: Rename, Duplicate, Duplicate Linked, Make Single
 User when applicable, Delete, Group/Ungroup, Frame,
-Visibility On/Ghost/Off, Move Up/Down and Bring to Front/Send
+Visibility On/Ghost/Off, Collapse/Expand Group + All Groups,
+Move Up/Down and Bring to Front/Send
 to Back within the parent, Merge & Weld when applicable), or editing
 the inspector Name field. Names are labels only — duplicates are
 allowed, empty names are refused, and renames are one undo step. **Merge & Weld** (Objects
