@@ -29,6 +29,7 @@ import {
   recordRecentCommand,
 } from './command-palette-model.js';
 import { statusHintFor } from './status-hint-model.js';
+import { isSceneEmpty } from './empty-state-model.js';
 import { RELEASE_URL, VERSION } from '../version.js';
 
 // Internal key kept from before the rename to SED so saved layouts
@@ -233,6 +234,14 @@ export class ModelerApp extends HTMLElement {
     this.addEventListener('pane-frame', ({ detail }) => {
       this.panes[detail.paneId].controller.frame();
     });
+    // Empty-scene starter prompt buttons dispatch the same menu
+    // commands as the menus (Import / Reference Image route to
+    // the menu bar's file pickers inside runMenuCommand). The
+    // pane already activated on pointerdown, so a reference
+    // plane faces this pane.
+    this.addEventListener('empty-state-action', ({ detail }) => {
+      this.runMenuCommand(detail.action);
+    });
     this.addEventListener('frame', () => this.activePane().controller.frame());
     this.querySelector('[data-exit-isolation]')
       .addEventListener('click', () => this.store.exitIsolation());
@@ -318,6 +327,7 @@ export class ModelerApp extends HTMLElement {
       this.activePane().rig.towardCameraDirection()
     );
     this.activatePane(this.layout.activePane, { force: true });
+    this.updateEmptyState();
     this.updateStatus(this.initialStatus ?? '');
     this.updateStatusHint();
 
@@ -714,7 +724,10 @@ export class ModelerApp extends HTMLElement {
     } else if (kind === 'scene' || kind === 'selection') {
       // Every scene change autosaves (debounced in Autosaver);
       // import/undo/redo emit 'scene' too, so they persist as well.
-      if (kind === 'scene') this.autosaver.schedule();
+      if (kind === 'scene') {
+        this.autosaver.schedule();
+        this.updateEmptyState();
+      }
       for (const pane of this.panes) pane.view.rebuild();
     } else if (kind === 'grid') {
       // Top-bar/View-menu Grid toggles store.grid.show: apply it
@@ -799,6 +812,15 @@ export class ModelerApp extends HTMLElement {
     } else if (kind === 'status') {
       this.updateStatus(this.store.status);
     }
+  }
+
+  // Empty-scene starter prompt: shown by Perspective panes
+  // while the scene has no objects/reference planes; the first
+  // content added (or imported/undone back) hides it.
+  updateEmptyState() {
+    if (!this.panes) return;
+    const empty = isSceneEmpty(this.store.scene);
+    for (const pane of this.panes) pane.element.setEmptyScene(empty);
   }
 
   updateStatus(text) {

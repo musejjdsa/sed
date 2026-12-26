@@ -285,4 +285,11 @@ the rest in the order proposed.
   only (persisted state untouched, disclosures disabled).
   Pure model in outliner-state.js, tests in
   tests/outliner-filter.test.js.
-- 8. Empty-scene starter prompt in the perspective pane.
+- ~~8. Empty-scene starter prompt in the perspective pane.~~
+  Done in v1.55.0: faint centred prompt (Add Box (B) / Import /
+  Reference Image, dispatching the existing menu commands) in
+  Perspective panes while the scene has no objects/reference
+  planes (empty groups don't count); disappears with the first
+  content, ortho panes never prompt. Pure model in
+  empty-state-model.js, tests in tests/empty-state.test.js.
+  UX queue complete (8/8).

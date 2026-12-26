@@ -843,6 +843,41 @@ view-pane {
     & canvas { display: block; }
   }
 
+  /* Empty-scene starter prompt (view-pane.js): faint centred
+     panel over the grid in Perspective panes while the scene
+     has no content. Container ignores the pointer so orbiting
+     still works around it; only the buttons take presses. */
+  & .empty-state {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    pointer-events: none;
+    z-index: 5;
+
+    &[hidden] { display: none; }
+    & .empty-state-heading {
+      color: var(--muted);
+      font-size: 14px;
+      letter-spacing: 0.04em;
+      opacity: 0.8;
+    }
+    & .empty-state-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 12px;
+
+      & sed-button { pointer-events: auto; opacity: 0.85; }
+      & sed-button:hover, & sed-button:focus-visible { opacity: 1; }
+      & .empty-state-hint { color: var(--muted); }
+    }
+  }
+
   & .marquee-rect {
     position: absolute;
     border: 1px solid var(--accent);

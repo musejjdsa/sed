@@ -10,11 +10,15 @@
 // exposed here (`viewport`, `canvasHost`).
 //
 // Events (bubbling): 'pane-activate', 'pane-view-change',
-// 'pane-render-mode-change', 'pane-grid-change', 'pane-zoom' and
-// 'pane-frame', with detail { paneId, view?/renderMode?/visible?/
-// factor? }. Clicking anywhere in the pane activates it.
+// 'pane-render-mode-change', 'pane-grid-change', 'pane-zoom',
+// 'pane-frame' and 'empty-state-action', with detail { paneId,
+// view?/renderMode?/visible?/factor?/action? }. Clicking
+// anywhere in the pane activates it. While the scene is empty a
+// Perspective pane shows the starter prompt (empty-state-model.js);
+// its buttons emit 'empty-state-action' with a menu command id.
 
 import { VIEW_DEFS } from '../view/cameras.js';
+import { EMPTY_STATE_ACTIONS } from './empty-state-model.js';
 import { RENDER_MODES, RENDER_MODE_DEFS } from '../view/render-modes.js';
 import { VIEWS } from '../app/store.js';
 import {
@@ -72,9 +76,33 @@ export class ViewPane extends HTMLElement {
       </div>
       <div class="viewport" data-viewport>
         <div class="canvas-host" data-canvas-host></div>
+        <div class="empty-state" data-empty-state hidden>
+          <span class="empty-state-heading">Empty scene</span>
+          <div class="empty-state-actions">${EMPTY_STATE_ACTIONS.map((action) => `
+            <sed-button data-empty-action="${action.id}">${action.label}${
+  action.hint ? ` <span class="empty-state-hint">(${action.hint})</span>` : ''
+}</sed-button>`).join('')}
+          </div>
+        </div>
       </div>`;
     this.viewport = this.querySelector('[data-viewport]');
     this.canvasHost = this.querySelector('[data-canvas-host]');
+    this.emptyStateEl = this.querySelector('[data-empty-state]');
+    // Starter buttons: keep the press out of the controller (no
+    // marquee/drag under the prompt); pane-activate still fires
+    // first via this element's capture listener below.
+    this.emptyStateEl.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();
+    });
+    this.emptyStateEl.querySelectorAll('[data-empty-action]')
+      .forEach((button) => {
+        button.addEventListener('click', () => {
+          this.emit('empty-state-action', {
+            action: button.dataset.emptyAction,
+          });
+          button.blur();
+        });
+      });
 
     // Any pointer press in the pane makes it the active pane (capture, so
     // it happens before the controller starts a drag / a button clicks).
@@ -109,6 +137,7 @@ export class ViewPane extends HTMLElement {
     if (this.viewType) this.setViewType(this.viewType);
     if (this.renderMode) this.setRenderMode(this.renderMode);
     this.setGridVisible(this.gridVisible !== false);
+    this.updateEmptyState();
   }
 
   emit(type, detail = {}) {
@@ -124,6 +153,21 @@ export class ViewPane extends HTMLElement {
     this.viewType = view;
     const viewSelect = this.querySelector?.('[data-view-select]');
     if (viewSelect) viewSelect.value = view;
+    this.updateEmptyState();
+  }
+
+  // Reflect whether the scene is empty (modeler-app owns the
+  // scene; the prompt itself only shows in Perspective panes).
+  setEmptyScene(empty) {
+    this.emptyScene = Boolean(empty);
+    this.updateEmptyState();
+  }
+
+  updateEmptyState() {
+    if (!this.emptyStateEl) return;
+    this.emptyStateEl.hidden = !(
+      this.emptyScene && this.viewType === 'perspective'
+    );
   }
 
   // Reflect the pane's rendering mode in the toggle buttons. Does
