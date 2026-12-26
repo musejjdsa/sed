@@ -11,7 +11,7 @@
 
 import { Store, VIEWS } from '../app/store.js';
 import { Autosaver, loadAutosave } from '../app/autosave.js';
-import { Controller, MODE_HINTS } from '../app/controller.js';
+import { Controller } from '../app/controller.js';
 import { CameraRig } from '../view/cameras.js';
 import { ThreeView } from '../view/three-view.js';
 import {
@@ -28,6 +28,7 @@ import { buildGlbExport } from '../model/gltf-export.js';
 import {
   recordRecentCommand,
 } from './command-palette-model.js';
+import { statusHintFor } from './status-hint-model.js';
 import { RELEASE_URL, VERSION } from '../version.js';
 
 // Internal key kept from before the rename to SED so saved layouts
@@ -78,7 +79,10 @@ export class ModelerApp extends HTMLElement {
             <sed-button data-exit-isolation
               title="Return to the previous view (Alt+I)">Exit Isolation</sed-button>
           </div>
-          <div class="status-bar" data-status></div>
+          <div class="status-bar">
+            <span class="status-message" data-status></span>
+            <span class="status-hint" data-status-hint></span>
+          </div>
         </section>
         <aside>
           <scene-outliner></scene-outliner>
@@ -314,7 +318,8 @@ export class ModelerApp extends HTMLElement {
       this.activePane().rig.towardCameraDirection()
     );
     this.activatePane(this.layout.activePane, { force: true });
-    this.updateStatus(this.initialStatus ?? MODE_HINTS[this.store.mode]);
+    this.updateStatus(this.initialStatus ?? '');
+    this.updateStatusHint();
 
     // Frame the starter scene in every pane once sizes are known, so the
     // small stacked panes don't start zoomed far out.
@@ -480,7 +485,7 @@ export class ModelerApp extends HTMLElement {
     this.store.setView(this.panes[id].viewType);
     this.syncActiveGridToggle();
     if (changed || force) {
-      this.updateStatus(MODE_HINTS[this.store.mode]);
+      this.updateStatusHint();
       this.saveLayout();
     }
   }
@@ -700,10 +705,12 @@ export class ModelerApp extends HTMLElement {
   // --- store changes --------------------------------------------------------------
   onStoreChange(kind) {
     if (kind === 'view') {
-      this.updateStatus(MODE_HINTS[this.store.mode]);
+      this.updateStatusHint();
     } else if (kind === 'mode') {
       for (const pane of this.panes) pane.view.rebuild();
-      this.updateStatus(MODE_HINTS[this.store.mode]);
+      this.updateStatusHint();
+    } else if (kind === 'cleave' || kind === 'inset') {
+      this.updateStatusHint();
     } else if (kind === 'scene' || kind === 'selection') {
       // Every scene change autosaves (debounced in Autosaver);
       // import/undo/redo emit 'scene' too, so they persist as well.
@@ -740,6 +747,7 @@ export class ModelerApp extends HTMLElement {
       }
       for (const pane of this.panes) pane.view.rebuild();
     } else if (kind === 'gizmo' || kind === 'pivot') {
+      this.updateStatusHint();
       // Pivot persists with the layout (editor state, not scene
       // JSON); marker + rotate/scale gizmo redraw everywhere.
       if (kind === 'pivot'
@@ -780,6 +788,7 @@ export class ModelerApp extends HTMLElement {
       }
     } else if (kind === 'isolation') {
       this.updateIsolationBanner();
+      this.updateStatusHint();
       if (this.store.isolation) {
         for (const pane of this.panes) pane.view.rebuild();
       } else {
@@ -794,6 +803,22 @@ export class ModelerApp extends HTMLElement {
 
   updateStatus(text) {
     this.querySelector('[data-status]').textContent = text;
+  }
+
+  // Persistent contextual hint at the right of the status bar
+  // (current tool + main modifier); transient messages keep
+  // the left and never overwrite it.
+  updateStatusHint() {
+    const el = this.querySelector('[data-status-hint]');
+    if (!el || !this.store) return;
+    el.textContent = statusHintFor({
+      mode: this.store.mode,
+      gizmoMode: this.store.gizmoMode,
+      cleaveArmed: this.store.cleaveArmed,
+      cleavePointPlaced: Boolean(this.store.cleavePoint),
+      insetArmed: Boolean(this.store.insetArmed),
+      isolated: Boolean(this.store.isolation),
+    });
   }
 
 

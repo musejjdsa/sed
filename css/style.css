@@ -1089,6 +1089,8 @@ diagnostics-panel {
 }
 
 .status-bar {
+  display: flex;
+  gap: 16px;
   padding: 7px 14px;
   background: var(--panel);
   border-top: 1px solid var(--border);
@@ -1096,7 +1098,21 @@ diagnostics-panel {
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+
+  & .status-message {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  & .status-hint {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;
+  }
 }
 
 .outliner {

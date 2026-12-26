@@ -109,6 +109,7 @@ src/components/             custom web elements (light DOM panels)
   command-palette-model.js  pure palette flatten/search/recents (tested)
   pie-menu.js               Alt+Q radial mode/gizmo picker
   pie-menu-model.js         pure pie slices/geometry (tested)
+  status-hint-model.js      pure status-bar tool hint (tested)
   tool-panel.js             sidebar Materials library
   scene-outliner.js         object/group tree, tri-state eye, rename + context menu
   outliner-menu-model.js    pure context-menu structure + clamping (tested)
