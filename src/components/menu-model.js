@@ -11,6 +11,30 @@
 const item = (id, label, extra = {}) => ({ id, label, ...extra });
 const sep = () => ({ separator: true });
 
+// Align / Center in the active ortho view: the active
+// (last-selected) node moves to the other selected nodes'
+// combined bbox; references never move, depth untouched. Edge
+// labels are screen edges in the current view. Shared by the
+// Edit and Model menus (same action ids).
+const alignSubmenu = (state) => item('align', 'Align', {
+  disabled: !state.canAlign,
+  submenu: [
+    item('align-center', 'Center in View', { disabled: !state.canAlign }),
+    sep(),
+    item('align-horizontal-min', 'Align Left', { disabled: !state.canAlign }),
+    item('align-horizontal-center', 'Align Center Horizontally', {
+      disabled: !state.canAlign,
+    }),
+    item('align-horizontal-max', 'Align Right', { disabled: !state.canAlign }),
+    sep(),
+    item('align-vertical-min', 'Align Bottom', { disabled: !state.canAlign }),
+    item('align-vertical-center', 'Align Center Vertically', {
+      disabled: !state.canAlign,
+    }),
+    item('align-vertical-max', 'Align Top', { disabled: !state.canAlign }),
+  ],
+});
+
 // `state` is a plain snapshot (menuStateFromStore below, or a
 // literal in tests) so this stays free of store internals.
 export const buildMenus = (state) => [
@@ -53,6 +77,7 @@ export const buildMenus = (state) => [
       item('merge-weld', 'Merge & Weld', { disabled: !state.canMergeWeld }),
       item('union', 'Boolean Union', { disabled: !state.canUnion }),
       item('cleanup', 'Cleanup', { disabled: !state.canCleanup }),
+      alignSubmenu(state),
     ],
   },
   {
@@ -87,6 +112,7 @@ export const buildMenus = (state) => [
       item('bake-mask', 'Bake Mask', { disabled: !state.canBakeMask }),
       item('boolean-union', 'Boolean Union', { disabled: !state.canUnion }),
       item('model-cleanup', 'Cleanup', { disabled: !state.canCleanup }),
+      alignSubmenu(state),
       sep(),
       // Bake local position/rotation into geometry (scale is
       // already baked by the inspector/gizmo, so no Scale item).
@@ -212,6 +238,7 @@ export const menuStateFromStore = (store) => {
     canMergeWeld: store.mode === 'object' && store.mergeableObjectCount() > 0,
     canUnion: store.canUnionSelected(),
     canCleanup: store.canCleanupSelected(),
+    canAlign: store.canAlignSelected(),
     canMakeSingleUser: store.canMakeSingleUser(),
     deleteLabel: DELETE_LABELS[store.mode] ?? 'Delete',
     cleaveArmed: store.cleaveArmed,

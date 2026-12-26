@@ -51,6 +51,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   drag-snap.js              vertex-based drag grid snapping (tested)
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
+  align.js                  Align/Center in ortho view (tested)
   materials.js              material library + assignment rules (tested)
   reference.js              reference image planes: defaults, orientation
   visibility.js             tri-state On/Ghost/Off visibility (tested)
@@ -174,8 +175,8 @@ selection — the whole scene when nothing is selected) act on the
 active pane / its view type. The top bar holds the
 menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/
 duplicate linked/make single user/delete/
-group/Merge & Weld/Boolean Union/Cleanup; Model: add primitives/reference,
-cleave/inset/extrude/split/bake/Boolean Union/Cleanup, Apply Transforms,
+group/Merge & Weld/Boolean Union/Cleanup/Align; Model: add primitives/reference,
+cleave/inset/extrude/split/bake/Boolean Union/Cleanup/Align, Apply Transforms,
 Pivot, Flip Faces/Recalculate Outside; View: frame,
 Normals/Grid/Snap toggles, Diagnostics, Reset
 Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
@@ -323,6 +324,19 @@ Scale has no item: it is already baked by the inspector/gizmo.
 Apply Position keeps rotation (the origin lands on the parent
 origin); Apply Rotation keeps position. One undo step; a
 selection already at zero is a no-op with no history entry.
+
+Align (Edit/Model > Align): select the reference object(s) or
+group first, then Shift-select the object to move **last** — the
+active (last-selected) node is the only thing that moves, the
+rest of the selection is a stationary reference frame.
+**Center in View** centres the moving node's world bounding box
+on the references' combined bounding box along the active ortho
+view's two axes (Top centres X/Z, Front centres X/Y); the depth
+axis is never touched. Align Left/Center/Right and
+Bottom/Center/Top align screen edges/centres on one view axis.
+Groups and reference planes work on either side (a locked
+reference plane refuses to move); perspective refuses with the
+reason. One undo step; already aligned is a no-op.
 
 Custom pivot (Model > Pivot, or the inspector's Pivot fieldset):
 enable **Custom Pivot** and the Rotate (`R`) and Scale (`T`)
