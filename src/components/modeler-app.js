@@ -62,6 +62,7 @@ export class ModelerApp extends HTMLElement {
         <h1>SED</h1>
         <view-toolbar></view-toolbar>
       </header>
+      <tool-options-bar></tool-options-bar>
       <main>
         <section class="viewport-wrap">
           <div class="pane-layout" data-pane-layout>
@@ -171,9 +172,9 @@ export class ModelerApp extends HTMLElement {
     // re-apply when it changes (window resize, panels wrapping).
     new ResizeObserver(() => this.applyLayout()).observe(this.layoutEl);
 
-    for (const selector of ['view-toolbar', 'tool-panel', 'scene-outliner',
-      'inspector-panel', 'preferences-dialog', 'diagnostics-panel',
-      'command-palette']) {
+    for (const selector of ['view-toolbar', 'tool-options-bar', 'tool-panel',
+      'scene-outliner', 'inspector-panel', 'preferences-dialog',
+      'diagnostics-panel', 'command-palette']) {
       this.querySelector(selector).store = this.store;
     }
     this.querySelector('command-palette').recentIds =
@@ -506,9 +507,9 @@ export class ModelerApp extends HTMLElement {
     this.saveLayout();
   }
 
-  // store.grid.show mirrors the active pane so the top-bar and
+  // store.grid.show mirrors the active pane so the top-bar (options bar) and
   // View-menu Grid toggles read/act on that pane. Emits 'grid'
-  // (toolbar/menu re-render; onStoreChange sees the layout already
+  // (options-bar/menu re-render; onStoreChange sees the layout already
   // matches and doesn't re-apply).
   syncActiveGridToggle() {
     const show = this.layout.gridVisible[this.layout.activePane];

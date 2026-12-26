@@ -12,6 +12,7 @@ import { ViewPane } from './view-pane.js';
 import { PreferencesDialog } from './preferences-dialog.js';
 import { DiagnosticsPanel } from './diagnostics-panel.js';
 import { CommandPalette } from './command-palette.js';
+import { ToolOptionsBar } from './tool-options-bar.js';
 
 // Order matters: children first. Defining <modeler-app> upgrades the
 // element in index.html immediately, and its connectedCallback assigns the
@@ -27,6 +28,7 @@ const ELEMENTS = {
   'preferences-dialog': PreferencesDialog,
   'diagnostics-panel': DiagnosticsPanel,
   'command-palette': CommandPalette,
+  'tool-options-bar': ToolOptionsBar,
   'modeler-app': ModelerApp,
 };
 
