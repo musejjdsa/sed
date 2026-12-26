@@ -265,7 +265,12 @@ the rest in the order proposed.
   persisted with the layout. Pure model in
   inspector-sections-model.js, regression tests in
   tests/inspector-sections.test.js.
-- 5. Hover pre-highlight + cursor affordances in every mode.
+- ~~5. Hover pre-highlight + cursor affordances in every mode.~~
+  Done in v1.52.0: object/reference hover redraws edges/border
+  pale (brightened when selected) like element hover; pure
+  cursor model in cursor.js (crosshair cleave/marquee, ew-resize
+  inset, grab hover/pivot/arrow/gizmo/Space, nwse-resize Scale
+  handles, grabbing drags), tests in tests/cursor.test.js.
 - 6. Status-bar contextual tool hints.
 - 7. Outliner filter/search box.
 - 8. Empty-scene starter prompt in the perspective pane.

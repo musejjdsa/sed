@@ -33,7 +33,8 @@ import {
   faceArrowSnapIncrement, faceArrowDragDistance,
 } from '../view/gizmo.js';
 import { elementKey, MODE_HINTS } from './store.js';
-import { navigationCursor, navigationDragType } from '../view/navigation.js';
+import { navigationDragType } from '../view/navigation.js';
+import { cursorFor } from '../view/cursor.js';
 
 export { MODE_HINTS };
 
@@ -174,7 +175,7 @@ export class Controller {
       }
       if (detail.kind === 'gizmo-snap') this.renderAlignmentOverlay();
       if (detail.kind === 'cleave') {
-        this.el.style.cursor = store.cleaveArmed ? 'crosshair' : 'default';
+        this.applyCursor();
         if (!store.cleaveArmed) {
           this.clearCleaveOverlay();
         } else if (store.mode === 'face') {
@@ -192,7 +193,7 @@ export class Controller {
         this.renderObjectCleaveOverlay();
       }
       if (detail.kind === 'inset') {
-        this.el.style.cursor = store.insetArmed ? 'ew-resize' : 'default';
+        this.applyCursor();
         if (!store.insetArmed) this.insetDrag = null;
       }
       if (detail.kind === 'cleave-ghost' && store.cleaveArmed
@@ -206,8 +207,8 @@ export class Controller {
     viewportEl.addEventListener('pointerup', (e) => this.onPointerUp(e));
     viewportEl.addEventListener('pointercancel', () => {
       if (this.drag?.type === 'pan' || this.drag?.type === 'orbit') {
-        this.el.style.cursor = store.cleaveArmed ? 'crosshair'
-          : store.insetArmed ? 'ew-resize' : 'default';
+        this.drag = null;
+        this.applyCursor();
       }
       if (this.drag?.type === 'gizmo') this.cancelGizmoDrag();
       if (this.drag?.type === 'pivot') this.cancelPivotDrag();
@@ -250,7 +251,7 @@ export class Controller {
     viewportEl.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('keyup', (e) => {
-      if (e.code === 'Space') this.spaceDown = false;
+      if (e.code === 'Space') { this.spaceDown = false; this.applyCursor(); }
       if (e.key === 'Shift' && this.cleavePointer) {
         this.cleavePointer.shiftKey = false;
         this.refreshFaceCleaveOverlay();
@@ -468,6 +469,20 @@ export class Controller {
     if (announce) {
       this.store.setStatus(framedSelection ? 'Framed selection' : 'Framed scene');
     }
+  }
+
+  // Cursor affordance from the pure model (cursor.js): callers
+  // pass only what they know (hover kind, handle, …); armed tools,
+  // drag, gizmo mode and Space come from live state.
+  applyCursor(state = {}) {
+    this.el.style.cursor = cursorFor({
+      dragType: this.drag?.type ?? null,
+      cleaveArmed: this.store.cleaveArmed,
+      insetArmed: this.store.insetArmed,
+      gizmoMode: this.store.gizmoMode,
+      spaceDown: this.spaceDown,
+      ...state,
+    });
   }
 
   // --- picking --------------------------------------------------------------------
@@ -1563,7 +1578,7 @@ export class Controller {
     store.setPivotHot(true);
     this.view.setHover(null);
     this.hoverCandidate = null;
-    this.el.style.cursor = 'grabbing';
+    this.applyCursor();
     store.setStatus(
       `Pivot ${fmtVec(start)} — drag to move (Shift aligns to a vertex)`,
     );
@@ -1642,7 +1657,7 @@ export class Controller {
     store.setPivotHot(false);
     this.clearDragSnapMarker();
     this.drag = null;
-    this.el.style.cursor = 'default';
+    this.applyCursor();
     store.setStatus('Pivot drag cancelled');
   }
 
@@ -1681,7 +1696,7 @@ export class Controller {
         lastX: event.clientX,
         lastY: event.clientY,
       };
-      this.el.style.cursor = navigationCursor(navigate);
+      this.applyCursor();
       return;
     }
     if (event.button !== 0) return;
@@ -1741,7 +1756,7 @@ export class Controller {
         this.view.setFaceArrowHover(true);
         this.view.setHover(null);
         this.hoverCandidate = null;
-        this.el.style.cursor = 'grabbing';
+        this.applyCursor();
         this.store.setStatus(startParam === null
           ? 'Move face — drag up/down along the normal'
           : 'Move face — drag along the arrow');
@@ -2097,7 +2112,7 @@ export class Controller {
         if (overPivot && !['move', 'scale'].includes(store.gizmoMode)) {
           this.view.setHover(null);
           this.hoverCandidate = null;
-          this.el.style.cursor = 'grab';
+          this.applyCursor({ overPivot: true });
           const label = 'Pivot — drag to move (Shift aligns to a vertex)';
           if (store.status !== label) store.setStatus(label);
           return;
@@ -2111,7 +2126,7 @@ export class Controller {
         if (arrow) {
           this.view.setHover(null);
           this.hoverCandidate = null;
-          this.el.style.cursor = 'grab';
+          this.applyCursor({ overFaceArrow: true });
           const label = 'Move face — drag the arrow along the normal';
           if (store.status !== label) store.setStatus(label);
           return;
@@ -2124,14 +2139,14 @@ export class Controller {
         if (handle) {
           this.view.setHover(null);
           this.hoverCandidate = null;
-          this.el.style.cursor = 'grab';
+          this.applyCursor({ overGizmoHandle: true });
           const label = this.gizmoHandleLabel(handle);
           if (store.status !== label) store.setStatus(label);
           return;
         }
       }
       if (store.cleaveArmed) {
-        this.el.style.cursor = 'crosshair';
+        this.applyCursor();
         if (store.mode === 'face') {
           const { px, py } = this.view.ndcFromEvent(event);
           this.cleavePointer = {
@@ -2158,10 +2173,16 @@ export class Controller {
           candidate: hit, key: elementKey(hit), x: px, y: py, mode: store.mode,
         }
         : null;
-      this.view.setHover(hit && hit.kind !== 'object' ? hit : null);
-      this.el.style.cursor = hit ? 'grab' : 'default';
+      // Pre-highlight whatever a click would select — element or
+      // whole object/reference — in every mode.
+      this.view.setHover(hit);
+      this.applyCursor({ hoverKind: hit?.kind ?? null });
       return;
     }
+    // Any drag ends the hover pre-highlight; the cursor names
+    // the drag instead.
+    if (this.view.hover) this.view.setHover(null);
+    this.applyCursor();
     if (drag.type === 'cleave') {
       const { px, py } = this.view.ndcFromEvent(event);
       drag.px = px;
@@ -2263,8 +2284,7 @@ export class Controller {
     const { drag, store } = this;
     if (drag?.type === 'pan' || drag?.type === 'orbit') {
       this.drag = null;
-      this.el.style.cursor = store.cleaveArmed ? 'crosshair'
-        : store.insetArmed ? 'ew-resize' : 'default';
+      this.applyCursor();
       return;
     }
     if (drag?.type === 'gizmo') {
@@ -2300,7 +2320,7 @@ export class Controller {
       this.clearDragSnapMarker();
       store.setGizmoAlignmentSnap(null);
       store.setPivotHot(false);
-      this.el.style.cursor = 'default';
+      this.applyCursor();
       if (drag.moved) {
         store.recordDiagnostic('Set pivot', 'success',
           `pivot dragged to ${fmtVec(store.pivot.point)}`
@@ -2314,7 +2334,7 @@ export class Controller {
     }
     if (drag?.type === 'face-arrow') {
       this.view.setFaceArrowHover(false);
-      this.el.style.cursor = 'default';
+      this.applyCursor();
       if (drag.moved) store.commitFaceArrowDrag();
       else {
         store.cancelFaceArrowDrag();
@@ -2476,6 +2496,7 @@ export class Controller {
 
     if (event.code === 'Space') {
       this.spaceDown = true;
+      this.applyCursor();
       event.preventDefault();
       return;
     }
@@ -2575,7 +2596,7 @@ export class Controller {
         if (this.drag?.type === 'face-arrow') {
           store.cancelFaceArrowDrag();
           this.view.setFaceArrowHover(false);
-          this.el.style.cursor = 'default';
+          this.applyCursor();
           this.drag = null;
           store.setStatus('Move face cancelled');
         } else if (store.insetArmed) {
