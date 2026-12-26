@@ -20,6 +20,8 @@
 // and Union (src/model/scene-model.js), the places a boolean
 // becomes permanent.
 
+import { triangulatePolygon } from './mesh-data.js';
+
 const EPSILON = 1e-5;
 const COPLANAR = 0;
 const FRONT = 1;
@@ -253,14 +255,13 @@ const meshToPolygons = (mesh, faceIndexOf = (i) => i, materialIdOf = null) => {
 
 const triangleVolume = ([a, b, c]) => dot(a, cross(b, c)) / 6;
 
-// Signed volume of a polygon soup (fan-triangulated). Positive when
+// Signed volume of a polygon soup (ear-clipped triangulation, so
+// concave polygons contribute their real surface). Positive when
 // faces wind outward, negative when the solid is inside-out.
 export const polygonsSignedVolume = (polygons) => polygons.reduce((total, polygon) => {
   let sum = total;
-  for (let i = 1; i + 1 < polygon.vertices.length; i += 1) {
-    sum += triangleVolume([
-      polygon.vertices[0], polygon.vertices[i], polygon.vertices[i + 1],
-    ]);
+  for (const triangle of triangulatePolygon(polygon.vertices)) {
+    sum += triangleVolume(triangle.map((i) => polygon.vertices[i]));
   }
   return sum;
 }, 0);
@@ -507,10 +508,12 @@ const stitchTJunctions = (vertices, faces, faceMaterials = []) => {
 const polygonsToTriangles = (polygons) => {
   const triangles = [];
   for (const polygon of polygons) {
-    for (let i = 1; i + 1 < polygon.vertices.length; i += 1) {
+    // Ear-clipped: a concave CSG result polygon (or a concave
+    // input face passing through) must not fan across its notch
+    // into the rendered/baked surface.
+    for (const triangle of triangulatePolygon(polygon.vertices)) {
       triangles.push({
-        points: [polygon.vertices[0], polygon.vertices[i], polygon.vertices[i + 1]]
-          .map(clonePoint),
+        points: triangle.map((i) => clonePoint(polygon.vertices[i])),
         normal: [...polygon.plane.normal],
         faceIndex: polygon.faceIndex,
         materialId: polygon.materialId ?? null,

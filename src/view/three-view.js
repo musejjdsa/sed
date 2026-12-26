@@ -20,7 +20,7 @@
 // no depth test) overlays the model for tracing.
 
 import * as THREE from 'three';
-import { edgesOf, faceNormal } from '../model/mesh-data.js';
+import { edgesOf, faceNormal, triangulateFace, triangulatePolygon } from '../model/mesh-data.js';
 import {
   activeVertexObjectIds, frameBoundsWorld, isMask, masksApplyingTo,
   sceneBoundsWorld, selectionBoundsWorld, worldMatrix,
@@ -59,7 +59,8 @@ const NORMAL_COLOR = '#2ee66b'; // face-normal arrows, distinct from both
 
 const toVector3 = ([x, y, z]) => new THREE.Vector3(x, y, z);
 
-// Triangulate polygon faces (fan) into a flat-shaded BufferGeometry,
+// Triangulate polygon faces (ear-clipped, so concave faces fill
+// only their own surface) into a flat-shaded BufferGeometry,
 // grouped by effective material (face override, else object default)
 // so one mesh draws with a material array. userData.triangleFaceIds
 // maps each rendered triangle back to its model face index for
@@ -81,8 +82,8 @@ const buildFaceGeometry = (scene, node) => {
     const start = triangleFaceIds.length * 3;
     for (const faceIndex of faceIndices) {
       const face = mesh.faces[faceIndex];
-      for (let i = 1; i + 1 < face.length; i += 1) {
-        for (const vi of [face[0], face[i], face[i + 1]]) {
+      for (const triangle of triangulateFace(mesh, face)) {
+        for (const vi of triangle) {
           positions.push(...mesh.vertices[vi]);
         }
         triangleFaceIds.push(faceIndex);
@@ -933,10 +934,9 @@ export class ThreeView {
       };
       if (handle.kind === 'plane') {
         const positions = [];
-        for (let i = 1; i + 1 < worldPoints.length; i += 1) {
-          for (const point of [worldPoints[0], worldPoints[i], worldPoints[i + 1]]) {
-            positions.push(point.x, point.y, point.z);
-          }
+        const corners = worldPoints.map((point) => [point.x, point.y, point.z]);
+        for (const triangle of triangulatePolygon(corners)) {
+          for (const i of triangle) positions.push(...corners[i]);
         }
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute(
@@ -1153,8 +1153,8 @@ export class ThreeView {
       if (!ring) return;
       const verts = worldVerts(face.nodeId);
       const positions = [];
-      for (let i = 1; i + 1 < ring.length; i += 1) {
-        for (const vi of [ring[0], ring[i], ring[i + 1]]) {
+      for (const triangle of triangulateFace(node.mesh, ring)) {
+        for (const vi of triangle) {
           positions.push(verts[vi].x, verts[vi].y, verts[vi].z);
         }
       }

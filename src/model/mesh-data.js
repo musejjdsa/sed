@@ -191,14 +191,138 @@ export const faceCenter = (mesh, faceIndex) => {
   return sum.map((c) => c / face.length);
 };
 
+// Triangulate a polygon ring (array of [x,y,z] points) into
+// index triples into that array. Concave rings ear-clip in the
+// dominant-axis projection of their Newell normal, so a notch is
+// never filled the way a fan from vertex 0 fills it (Cleanup can
+// merge coplanar faces into a concave n-gon, and Create Face can
+// make one directly). Convex rings keep the plain fan — same
+// diagonal choice rendering always made, e.g. for a non-planar
+// quad. Degenerate/self-intersecting rings fall back to the fan:
+// there is no correct fill for them, and callers that care (the
+// Cleanup merge gate) check triangulated area against ring area.
+export const triangulatePolygon = (points) => {
+  const fan = (indices) => {
+    const triangles = [];
+    for (let i = 1; i + 1 < indices.length; i += 1) {
+      triangles.push([indices[0], indices[i], indices[i + 1]]);
+    }
+    return triangles;
+  };
+  if (!Array.isArray(points) || points.length < 3
+    || points.some((p) => !Array.isArray(p) || p.length !== 3
+      || p.some((c) => !Number.isFinite(c)))) {
+    return [];
+  }
+  // Drop consecutive duplicate points (incl. a repeated closing
+  // point); they carry no area and stall ear clipping.
+  const ring = [];
+  points.forEach((point, index) => {
+    const prev = ring.length ? points[ring[ring.length - 1]] : null;
+    if (!prev || prev.some((c, axis) => c !== point[axis])) ring.push(index);
+  });
+  if (ring.length > 1) {
+    const first = points[ring[0]];
+    const last = points[ring[ring.length - 1]];
+    if (first.every((c, axis) => c === last[axis])) ring.pop();
+  }
+  if (ring.length < 3) return [];
+  if (ring.length === 3) return [[...ring]];
+
+  const normal = [0, 0, 0];
+  ring.forEach((vi, i) => {
+    const p = points[vi];
+    const q = points[ring[(i + 1) % ring.length]];
+    normal[0] += (p[1] - q[1]) * (p[2] + q[2]);
+    normal[1] += (p[2] - q[2]) * (p[0] + q[0]);
+    normal[2] += (p[0] - q[0]) * (p[1] + q[1]);
+  });
+  if (Math.hypot(...normal) <= 1e-15) return fan(ring);
+  const drop = normal.indexOf(normal.reduce(
+    (best, c) => (Math.abs(c) > Math.abs(best) ? c : best), 0,
+  ));
+  const pts = points.map((p) => p.filter((_, axis) => axis !== drop));
+  const signedArea2 = ring.reduce((sum, vi, i) => {
+    const p = pts[vi];
+    const q = pts[ring[(i + 1) % ring.length]];
+    return sum + p[0] * q[1] - q[0] * p[1];
+  }, 0);
+  if (Math.abs(signedArea2) <= 1e-15) return fan(ring);
+  const orientation = signedArea2 > 0 ? 1 : -1;
+  const extent = Math.max(
+    ...[0, 1].map((axis) => Math.max(...ring.map((vi) => pts[vi][axis]))
+      - Math.min(...ring.map((vi) => pts[vi][axis]))),
+  );
+  const eps = 1e-12 * Math.max(1, extent * extent);
+  const cross2 = (a, b, c) => (
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+  ) * orientation;
+
+  // Convex (collinear corners allowed): the fan is exact.
+  const convex = ring.every((vi, i) => cross2(
+    pts[ring[(i + ring.length - 1) % ring.length]],
+    pts[vi],
+    pts[ring[(i + 1) % ring.length]],
+  ) >= -eps);
+  if (convex) return fan(ring);
+
+  // Boundary counts as blocking: a reflex vertex lying exactly
+  // on the ear diagonal (Box 5 / L-shape notch corner) would
+  // otherwise let the ear fill across the notch.
+  const inTriangle = (p, a, b, c) => (
+    cross2(a, b, p) >= -eps && cross2(b, c, p) >= -eps
+    && cross2(c, a, p) >= -eps
+  );
+  const remaining = [...ring];
+  const triangles = [];
+  while (remaining.length > 3) {
+    let clipped = false;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const prev = remaining[(i + remaining.length - 1) % remaining.length];
+      const curr = remaining[i];
+      const next = remaining[(i + 1) % remaining.length];
+      if (cross2(pts[prev], pts[curr], pts[next]) <= eps) continue;
+      const blocked = remaining.some((other) => (
+        other !== prev && other !== curr && other !== next
+        && inTriangle(pts[other], pts[prev], pts[curr], pts[next])
+      ));
+      if (blocked) continue;
+      triangles.push([prev, curr, next]);
+      remaining.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (clipped) continue;
+    // No ear: a collinear vertex lying between its neighbours
+    // can leave the ring without changing the fill.
+    const collinearAt = remaining.findIndex((vi, i) => {
+      const prev = pts[remaining[(i + remaining.length - 1) % remaining.length]];
+      const curr = pts[vi];
+      const next = pts[remaining[(i + 1) % remaining.length]];
+      const dot = (prev[0] - curr[0]) * (next[0] - curr[0])
+        + (prev[1] - curr[1]) * (next[1] - curr[1]);
+      return Math.abs(cross2(prev, curr, next)) <= eps && dot < 0;
+    });
+    if (collinearAt < 0) return fan(ring);
+    remaining.splice(collinearAt, 1);
+  }
+  triangles.push([...remaining]);
+  return triangles;
+};
+
+// Triangulate one mesh face into vertex-index triples.
+export const triangulateFace = (mesh, face) => triangulatePolygon(
+  face.map((vi) => mesh.vertices[vi]),
+).map((triangle) => triangle.map((i) => face[i]));
+
 // Signed volume via the divergence theorem. Positive when faces wind
 // outward; used by tests to prove split/extrude keep a sane solid.
+// Faces triangulate ear-clipped, so a concave face contributes
+// its real surface, not a fan across its notch.
 export const signedVolume = (mesh) => mesh.faces.reduce((total, face) => {
-  const [a, ...rest] = face.map((vi) => mesh.vertices[vi]);
   let faceTotal = 0;
-  for (let i = 0; i + 1 < rest.length; i += 1) {
-    const b = rest[i];
-    const c = rest[i + 1];
+  for (const triangle of triangulateFace(mesh, face)) {
+    const [a, b, c] = triangle.map((vi) => mesh.vertices[vi]);
     faceTotal += (
       a[0] * (b[1] * c[2] - b[2] * c[1])
       - a[1] * (b[0] * c[2] - b[2] * c[0])
@@ -254,11 +378,9 @@ export const flipMeshFaces = (mesh, indices = null) => {
 };
 
 const faceSignedVolume = (mesh, face) => {
-  const [a, ...rest] = face.map((vi) => mesh.vertices[vi]);
   let total = 0;
-  for (let i = 0; i + 1 < rest.length; i += 1) {
-    const b = rest[i];
-    const c = rest[i + 1];
+  for (const triangle of triangulateFace(mesh, face)) {
+    const [a, b, c] = triangle.map((vi) => mesh.vertices[vi]);
     total += (
       a[0] * (b[1] * c[2] - b[2] * c[1])
       - a[1] * (b[0] * c[2] - b[2] * c[0])

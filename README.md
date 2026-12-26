@@ -575,7 +575,9 @@ volume/area/bounds hold — or the mesh is refused unchanged with
 the reason; a clean mesh is a no-op with no undo step.
 Parametric Plane/Circle grids are skipped, since their segment
 vertices are deliberate. Status/diagnostics report the counts
-removed. One undo step.
+removed. One undo step. Merged faces may be concave n-gons;
+rendering, picking and CSG ear-clip them, so a notch is never
+filled by a fan across it (v1.40.1).
 
 Masks: select an object and set **Mask for** in the inspector to another
 object or group. The mask is a non-destructive render modifier: in

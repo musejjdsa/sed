@@ -518,10 +518,11 @@ const triangulateCapLoop = (items, planeNormal) => {
   const cross2 = (a, b, c) => (
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
   ) * orientation;
+  // Boundary counts as blocking (reflex vertex on the diagonal).
   const inTriangle = (p, a, b, c) => (
-    cross2(a, b, p) > CLIP_EPS
-    && cross2(b, c, p) > CLIP_EPS
-    && cross2(c, a, p) > CLIP_EPS
+    cross2(a, b, p) >= -CLIP_EPS
+    && cross2(b, c, p) >= -CLIP_EPS
+    && cross2(c, a, p) >= -CLIP_EPS
   );
   const remaining = items.map((_, i) => i);
   const triangles = [];

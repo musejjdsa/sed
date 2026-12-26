@@ -42,7 +42,7 @@ import {
 import {
   createBoxMesh, createSphereMesh, createCylinderMesh,
   createPlaneMesh, createCircleMesh, cloneMesh,
-  signedVolume, flipMeshFaces, planRecalculateOutside,
+  signedVolume, flipMeshFaces, planRecalculateOutside, triangulateFace,
 } from './mesh-data.js';
 import {
   REFERENCE_DEFAULTS, REFERENCE_VIEWS, aspectFromDataUrl,
@@ -2489,8 +2489,7 @@ const shellSelfIntersects = (mesh, faceIndices) => {
   const triangles = [];
   for (const faceIndex of faceIndices) {
     const face = mesh.faces[faceIndex];
-    for (let i = 1; i + 1 < face.length; i += 1) {
-      const ids = [face[0], face[i], face[i + 1]];
+    for (const ids of triangulateFace(mesh, face)) {
       const points = ids.map((vi) => mesh.vertices[vi]);
       triangles.push({
         ids: new Set(ids),
