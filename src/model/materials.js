@@ -17,6 +17,8 @@
 // the default material while one is assigned, so the look survives
 // deletion and old readers still see a sensible colour).
 
+import { nextDuplicateName } from './naming.js';
+
 export const MATERIAL_DEFAULTS = {
   color: '#b8c4d8',
   roughness: 0.65,
@@ -183,7 +185,10 @@ export const duplicateMaterial = (scene, materialId) => {
   const id = allocMaterialId(scene);
   scene.materials[id] = normalizeMaterial({
     ...source,
-    name: `${source.name} copy`,
+    name: nextDuplicateName(
+      source.name,
+      Object.values(scene.materials).map((material) => material.name),
+    ),
   }, id);
   return id;
 };

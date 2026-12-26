@@ -42,7 +42,7 @@ test('create/update/duplicate: edits follow assignments, colour syncs', () => {
   assert.equal(scene.materials[id].roughness, 1); // clamped
   assert.equal(scene.materials[id].opacity, 0);
   const copy = duplicateMaterial(scene, id);
-  assert.equal(scene.materials[copy].name, 'Red copy');
+  assert.equal(scene.materials[copy].name, 'Red (1)');
   assert.equal(scene.materials[copy].color, '#00ff00');
 });
 

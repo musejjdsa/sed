@@ -510,7 +510,10 @@ Z blue.
 
 Objects: Add Box (`B`), Sphere (`P`), Cylinder (`Y`), Plane (`L`),
 Circle (`K`) — all editable shared-vertex meshes — Duplicate
-(`Ctrl+D`), Duplicate Linked (`Alt+D`), Delete (`Del`).
+(`Ctrl+D`), Duplicate Linked (`Alt+D`), Delete (`Del`). Duplicates
+take the first free numbered suffix (`Box (1)`, `Box (2)`, …),
+including group descendants and materials; duplicating `Box (1)`
+continues the series rather than appending another suffix.
 
 Instances: **Duplicate Linked** (Edit menu, outliner context menu,
 `Alt+D`) clones the selection as instances sharing one mesh — face

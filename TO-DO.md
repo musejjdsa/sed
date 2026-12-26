@@ -160,3 +160,11 @@ approved to build until Sampson explicitly asks for that item.
   off, distinct blue-family colour per pane. Orbit/pan/zoom/
   frame/resize update the ortho overlays live; never drawn in a
   Perspective pane itself.~~
+
+## Duplicate naming — done in v1.43.1
+- ~~Duplicate and Duplicate Linked append the first free numbered
+  suffix — `Box (1)`, `Box (2)`, … — instead of ` copy` /
+  ` instance`; duplicating `Box (1)` continues the series, group
+  descendants number against all scene names as they are copied,
+  and material duplicates follow the same rule. Manual rename
+  collisions remain allowed.~~

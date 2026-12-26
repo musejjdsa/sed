@@ -29,7 +29,7 @@ const linkedPair = () => {
 
 test('linked duplicate shares mesh/material, own transform/name/visibility', () => {
   const { scene, a, b } = linkedPair();
-  assert.equal(scene.nodes[b].name, 'Box instance');
+  assert.equal(scene.nodes[b].name, 'Box (1)');
   assert.equal(scene.nodes[a].meshId, scene.nodes[b].meshId);
   assert.equal(scene.nodes[a].mesh, scene.nodes[b].mesh);
   assert.equal(scene.nodes[a].materialId, scene.nodes[b].materialId);
@@ -179,7 +179,7 @@ test('object cleave / merge / apply / bake make single user first', () => {
     const result = cleaveObjects(scene, [b], {
       normal: [1, 0, 0], w: scene.nodes[b].position[0],
     });
-    assert.deepEqual(result.madeSingleUser, ['Box instance']);
+    assert.deepEqual(result.madeSingleUser, ['Box (1)']);
     assert.equal(scene.nodes[a].mesh.faces.length, 6);
     assert.equal(instanceCount(scene, a), 1);
   }
@@ -188,7 +188,7 @@ test('object cleave / merge / apply / bake make single user first', () => {
     const { scene, a, b } = linkedPair();
     const other = addBox(scene, { position: [5, 1, 0] });
     const result = mergeAndWeld(scene, [b, other]);
-    assert.deepEqual(result.madeSingleUser, ['Box instance']);
+    assert.deepEqual(result.madeSingleUser, ['Box (1)']);
     assert.equal(scene.nodes[a].mesh.faces.length, 6);
     assert.equal(instanceCount(scene, a), 1);
   }
@@ -197,7 +197,7 @@ test('object cleave / merge / apply / bake make single user first', () => {
     const { scene, a, b } = linkedPair();
     scene.nodes[b].rotationDeg = [0, 45, 0];
     const result = applyTransforms(scene, [b], 'rotation');
-    assert.deepEqual(result.madeSingleUser, ['Box instance']);
+    assert.deepEqual(result.madeSingleUser, ['Box (1)']);
     assert.deepEqual(scene.nodes[a].rotationDeg, [0, 0, 0]);
     assert.equal(instanceCount(scene, a), 1);
   }
@@ -207,7 +207,7 @@ test('object cleave / merge / apply / bake make single user first', () => {
     const mask = addBox(scene, { position: [...scene.nodes[b].position] });
     scene.nodes[mask].maskFor = b;
     const result = bakeMask(scene, mask);
-    assert.deepEqual(result.madeSingleUser, ['Box instance']);
+    assert.deepEqual(result.madeSingleUser, ['Box (1)']);
     assert.equal(scene.nodes[a].mesh.faces.length, 6);
     assert.equal(instanceCount(scene, a), 1);
   }
