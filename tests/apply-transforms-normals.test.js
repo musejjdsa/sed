@@ -56,6 +56,7 @@ test('apply rotation: vertices baked, rotation zero, world identical', () => {
   const result = applyTransforms(scene, [box], 'rotation');
   assert.deepEqual(result, {
     nodes: 1, objects: 1, groups: 0, references: 0, vertices: 8,
+    madeSingleUser: [],
   });
   assert.deepEqual(scene.nodes[box].rotationDeg, [0, 0, 0]);
   assert.deepEqual(scene.nodes[box].position, [2, 3, -1]);

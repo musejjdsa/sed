@@ -2,8 +2,13 @@
 //   scene = { nodes: { [id]: node }, roots: [id, ...], nextId: number,
 //             materials: { [id]: material }, nextMaterialId: number }
 //   object node = { id, kind:'object', name, color, materialId, mesh,
-//                   position, rotationDeg, maskFor, visibility, visible,
-//                   primitive? } — primitive holds parametric segment
+//                   meshId, position, rotationDeg, maskFor, visibility,
+//                   visible, primitive? } — meshId names the shared
+//                   mesh data (scene.meshes library): nodes with the
+//                   same meshId are instances of one another and
+//                   share mesh + face materials + default material +
+//                   primitive params, while transform/name/visibility/
+//                   maskFor stay per-node. primitive holds parametric segment
 //                   counts for Plane/Circle while the mesh is still
 //                   the untouched generated grid/disc; any vertex/
 //                   element edit clears it (plain mesh from then on)
@@ -61,9 +66,169 @@ const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8
 
 export const createScene = () => ({
   nodes: {}, roots: [], nextId: 1, materials: {}, nextMaterialId: 1,
+  meshes: {}, nextMeshId: 1,
 });
 
 const allocId = (scene) => `n${scene.nextId++}`; // eslint-disable-line no-plusplus
+
+// --- Instances (linked duplicates) -------------------------------------------
+// Object nodes sharing a meshId are instances: one mesh object (the
+// same reference on every node, mirrored in scene.meshes[meshId]),
+// one default material/colour, one primitive param set. Editing
+// geometry/materials through any instance therefore edits all of
+// them; transform, name, visibility and mask assignment are the
+// node's own. Operations that would make one instance's geometry
+// diverge from its siblings — object cleave, Merge & Weld (kept
+// object), mask bake (target), Apply Transforms — make that node
+// single-user first (deep copy, documented in README/TO-DO), so an
+// instance edit never silently rewrites a sibling's placement.
+
+const MESH_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+const allocMeshId = (scene) => {
+  if (!scene.meshes || typeof scene.meshes !== 'object') scene.meshes = {};
+  if (!Number.isInteger(scene.nextMeshId) || scene.nextMeshId < 1) {
+    scene.nextMeshId = 1;
+  }
+  let id = `mesh-${scene.nextMeshId++}`; // eslint-disable-line no-plusplus
+  while (scene.meshes[id]) id = `mesh-${scene.nextMeshId++}`; // eslint-disable-line no-plusplus
+  return id;
+};
+
+const sharedDataOf = (node) => ({
+  mesh: node.mesh,
+  materialId: node.materialId ?? null,
+  color: node.color,
+  primitive: node.primitive ? { ...node.primitive } : null,
+});
+
+const applySharedData = (node, data) => {
+  node.mesh = data.mesh;
+  node.materialId = data.materialId;
+  node.color = data.color;
+  if (data.primitive) node.primitive = { ...data.primitive };
+  else delete node.primitive;
+};
+
+// Snapshot of every object's shared-data identity, taken before a
+// mutation so syncSharedMeshes can tell which instance an edit
+// landed on when the edit replaced (rather than mutated) the mesh
+// or changed the default material / segment params.
+export const captureSharedMeshState = (scene) => new Map(
+  Object.values(scene.nodes ?? {})
+    .filter((node) => node.kind === 'object')
+    .map((node) => [node.id, {
+      meshId: node.meshId ?? null,
+      mesh: node.mesh,
+      materialId: node.materialId ?? null,
+      color: node.color,
+      primitive: node.primitive ? JSON.stringify(node.primitive) : null,
+    }]),
+);
+
+const sharedDataChanged = (node, before) => !before
+  || before.meshId !== (node.meshId ?? null)
+  || before.mesh !== node.mesh
+  || before.materialId !== (node.materialId ?? null)
+  || before.color !== node.color
+  || before.primitive !== (node.primitive
+    ? JSON.stringify(node.primitive) : null);
+
+// Reconcile instance sharing after any mutation/import: assign a
+// meshId to objects that lack a usable one (legacy scenes: every
+// object its own mesh), then per meshId pick the canonical shared
+// data — the preferred node, else the first node whose shared
+// data changed since `before`, else the library entry, else the
+// first node — and mirror it onto every instance + the library.
+// Library entries no node references are pruned.
+export const syncSharedMeshes = (scene, before = null, preferredId = null) => {
+  if (!scene.meshes || typeof scene.meshes !== 'object') scene.meshes = {};
+  const groups = new Map(); // meshId -> [nodes]
+  for (const node of Object.values(scene.nodes ?? {})) {
+    if (node.kind !== 'object') continue;
+    if (typeof node.meshId !== 'string' || !MESH_ID_PATTERN.test(node.meshId)) {
+      node.meshId = allocMeshId(scene);
+    }
+    const match = /^mesh-(\d+)$/.exec(node.meshId);
+    if (match) {
+      scene.nextMeshId = Math.max(
+        scene.nextMeshId ?? 1, Number(match[1]) + 1,
+      );
+    }
+    if (!groups.has(node.meshId)) groups.set(node.meshId, []);
+    groups.get(node.meshId).push(node);
+  }
+  for (const [meshId, nodes] of groups) {
+    const preferred = nodes.find((node) => node.id === preferredId);
+    const changed = before
+      ? nodes.find((node) => sharedDataChanged(node, before.get(node.id)))
+      : null;
+    const library = scene.meshes[meshId];
+    // A node whose shared data no longer matches the library is
+    // the one an edit landed on (mesh replaced, material/params
+    // changed) even when no before-snapshot was captured.
+    const diverged = library?.mesh
+      ? nodes.find((node) => node.mesh !== library.mesh
+        || (node.materialId ?? null) !== (library.materialId ?? null)
+        || node.color !== library.color
+        || (node.primitive ? JSON.stringify(node.primitive) : null)
+          !== (library.primitive
+            ? JSON.stringify(library.primitive) : null))
+      : null;
+    const canonical = preferred ?? changed ?? diverged
+      ?? (library?.mesh ? null : nodes[0]);
+    const data = canonical ? sharedDataOf(canonical) : {
+      mesh: library.mesh,
+      materialId: library.materialId ?? null,
+      color: library.color,
+      primitive: library.primitive ? { ...library.primitive } : null,
+    };
+    for (const node of nodes) applySharedData(node, data);
+    scene.meshes[meshId] = { id: meshId, ...data };
+  }
+  for (const meshId of Object.keys(scene.meshes)) {
+    if (!groups.has(meshId)) delete scene.meshes[meshId];
+  }
+  return scene;
+};
+
+// Instance siblings of a node (itself included), or [] for
+// non-objects. Counts > 1 mean the node is an instance.
+export const instanceIds = (scene, id) => {
+  const node = scene.nodes[id];
+  if (node?.kind !== 'object' || !node.meshId) return [];
+  return Object.values(scene.nodes)
+    .filter((other) => other.kind === 'object'
+      && other.meshId === node.meshId)
+    .map((other) => other.id);
+};
+
+export const instanceCount = (scene, id) => instanceIds(scene, id).length;
+
+export const isInstance = (scene, id) => instanceCount(scene, id) > 1;
+
+// Break one object (or every shared descendant object of a group)
+// out of its instance set: deep-copied mesh under a fresh meshId,
+// appearance unchanged. Returns the ids made single-user.
+export const makeSingleUser = (scene, id) => {
+  const node = scene.nodes[id];
+  if (!node) return [];
+  const objectIds = node.kind === 'object'
+    ? [id]
+    : descendantsOf(scene, id)
+      .filter((childId) => scene.nodes[childId]?.kind === 'object');
+  const made = [];
+  for (const objectId of objectIds) {
+    if (!isInstance(scene, objectId)) continue;
+    const object = scene.nodes[objectId];
+    object.meshId = allocMeshId(scene);
+    object.mesh = cloneMesh(object.mesh);
+    if (object.primitive) object.primitive = { ...object.primitive };
+    made.push(objectId);
+  }
+  if (made.length) syncSharedMeshes(scene);
+  return made;
+};
 
 const addPrimitive = (scene, {
   name, mesh, position = [0, 1, 0], primitive = null,
@@ -72,13 +237,20 @@ const addPrimitive = (scene, {
   const count = Object.values(scene.nodes).filter((n) => n.kind === 'object').length;
   ensureSceneMaterials(scene);
   const color = PALETTE[count % PALETTE.length];
+  const meshId = allocMeshId(scene);
+  const materialId = ensureMaterialForColor(scene, color);
+  scene.meshes[meshId] = {
+    id: meshId, mesh, materialId, color,
+    primitive: primitive ? { ...primitive } : null,
+  };
   scene.nodes[id] = {
     id,
     kind: 'object',
     name,
     color,
-    materialId: ensureMaterialForColor(scene, color),
+    materialId,
     mesh,
+    meshId,
     position: [...position],
     rotationDeg: [0, 0, 0],
     maskFor: null,
@@ -254,16 +426,24 @@ export const isParametricPrimitiveIntact = (node) => {
 // the store can report it; the meshes themselves are untouched.
 export const clearStalePrimitiveParams = (scene) => {
   const cleared = [];
+  const seenMeshIds = new Set();
   for (const node of Object.values(scene.nodes)) {
     if (node.kind !== 'object' || !node.primitive) continue;
+    // Instances share params: judge (and report) once per mesh,
+    // then clear/normalize every sibling together.
+    if (node.meshId && seenMeshIds.has(node.meshId)) continue;
+    if (node.meshId) seenMeshIds.add(node.meshId);
     const params = normalizePrimitiveParams(node.primitive);
+    const siblings = node.meshId ? instanceIds(scene, node.id)
+      .map((id) => scene.nodes[id]) : [node];
     if (params && isParametricPrimitiveIntact(node)) {
-      node.primitive = params;
+      siblings.forEach((sibling) => { sibling.primitive = { ...params }; });
       continue;
     }
     cleared.push({ id: node.id, name: node.name, type: params?.type ?? null });
-    delete node.primitive;
+    siblings.forEach((sibling) => { delete sibling.primitive; });
   }
+  if (cleared.length) syncSharedMeshes(scene);
   return cleared;
 };
 
@@ -288,6 +468,8 @@ export const regeneratePrimitive = (scene, id, patch) => {
   }
   node.mesh = mesh;
   node.primitive = next;
+  // Segment change on one instance regenerates every instance.
+  syncSharedMeshes(scene, null, id);
   return next;
 };
 
@@ -726,6 +908,7 @@ export const applyTransformsWouldChange = (scene, ids, mode) => (
 export const applyTransforms = (scene, ids, mode) => {
   const result = {
     nodes: 0, objects: 0, groups: 0, references: 0, vertices: 0,
+    madeSingleUser: [],
   };
   if (!APPLY_TRANSFORM_MODES.includes(mode)) return result;
   for (const id of applyExpandedIds(scene, ids)) {
@@ -759,6 +942,12 @@ export const applyTransforms = (scene, ids, mode) => {
       node.bakedRotationDeg = rotationDeg;
       result.references += 1;
     } else if (node.kind === 'object' && node.mesh) {
+      // Baking into shared vertices would move every sibling
+      // instance; break the link first (appearance unchanged).
+      if (isInstance(scene, id)) {
+        makeSingleUser(scene, id);
+        result.madeSingleUser.push(node.name);
+      }
       node.mesh.vertices = node.mesh.vertices
         .map((vertex) => transformPoint(baked, vertex));
       result.objects += 1;
@@ -797,7 +986,21 @@ export const flipSceneFaces = (scene, targets) => {
       byNode.set(target.nodeId, indices);
     }
   }
+  // Two instances of one mesh in the target set flip the shared
+  // faces once, not once per instance (which would cancel out).
+  const byMesh = new Map();
   for (const [nodeId, faceIndices] of byNode) {
+    const key = scene.nodes[nodeId].meshId ?? nodeId;
+    if (!byMesh.has(key)) byMesh.set(key, { nodeId, faceIndices });
+    else {
+      const entry = byMesh.get(key);
+      if (entry.faceIndices !== null) {
+        if (faceIndices === null) entry.faceIndices = null;
+        else faceIndices.forEach((index) => entry.faceIndices.add(index));
+      }
+    }
+  }
+  for (const { nodeId, faceIndices } of byMesh.values()) {
     const flipped = flipMeshFaces(
       scene.nodes[nodeId].mesh,
       faceIndices === null ? null : [...faceIndices],
@@ -823,8 +1026,13 @@ export const recalculateSceneOutside = (scene, ids, { dryRun = false } = {}) => 
     conflicts: 0,
     ambiguous: 0,
   };
+  const seenMeshIds = new Set();
   for (const id of expandedObjectIds(scene, ids)) {
-    const { mesh } = scene.nodes[id];
+    // Shared mesh recalculates once, however many instances of
+    // it are selected.
+    const { mesh, meshId } = scene.nodes[id];
+    if (meshId && seenMeshIds.has(meshId)) continue;
+    if (meshId) seenMeshIds.add(meshId);
     if (!mesh?.faces?.length) continue;
     const plan = planRecalculateOutside(mesh);
     if (!dryRun) flipMeshFaces(mesh, plan.flipIndices);
@@ -892,15 +1100,20 @@ export const nodeVertexTargets = (scene, id) => {
 
 // Merge vertex targets per node with duplicate indices removed, so
 // a vertex shared by several selected faces/edges is transformed
-// (and counted in the centroid) exactly once.
-export const dedupeTargets = (targets) => {
-  const byNode = new Map();
+// (and counted in the centroid) exactly once. With `scene`, targets
+// on instances of one shared mesh also merge (first node wins):
+// transforming the same shared vertex once per instance would
+// apply the edit multiple times. Centroid/bounds callers omit
+// `scene` so every instance's placement still counts there.
+export const dedupeTargets = (targets, scene = null) => {
+  const byKey = new Map();
   for (const { nodeId, indices } of targets ?? []) {
     if (!nodeId || !indices?.length) continue;
-    if (!byNode.has(nodeId)) byNode.set(nodeId, new Set());
-    indices.forEach((index) => byNode.get(nodeId).add(index));
+    const key = scene?.nodes[nodeId]?.meshId ?? nodeId;
+    if (!byKey.has(key)) byKey.set(key, { nodeId, indices: new Set() });
+    indices.forEach((index) => byKey.get(key).indices.add(index));
   }
-  return [...byNode.entries()].map(([nodeId, indices]) => ({
+  return [...byKey.values()].map(({ nodeId, indices }) => ({
     nodeId,
     indices: [...indices].sort((a, b) => a - b),
   }));
@@ -1240,7 +1453,7 @@ export const moveElementWorld = (scene, element, delta) => {
 
 // Move vertex targets by a world-space delta (deduped).
 export const moveTargetsWorld = (scene, targets, delta) => {
-  const usable = dedupeTargets(targets)
+  const usable = dedupeTargets(targets, scene)
     .filter((target) => scene.nodes[target.nodeId]?.kind === 'object');
   if (!usable.length) return false;
   for (const { nodeId, indices } of usable) {
@@ -1264,7 +1477,7 @@ export const moveElementsWorld = (scene, elements, delta) => moveTargetsWorld(
 // angle or empty target set, leaving the scene untouched.
 export const rotateTargetsWorld = (scene, targets, centroid, axis, degrees) => {
   if (!Number.isFinite(degrees) || !degrees || !centroid) return false;
-  const usable = dedupeTargets(targets)
+  const usable = dedupeTargets(targets, scene)
     .filter((target) => scene.nodes[target.nodeId]?.kind === 'object');
   if (!usable.length) return false;
   const angle = degrees * Math.PI / 180;
@@ -1308,7 +1521,7 @@ export const rotateElementsWorld = (scene, elements, axis, degrees) => (
 // empty target set, leaving the scene untouched.
 export const scaleTargetsWorld = (scene, targets, centroid, axis, factor) => {
   if (!Number.isFinite(factor) || factor <= 0 || !centroid) return false;
-  const usable = dedupeTargets(targets)
+  const usable = dedupeTargets(targets, scene)
     .filter((target) => scene.nodes[target.nodeId]?.kind === 'object');
   if (!usable.length) return false;
   for (const { nodeId, indices } of usable) {
@@ -1453,11 +1666,18 @@ export const ungroupNode = (scene, groupId) => {
   return children;
 };
 
-// Deep-copy a node (and descendants for groups) offset in world space.
-export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
+// Copy a node (and descendants for groups) offset in world space.
+// Plain duplicate deep-copies meshes (independent from the source;
+// instances inside a copied group stay instances of each other).
+// Linked duplicate (instances) keeps each object's meshId, so the
+// copy shares geometry/materials/segments with the source and
+// edits propagate both ways; transform/name/visibility are its own.
+export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } = {}) => {
   repairSceneHierarchy(scene);
+  syncSharedMeshes(scene);
   if (!scene.nodes[id]) return null;
   const copiedIds = new Map(); // source id -> copy id
+  const copiedMeshIds = new Map(); // source meshId -> fresh meshId (plain copy)
   const copying = new Set();
   const copySubtree = (sourceId) => {
     const source = scene.nodes[sourceId];
@@ -1469,7 +1689,7 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
       scene.nodes[copyId] = {
         ...source,
         id: copyId,
-        name: `${source.name} copy`,
+        name: linked ? `${source.name} instance` : `${source.name} copy`,
         children: [],
         position: [...source.position],
         rotationDeg: [...source.rotationDeg],
@@ -1489,16 +1709,36 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
         bakedRotationDeg: [...(source.bakedRotationDeg ?? [0, 0, 0])],
       };
     } else {
+      let meshId = source.meshId;
+      if (!linked) {
+        if (!copiedMeshIds.has(source.meshId)) {
+          copiedMeshIds.set(source.meshId, allocMeshId(scene));
+        }
+        meshId = copiedMeshIds.get(source.meshId);
+      }
       scene.nodes[copyId] = {
         ...source,
         id: copyId,
-        name: `${source.name} copy`,
-        mesh: cloneMesh(source.mesh),
+        name: linked ? `${source.name} instance` : `${source.name} copy`,
+        // Linked: the very same mesh object. Plain: a deep copy,
+        // shared only with other copies from this same duplicate.
+        mesh: linked ? source.mesh : cloneMesh(source.mesh),
+        meshId,
         position: [...source.position],
         rotationDeg: [...source.rotationDeg],
         ...(source.primitive
           ? { primitive: { ...source.primitive } } : {}),
       };
+      if (!linked && copiedMeshIds.get(source.meshId) === meshId
+        && !scene.meshes[meshId]) {
+        scene.meshes[meshId] = {
+          id: meshId,
+          mesh: scene.nodes[copyId].mesh,
+          materialId: source.materialId ?? null,
+          color: source.color,
+          primitive: source.primitive ? { ...source.primitive } : null,
+        };
+      }
     }
     return copyId;
   };
@@ -1515,8 +1755,13 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1]) => {
   if (parentId) scene.nodes[parentId].children.push(copyId);
   else scene.roots.push(copyId);
   translateNodeWorld(scene, copyId, offset);
+  syncSharedMeshes(scene);
   return copyId;
 };
+
+export const duplicateLinkedNode = (scene, id, offset = [1, 0, 1]) => (
+  duplicateNode(scene, id, offset, { linked: true })
+);
 
 export const deleteNode = (scene, id) => {
   repairSceneHierarchy(scene);
@@ -1525,6 +1770,9 @@ export const deleteNode = (scene, id) => {
   for (const descendant of gone) detachNode(scene, descendant);
   for (const descendant of gone) delete scene.nodes[descendant];
   clearMasksPointingAt(scene, gone);
+  // Surviving instances keep the shared mesh; the library entry
+  // prunes only when the last instance goes.
+  syncSharedMeshes(scene);
 };
 
 // --- Baking masks -------------------------------------------------------------
@@ -1564,6 +1812,17 @@ const bakeMasksInto = (scene, maskIds, targetId) => {
     : descendantsOf(scene, targetId)
       .filter((id) => scene.nodes[id]?.kind === 'object'))
     .filter((id) => !maskSet.has(id));
+  // Baking rewrites the target's mesh in its own local space, so
+  // a shared target breaks its link first (siblings keep the
+  // original mesh). A shared mask needs nothing: only this mask
+  // node is removed, its instances keep the mesh.
+  const madeSingleUser = [];
+  for (const id of targetObjectIds) {
+    if (isInstance(scene, id)) {
+      makeSingleUser(scene, id);
+      madeSingleUser.push(scene.nodes[id].name);
+    }
+  }
   const maskWorldMeshes = masks.map((id) => meshInWorld(scene, id));
 
   // Compute every cut before mutating, so deleting a swallowed
@@ -1628,6 +1887,7 @@ const bakeMasksInto = (scene, maskIds, targetId) => {
     swallowedIds,
     untouchedIds,
     outcome,
+    madeSingleUser,
   };
 };
 
@@ -1727,6 +1987,15 @@ export const mergeAndWeld = (scene, ids, epsilon = WELD_EPSILON) => {
   };
   if (!changed) return summary;
 
+  // The kept object absorbs the others into its mesh; if it is an
+  // instance, break its link first so siblings keep the original.
+  // Merged-away instances simply leave their set.
+  summary.madeSingleUser = [];
+  if (isInstance(scene, keepId)) {
+    makeSingleUser(scene, keepId);
+    summary.madeSingleUser.push(keep.name);
+  }
+
   // Mask assignment of the merged set, decided before removal:
   // preserved only when unanimous on one external target.
   const ownTargets = new Set(objectIds.map((id) => scene.nodes[id].maskFor));
@@ -1817,6 +2086,7 @@ export const cleaveFaceBetweenPoints = (scene, element, first, second) => {
   const result = cleaveFaceBetween(node.mesh, element.index, first, second);
   if (!result) return null;
   node.mesh = result.mesh;
+  syncSharedMeshes(scene, null, element.nodeId);
   return result;
 };
 
@@ -1847,6 +2117,7 @@ export const cleaveFaceElement = (scene, element, plane) => {
   );
   if (!result) return null;
   node.mesh = result.mesh;
+  syncSharedMeshes(scene, null, element.nodeId);
   return result;
 };
 
@@ -1997,20 +2268,30 @@ export const cleaveObjects = (scene, ids, plane) => {
   }
 
   const cleaved = [];
+  const madeSingleUser = [];
   for (const plan of plans) {
     const node = scene.nodes[plan.id];
+    // Object cleave halves diverge from the shared mesh: break
+    // the link first so sibling instances keep the whole object.
+    if (isInstance(scene, plan.id)) {
+      makeSingleUser(scene, plan.id);
+      madeSingleUser.push(node.name);
+    }
     const newId = allocId(scene);
     const sibling = {
       ...node,
       id: newId,
       name: `${node.name} cleave`,
       mesh: plan.positive,
+      meshId: allocMeshId(scene),
       position: [...node.position],
       rotationDeg: [...node.rotationDeg],
       // Both halves of a mask keep masking the target (cleared
       // above when the target itself was cleaved).
       maskFor: node.maskFor,
     };
+    delete sibling.primitive;
+    delete node.primitive;
     node.mesh = plan.negative;
     scene.nodes[newId] = sibling;
     const parentId = parentOf(scene, plan.id);
@@ -2021,10 +2302,12 @@ export const cleaveObjects = (scene, ids, plane) => {
     cleaved.push({ id: plan.id, newId, name: node.name });
   }
 
+  syncSharedMeshes(scene);
   return {
     cleaved,
     untouchedIds,
     clearedMaskIds,
+    madeSingleUser,
     // The cleaved-off (positive-side) halves, for selection.
     resultIds: cleaved.map((entry) => entry.newId),
   };
@@ -2155,9 +2438,15 @@ export const serializeScene = (scene) => {
   // snapshots all pass through here, so repair in place first.
   repairSceneHierarchy(scene);
   ensureSceneMaterials(scene);
+  syncSharedMeshes(scene);
+  // The mesh library is not written out: each node carries its
+  // mesh + meshId, and import re-shares nodes with equal meshId
+  // (first node wins), preserving instance identity without a
+  // second copy of every shared mesh in the file.
+  const { meshes, ...serializable } = scene;
   return JSON.stringify({
     version: 1,
-    ...scene,
+    ...serializable,
     nodes: Object.fromEntries(
       Object.entries(scene.nodes).map(([id, node]) => [id, roundedNode(node)]),
     ),
@@ -2440,6 +2729,8 @@ export const deserializeSceneWithReport = (json) => {
       nextId: data.nextId ?? 1,
       materials: data.materials ?? {},
       nextMaterialId: data.nextMaterialId ?? 1,
+      meshes: {},
+      nextMeshId: data.nextMeshId ?? 1,
     };
   const repairReport = normalizeHierarchy(scene);
   for (const node of Object.values(scene.nodes)) {
@@ -2478,9 +2769,13 @@ export const deserializeSceneWithReport = (json) => {
   // plane facing that view at the origin; width approximates the old
   // screen scale (4m at scale 1), opacity carries over, pixel offsets
   // have no world meaning and are dropped. The key is not re-exported.
+  // Instances: nodes sharing a meshId re-share one mesh object
+  // (legacy scenes without meshId each get their own). Runs after
+  // winding/primitive normalization so the canonical copy is clean.
   // Materials: normalize the library, migrate legacy flat colours
   // to shared default materials, clear dangling assignments.
   ensureSceneMaterials(scene);
+  syncSharedMeshes(scene);
   if (data.references && typeof data.references === 'object') {
     // A legacy Perspective-view image has no plane orientation; it
     // migrates as a front-facing plane rather than being lost.

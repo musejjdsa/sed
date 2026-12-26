@@ -26,6 +26,18 @@ approved to build until Sampson explicitly asks for that item.
   open components best-effort + reported), per-face flip.~~
 - Normals visualization already exists (View > Normals).
 
+## Instances — done in v1.35.0
+- ~~Duplicate Linked (Edit menu + outliner context menu, Alt+D): clones
+  sharing mesh + face materials + default material + segment params;
+  transform/name/visibility per instance; edits propagate to all.~~
+- ~~Make Single User breaks the link (deep copy). Outliner badge
+  (⧉ ×N) + tooltip count. Export/import/autosave/undo preserve
+  sharing identity (meshId); legacy scenes migrate to unique meshes.~~
+- ~~Divergent operations make the affected node single-user first,
+  reported in status/diagnostics: object cleave, Merge & Weld kept
+  object, mask-bake target, Apply Transforms. Face cleave/extrude/
+  inset/flip/segments propagate like any other edit.~~
+
 ## 4. Export / import interchange
 - Export OBJ and/or glTF so models can leave SED.
 - Consider OBJ import.

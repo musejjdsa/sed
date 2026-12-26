@@ -9,7 +9,8 @@
 import { VISIBILITY_LABELS } from '../model/visibility.js';
 
 // state: { selectionCount, rootCount, hasGroup, canMergeWeld,
-//          visibility, siblingIndex, siblingCount } — visibility
+//          canMakeSingleUser, visibility, siblingIndex,
+//          siblingCount } — visibility
 // is the right-clicked row's own state, checked in the submenu.
 // Merge & Weld appears only when applicable; Group/Ungroup only
 // when they can act (group -> Ungroup, multi-selected -> Group).
@@ -20,6 +21,9 @@ export const buildOutlinerContextMenu = (state) => {
   const items = [
     item('rename', 'Rename', { shortcut: 'F2' }),
     item('duplicate', 'Duplicate', { shortcut: 'Ctrl+D' }),
+    item('duplicate-linked', 'Duplicate Linked', { shortcut: 'Alt+D' }),
+    ...(state.canMakeSingleUser
+      ? [item('make-single-user', 'Make Single User')] : []),
     item('delete', 'Delete', { shortcut: 'Del' }),
     { separator: true },
   ];

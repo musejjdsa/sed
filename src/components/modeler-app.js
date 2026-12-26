@@ -566,6 +566,8 @@ export class ModelerApp extends HTMLElement {
       undo: () => store.undo(),
       redo: () => store.redo(),
       duplicate: () => store.duplicateSelected(),
+      'duplicate-linked': () => store.duplicateLinkedSelected(),
+      'make-single-user': () => store.makeSingleUserSelected(),
       delete: () => store.deleteSelected(),
       group: () => store.groupSelected(),
       ungroup: () => store.ungroupSelected(),
