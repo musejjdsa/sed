@@ -198,3 +198,18 @@ approved to build until Sampson explicitly asks for that item.
   operating on real group membership; instances in different
   groups gather under the parent, and a parent inside a collapsed
   group hides the whole display subtree.~~
+
+## Isolate Selection — done in v1.46.0
+- ~~View > Isolate Selection (`Alt+I`, checkbox) hides everything
+  except the selected object(s) / group descendants / element
+  owners in every pane's rendering and viewport picking, frames
+  the selection in the active pane (other panes keep cameras),
+  and shows a banner with Exit Isolation. Exit (`Alt+I`, banner,
+  or Escape after drag/tool cancels) restores every pane camera
+  and the layout exactly from the pre-isolation snapshot.~~
+- ~~Set fixed at entry; View > Re-isolate Selection replaces it
+  keeping the original snapshot. Editing works while isolated;
+  nodes created then join the set. Isolated items display On
+  regardless of stored Ghost/Off (never mutated); external masks
+  do not cut an isolated target. Editor state only — never scene
+  JSON/autosave/layout; New/Import end it.~~

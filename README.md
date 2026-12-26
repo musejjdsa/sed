@@ -179,6 +179,7 @@ duplicate linked/make single user/delete/
 group/Merge & Weld/Boolean Union/Cleanup/Align; Model: add primitives/reference,
 cleave/inset/extrude/split/bake/Boolean Union/Cleanup/Align, Apply Transforms,
 Pivot, Flip Faces/Recalculate Outside; View: frame,
+Isolate Selection/Re-isolate Selection,
 Normals/Perspective Camera in Ortho Views/Grid/Snap toggles,
 Diagnostics, Reset Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
 Grid, All Preferences… `Ctrl+,`), edit-mode and transform-gizmo icons, and grid show (active
@@ -203,6 +204,27 @@ JSON and autosave; legacy `visible: false` migrates to Off. Mask
 cutting is display-independent: a Ghost/Off mask still cuts its
 target in Rendered panes, and a Ghost target shows its cut result
 ghosted.
+
+**Isolate Selection** (View menu, `Alt+I`; `I` alone is Inset)
+hides everything except the selected object(s), group descendants,
+or a selected face/edge/vertex's whole object, in every pane's
+rendering and viewport picking, and frames it in the active pane
+(other panes keep their cameras). A banner above the status bar
+names the isolated item(s) with an **Exit Isolation** button;
+`Alt+I` or `Escape` (once no drag/tool cancel is pending) also
+exits. Exit restores every pane camera and the layout exactly as
+they were before isolating. The isolated set is fixed at entry —
+selection changes do not widen it; **View > Re-isolate Selection**
+replaces it with the current selection (keeping the original
+restore snapshot). Editing works normally while isolated, and
+nodes created then (add/duplicate/cleave halves) join the set so
+they do not vanish as they are made. Isolated items display On
+even when Ghost/Off (an external mask does not cut an isolated
+target; an isolated mask alone still shows); stored visibility
+is never mutated, so exit restores it exactly. The outliner and
+inspector still reach the whole scene. Isolation is editor state
+only — never in scene JSON, autosave, or the layout; New Scene /
+Import end it.
 
 Separators: drag the vertical separator to resize the left column vs
 the large pane; drag either horizontal separator to resize the two

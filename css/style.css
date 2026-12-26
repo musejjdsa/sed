@@ -872,6 +872,28 @@ diagnostics-panel {
   & .diagnostics-empty { padding: 8px 0; color: var(--muted); }
 }
 
+/* Isolated-view banner (modeler-app.js): docked above the
+   status bar while isolation is active, with the exit button. */
+.isolation-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--panel);
+  border-top: 1px solid var(--accent, #ffb454);
+  font-size: 13px;
+  color: var(--text);
+
+  &[hidden] { display: none; }
+  & [data-isolation-label] {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 .status-bar {
   padding: 7px 14px;
   background: var(--panel);
