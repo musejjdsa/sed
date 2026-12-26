@@ -39,6 +39,118 @@ export const cleavePlaneFromLine = (a, b, outDir) => {
 // of the drag / cleaved-off side).
 export const planeDistance = (plane, point) => dot(plane.normal, point) - plane.w;
 
+// --- Alt edge-intersection snap ---------------------------------------------
+// Holding Alt while cleaving snaps to where two edges CROSS on
+// screen in the active ortho pane — a purely visual intersection
+// (the edges need not touch in 3D; e.g. a back edge crossing a
+// front edge in Front view). Edges arrive projected:
+// { nodeId, a, b, ax, ay, bx, by, visible?, primary? } in pane
+// pixels. `primary` marks edges the snapped point must lie on
+// (the armed face's edges in Face mode; unused in Object mode,
+// where the endpoint is free in the view plane).
+
+// Intersection of two screen-space segments, or null. Parallel
+// and collinear-overlapping segments have no unique crossing
+// point, so they never snap. Returns { x, y, t, u } with t along
+// the first segment, u along the second, both in [0, 1].
+export const segmentIntersection2D = (e1, e2) => {
+  const d1x = e1.bx - e1.ax;
+  const d1y = e1.by - e1.ay;
+  const d2x = e2.bx - e2.ax;
+  const d2y = e2.by - e2.ay;
+  const denom = d1x * d2y - d1y * d2x;
+  const lengths = Math.hypot(d1x, d1y) * Math.hypot(d2x, d2y);
+  // |denom| / lengths = |sin(angle)|: near-parallel crossings are
+  // numerically meaningless (and collinear overlaps have none).
+  if (!(lengths > 0) || Math.abs(denom) <= lengths * 1e-9) return null;
+  const rx = e2.ax - e1.ax;
+  const ry = e2.ay - e1.ay;
+  const t = (rx * d2y - ry * d2x) / denom;
+  const u = (rx * d1y - ry * d1x) / denom;
+  const EPS = 1e-9;
+  if (t < -EPS || t > 1 + EPS || u < -EPS || u > 1 + EPS) return null;
+  const tc = Math.min(1, Math.max(0, t));
+  return {
+    x: e1.ax + d1x * tc,
+    y: e1.ay + d1y * tc,
+    t: tc,
+    u: Math.min(1, Math.max(0, u)),
+  };
+};
+
+const sameEdge = (e1, e2) => e1.nodeId === e2.nodeId
+  && ((e1.a === e2.a && e1.b === e2.b)
+    || (e1.a === e2.b && e1.b === e2.a));
+
+// Two edges of one object sharing a vertex only ever meet AT that
+// vertex (vertex/corner snap territory), never cross elsewhere.
+const sharesVertex = (e1, e2) => e1.nodeId === e2.nodeId
+  && (e1.a === e2.a || e1.a === e2.b || e1.b === e2.a || e1.b === e2.b);
+
+const atEndpoint = (t) => t <= 1e-9 || t >= 1 - 1e-9;
+
+// Nearest projected edge intersection to a pane pixel, within
+// `thresholdPx`. Efficiency: a crossing within the threshold of
+// the cursor lies on both segments, so each segment passes
+// within the threshold of the cursor — prefiltering by
+// point-to-segment distance leaves only a handful of candidates
+// to pair up, however large the scene. Pairs sharing a vertex,
+// the same edge twice, and endpoint-on-endpoint meetings
+// (coincident corners — vertex snap) are excluded; a T-junction
+// (one edge's endpoint on another's interior) still counts.
+// When any edge is flagged `primary`, only crossings involving a
+// primary edge count and the result is oriented with the primary
+// edge first (`t` along it). `accept(hit)` lets the caller apply
+// occlusion at the crossing point; rejected crossings fall
+// through to the next-nearest. Returns { kind: 'intersection',
+// x, y, dist, t, u, edge, otherEdge, label } or null.
+export const nearestEdgeIntersection2D = (px, py, edges, {
+  thresholdPx = 16,
+  accept = null,
+} = {}) => {
+  const near = [];
+  for (const edge of edges ?? []) {
+    if (edge.visible === false) continue;
+    const hit = nearestPointOnSegment2D(
+      px, py, edge.ax, edge.ay, edge.bx, edge.by,
+    );
+    if (hit.dist <= thresholdPx) near.push(edge);
+  }
+  const anyPrimary = near.some((edge) => edge.primary)
+    || (edges ?? []).some((edge) => edge.primary && edge.visible !== false);
+  let best = null;
+  for (let i = 0; i < near.length; i += 1) {
+    for (let j = i + 1; j < near.length; j += 1) {
+      let e1 = near[i];
+      let e2 = near[j];
+      if (sameEdge(e1, e2) || sharesVertex(e1, e2)) continue;
+      if (anyPrimary && !e1.primary && !e2.primary) continue;
+      // Orient primary-first so t runs along the primary edge.
+      if (e2.primary && !e1.primary) [e1, e2] = [e2, e1];
+      const hit = segmentIntersection2D(e1, e2);
+      if (!hit) continue;
+      if (atEndpoint(hit.t) && atEndpoint(hit.u)) continue;
+      const dist = Math.hypot(hit.x - px, hit.y - py);
+      if (dist > thresholdPx) continue;
+      if (best && dist >= best.dist) continue;
+      const candidate = {
+        kind: 'intersection',
+        x: hit.x,
+        y: hit.y,
+        dist,
+        t: hit.t,
+        u: hit.u,
+        edge: e1,
+        otherEdge: e2,
+        label: 'edge intersection',
+      };
+      if (accept && !accept(candidate)) continue;
+      best = candidate;
+    }
+  }
+  return best;
+};
+
 // Object-cleave endpoint snap. Candidates are projected snap
 // points from the selected object(s): { kind: 'vertex' |
 // 'midpoint', x, y, world, label, nodeId?, index?, edge? } in
@@ -50,15 +162,28 @@ export const planeDistance = (plane, point) => dot(plane.normal, point) - plane.
 // coordinate when the cursor is within 12px of that vertex's
 // screen row/column (the other coordinate stays free, as Shift
 // endpoints always have). Grid snap is the fallback; with it
-// off the endpoint is free. Returns { world, snap } where snap
-// names the kind for the marker/status: 'vertex' | 'midpoint' |
+// off the endpoint is free. Holding Alt overrides everything:
+// a precomputed edge-intersection candidate (`intersection`,
+// nearestEdgeIntersection2D + world point, caller-supplied)
+// within its threshold wins over vertex/midpoint/alignment/grid.
+// Returns { world, snap } where snap names the kind for the
+// marker/status: 'intersection' | 'vertex' | 'midpoint' |
 // 'alignment' | 'grid' | 'free'.
 export const resolveObjectCleaveEndpoint = (point, {
   px, py, candidates = [], axes = null, cell = 1,
-  gridSnap = true, shiftKey = false,
+  gridSnap = true, shiftKey = false, altKey = false,
+  intersection = null, intersectionThresholdPx = 16,
   vertexThresholdPx = 14, midpointThresholdPx = 12,
   alignmentThresholdPx = 12,
 } = {}) => {
+  if (altKey && intersection?.world
+    && Math.hypot(intersection.x - px, intersection.y - py)
+      <= intersectionThresholdPx) {
+    return {
+      world: [...intersection.world],
+      snap: { ...intersection, kind: 'intersection', label: 'edge intersection' },
+    };
+  }
   const nearest = (kind, thresholdPx) => {
     let best = null;
     for (const candidate of candidates) {
@@ -222,24 +347,35 @@ export const midpointSnapEdgeParameter = ({
 };
 
 // Resolve the ghost point's final parameter along its edge, with
-// snap priority: Shift corner snap and Shift alignment snap win
-// whenever Shift is held and a candidate exists; otherwise the
-// midpoint snap wins over grid snap when the ghost is near the
-// edge's midpoint; grid snap (snapEdgeParameter) is the fallback.
-// Midpoint also applies under Shift when no corner/alignment
-// candidate exists, and regardless of the grid-snap toggle (like
-// the Shift snaps, it is an object snap, not a grid snap).
-// `alignmentSnap` is a precomputed alignmentSnapEdgeParameter
-// result (or null); the caller computes it because sourcing its
-// vertices needs the view's occlusion test. Returns { t, snap }
-// where snap is null for plain grid/free placement, else
-// { kind: 'corner' | 'alignment' | 'midpoint', ... }.
+// snap priority: Alt edge-intersection snap wins over everything
+// while Alt is held; then Shift corner snap and Shift alignment
+// snap whenever Shift is held and a candidate exists; otherwise
+// the midpoint snap wins over grid snap when the ghost is near
+// the edge's midpoint; grid snap (snapEdgeParameter) is the
+// fallback. Midpoint also applies under Shift when no
+// corner/alignment candidate exists, and regardless of the
+// grid-snap toggle (like the Shift snaps, it is an object snap,
+// not a grid snap). `alignmentSnap` / `intersectionSnap` are
+// precomputed candidates (or null); the caller computes them
+// because sourcing their edges/vertices needs the view's
+// occlusion test. `intersectionSnap.t` is along THIS edge (the
+// caller re-aims the ghost at the crossing's primary edge
+// first). Returns { t, snap } where snap is null for plain
+// grid/free placement, else { kind: 'intersection' | 'corner' |
+// 'alignment' | 'midpoint', ... }.
 export const resolveFaceCleaveSnap = ({
   a, b, t, px, py, ax, ay, bx, by,
   axes = null, cell = 1, gridSnap = true, shiftKey = false,
+  altKey = false, intersectionSnap = null,
   alignmentSnap = null, vertexThresholdPx = 24,
   midpointThresholdPx = 12,
 }) => {
+  if (altKey && intersectionSnap) {
+    return {
+      t: intersectionSnap.t,
+      snap: { kind: 'intersection', ...intersectionSnap },
+    };
+  }
   if (shiftKey) {
     if (Math.hypot(px - ax, py - ay) <= vertexThresholdPx) {
       return { t: 0, snap: { kind: 'corner', t: 0 } };

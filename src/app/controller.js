@@ -23,6 +23,7 @@ import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
 import {
   cleavePlaneFromLine, alignmentSnapEdgeParameter, resolveFaceCleaveSnap,
   resolveObjectCleaveEndpoint, objectCleaveSnapStatus,
+  nearestEdgeIntersection2D,
 } from '../model/cleave.js';
 import { ClickCycle, mergeHoverCandidate } from '../view/picking.js';
 import { hideCleaveOverlay, showCleaveOverlay } from '../view/cleave-overlay.js';
@@ -92,6 +93,9 @@ export class Controller {
     // pane's camera/selection (rebuilt when either changes).
     this.objectCleavePointer = null;
     this.objectCleaveCandidatesCache = null;
+    // Projected edges of every pickable object, for Alt
+    // edge-intersection snap (rebuilt when camera/scene changes).
+    this.cleaveEdgesCache = null;
     this.cleaveEl.append(
       this.cleaveGuideEl, this.cleaveLineEl,
       this.cleaveSnapSourceEl, ...this.cleavePointEls,
@@ -152,6 +156,7 @@ export class Controller {
       }
       if (['scene', 'selection', 'mode'].includes(detail.kind)) {
         this.objectCleaveCandidatesCache = null;
+        this.cleaveEdgesCache = null;
       }
       // Any scene/selection/mode/history change (undo and redo
       // included) invalidates drawn cleave markers. The store
@@ -253,6 +258,14 @@ export class Controller {
         this.objectCleavePointer.shiftKey = false;
         this.refreshObjectCleave();
       }
+      if (e.key === 'Alt' && this.cleavePointer) {
+        this.cleavePointer.altKey = false;
+        this.refreshFaceCleaveOverlay();
+      }
+      if (e.key === 'Alt' && this.objectCleavePointer) {
+        this.objectCleavePointer.altKey = false;
+        this.refreshObjectCleave();
+      }
       // Shift released mid Move-gizmo drag: re-snap without
       // alignment (grid/free fallback) under the stationary
       // cursor, exactly as pressing it re-snaps with alignment.
@@ -264,6 +277,14 @@ export class Controller {
     // Losing focus mid-Space-drag must not leave pan stuck on.
     window.addEventListener('blur', () => {
       this.spaceDown = false;
+      if (this.cleavePointer?.altKey) {
+        this.cleavePointer.altKey = false;
+        this.refreshFaceCleaveOverlay();
+      }
+      if (this.objectCleavePointer?.altKey) {
+        this.objectCleavePointer.altKey = false;
+        this.refreshObjectCleave();
+      }
       this.refreshGizmoShiftSnap(false);
       this.refreshPivotShiftSnap(false);
     });
@@ -641,12 +662,100 @@ export class Controller {
     return candidates;
   }
 
+  // Every pickable object's edges projected into this pane, for
+  // Alt edge-intersection snap: any two edges crossing on screen
+  // count, selected or not (reference planes have no mesh edges
+  // and never take part). Cached per camera/render mode; scene,
+  // selection and mode changes invalidate it (constructor).
+  cleaveProjectedEdges() {
+    const key = JSON.stringify([
+      this.view.renderMode, this.rig.view,
+      this.rig.center.toArray(), this.rig.frustumHeight,
+      this.rig.aspect, this.view.width, this.view.height,
+    ]);
+    if (this.cleaveEdgesCache?.key === key) {
+      return this.cleaveEdgesCache.edges;
+    }
+    const edges = [];
+    for (const nodeId of this.view.pickableObjectIds()) {
+      const node = this.store.scene.nodes[nodeId];
+      const verts = this.view.worldVertices(nodeId);
+      const screen = verts.map((point) => this.view.project(point));
+      for (const [a, b] of edgesOf(node.mesh)) {
+        if (screen[a].behind || screen[b].behind) continue;
+        edges.push({
+          nodeId,
+          a,
+          b,
+          ax: screen[a].x,
+          ay: screen[a].y,
+          bx: screen[b].x,
+          by: screen[b].y,
+          worldA: verts[a],
+          worldB: verts[b],
+        });
+      }
+    }
+    this.cleaveEdgesCache = { key, edges };
+    return edges;
+  }
+
+  // Nearest projected edge intersection to a pane pixel (Alt
+  // held, ortho panes only), or null. Occlusion-consistent like
+  // picking: in Solids/Rendered the crossing point must be
+  // directly visible along BOTH edges (a back edge hidden behind
+  // the solid isn't drawn there, so its crossing isn't either);
+  // Wireframe crosses through everything. `primaryEdges` (a Set
+  // of 'nodeId:a:b' keys, either order) restricts crossings to
+  // those involving a primary edge — the armed face's edges in
+  // Face mode — and orients the result primary-first.
+  cleaveIntersection(px, py, primaryEdges = null) {
+    if (!this.rig.isOrtho) return null;
+    let edges = this.cleaveProjectedEdges();
+    if (primaryEdges) {
+      edges = edges.map((edge) => ({
+        ...edge,
+        primary: primaryEdges.has(`${edge.nodeId}:${edge.a}:${edge.b}`)
+          || primaryEdges.has(`${edge.nodeId}:${edge.b}:${edge.a}`),
+      }));
+    }
+    return nearestEdgeIntersection2D(px, py, edges, {
+      accept: (hit) => {
+        const onEdge = hit.edge.worldA.clone()
+          .lerp(hit.edge.worldB, hit.t);
+        const onOther = hit.otherEdge.worldA.clone()
+          .lerp(hit.otherEdge.worldB, hit.u);
+        return this.view.isPointVisible(onEdge, hit.edge.nodeId)
+          && this.view.isPointVisible(onOther, hit.otherEdge.nodeId);
+      },
+    });
+  }
+
   // One snapped object-cleave endpoint for a pane pixel:
-  // vertex (14px) > edge midpoint (12px) > Shift alignment >
-  // grid > free (resolveObjectCleaveEndpoint). No Shift needed
-  // for vertex/midpoint snap any more.
-  objectCleaveEndpoint(px, py, shiftKey) {
+  // Alt edge intersection > vertex (14px) > edge midpoint
+  // (12px) > Shift alignment > grid > free
+  // (resolveObjectCleaveEndpoint). No Shift needed for
+  // vertex/midpoint snap any more.
+  objectCleaveEndpoint(px, py, shiftKey, altKey = false) {
     const { store } = this;
+    let intersection = null;
+    if (altKey) {
+      const hit = this.cleaveIntersection(px, py);
+      if (hit) {
+        intersection = {
+          x: hit.x,
+          y: hit.y,
+          dist: hit.dist,
+          // The cleave plane contains the view direction, so
+          // only the in-plane coordinates matter: the view-plane
+          // point at the crossing pixel is exact.
+          world: this.viewPlanePoint(hit.x, hit.y),
+          edges: [hit.edge, hit.otherEdge].map((edge) => ({
+            nodeId: edge.nodeId, a: edge.a, b: edge.b,
+          })),
+        };
+      }
+    }
     return resolveObjectCleaveEndpoint(this.viewPlanePoint(px, py), {
       px,
       py,
@@ -655,6 +764,8 @@ export class Controller {
       cell: store.grid.cell,
       gridSnap: store.grid.snap,
       shiftKey,
+      altKey,
+      intersection,
     });
   }
 
@@ -666,9 +777,9 @@ export class Controller {
 
   // Hover preview: one dot where the cleave would begin, snapped
   // live under the cursor, published for every pane.
-  publishObjectCleavePreview(px, py, shiftKey) {
-    this.objectCleavePointer = { px, py, shiftKey };
-    const endpoint = this.objectCleaveEndpoint(px, py, shiftKey);
+  publishObjectCleavePreview(px, py, shiftKey, altKey = false) {
+    this.objectCleavePointer = { px, py, shiftKey, altKey };
+    const endpoint = this.objectCleaveEndpoint(px, py, shiftKey, altKey);
     this.store.setCleaveObjectPreview(endpoint);
     this.updateObjectCleaveStatus(endpoint);
     this.renderObjectCleaveOverlay();
@@ -682,10 +793,10 @@ export class Controller {
     const { drag, store } = this;
     if (drag?.type !== 'cleave' || !store.cleaveArmed) return;
     drag.startEndpoint = this.objectCleaveEndpoint(
-      drag.startPx, drag.startPy, drag.shiftKey,
+      drag.startPx, drag.startPy, drag.shiftKey, drag.altKey,
     );
     drag.endEndpoint = this.objectCleaveEndpoint(
-      drag.px, drag.py, drag.shiftKey,
+      drag.px, drag.py, drag.shiftKey, drag.altKey,
     );
     this.store.setCleaveObjectDrag({
       start: drag.startEndpoint, end: drag.endEndpoint,
@@ -704,10 +815,12 @@ export class Controller {
     if (this.drag?.type === 'cleave') {
       this.drag.shiftKey = this.objectCleavePointer?.shiftKey
         ?? this.drag.shiftKey;
+      this.drag.altKey = this.objectCleavePointer?.altKey
+        ?? this.drag.altKey;
       this.publishObjectCleaveDrag();
     } else if (this.objectCleavePointer && this.rig.isOrtho) {
-      const { px, py, shiftKey } = this.objectCleavePointer;
-      this.publishObjectCleavePreview(px, py, shiftKey);
+      const { px, py, shiftKey, altKey } = this.objectCleavePointer;
+      this.publishObjectCleavePreview(px, py, shiftKey, altKey);
     } else {
       this.renderObjectCleaveOverlay();
     }
@@ -754,7 +867,8 @@ export class Controller {
       el.setAttribute('class',
         `cleave-point ${role} cleave-snap-${kind}`
         + (point.occluded ? ' cleave-occluded' : ''));
-      el.setAttribute('r', kind === 'vertex' || kind === 'midpoint' ? '6.5' : '5.5');
+      el.setAttribute('r', kind === 'intersection' ? '7.5'
+        : (kind === 'vertex' || kind === 'midpoint' ? '6.5' : '5.5'));
       el.setAttribute('cx', point.x);
       el.setAttribute('cy', point.y);
     });
@@ -803,19 +917,56 @@ export class Controller {
   // ghost is near it; Shift snaps to an existing corner when near
   // one, else alignment-snaps so one coordinate matches a vertex
   // on another edge (view-plane axes in ortho, any axis in
-  // Perspective), with guide + status from the snap. Priority
-  // (resolveFaceCleaveSnap): Shift corner/alignment, then
-  // midpoint, then grid.
-  faceCleaveGhost(px, py, shiftKey) {
+  // Perspective), with guide + status from the snap. Alt (ortho
+  // panes) snaps to where another visible edge crosses a face
+  // edge on screen, re-aiming the ghost at that face edge.
+  // Priority (resolveFaceCleaveSnap): Alt intersection, then
+  // Shift corner/alignment, then midpoint, then grid.
+  faceCleaveGhost(px, py, shiftKey, altKey = false) {
     const { store } = this;
     const target = store.cleaveFaceTarget;
     if (!target) return null;
-    const hit = this.view.faceCleavePoint(px, py, target.nodeId, target.index);
+    let hit = this.view.faceCleavePoint(px, py, target.nodeId, target.index);
+    let intersectionSnap = null;
+    if (altKey && this.rig.isOrtho) {
+      const ring = store.scene.nodes[target.nodeId]
+        ?.mesh?.faces?.[target.index] ?? [];
+      const primaryEdges = new Set(ring.map((a, i) => (
+        `${target.nodeId}:${a}:${ring[(i + 1) % ring.length]}`
+      )));
+      const crossing = this.cleaveIntersection(px, py, primaryEdges);
+      if (crossing) {
+        const edge = crossing.edge; // primary-first
+        hit = {
+          a: edge.a,
+          b: edge.b,
+          t: crossing.t,
+          ax: edge.ax,
+          ay: edge.ay,
+          bx: edge.bx,
+          by: edge.by,
+          worldA: edge.worldA,
+          worldB: edge.worldB,
+          vertices: hit?.vertices ?? [],
+        };
+        intersectionSnap = {
+          t: crossing.t,
+          dist: crossing.dist,
+          x: crossing.x,
+          y: crossing.y,
+          otherEdge: {
+            nodeId: crossing.otherEdge.nodeId,
+            a: crossing.otherEdge.a,
+            b: crossing.otherEdge.b,
+          },
+        };
+      }
+    }
     if (!hit) return null;
     const a = hit.worldA.toArray();
     const b = hit.worldB.toArray();
     let alignmentSnap = null;
-    if (shiftKey) {
+    if (shiftKey && !intersectionSnap) {
       const corner = Math.hypot(px - hit.ax, py - hit.ay) <= 24
         || Math.hypot(px - hit.bx, py - hit.by) <= 24;
       if (!corner) {
@@ -854,6 +1005,8 @@ export class Controller {
       cell: store.grid.cell,
       gridSnap: store.grid.snap,
       shiftKey,
+      altKey,
+      intersectionSnap,
       alignmentSnap,
     });
     const world = hit.worldA.clone().lerp(hit.worldB, t);
@@ -874,7 +1027,10 @@ export class Controller {
 
   updateCleaveSnapStatus(ghost) {
     const { store } = this;
-    if (ghost?.snap?.kind === 'midpoint') {
+    if (ghost?.snap?.kind === 'intersection') {
+      const text = 'Snap edge intersection';
+      if (store.status !== text) store.setStatus(text);
+    } else if (ghost?.snap?.kind === 'midpoint') {
       if (store.status !== 'Snap midpoint') store.setStatus('Snap midpoint');
     } else if (ghost?.snap?.kind === 'alignment') {
       const axis = 'XYZ'[ghost.snap.axis];
@@ -933,16 +1089,21 @@ export class Controller {
       el.setAttribute('cx', point.x);
       el.setAttribute('cy', point.y);
     };
-    // Midpoint-snapped points get a distinct marker (solid,
-    // bright ring) in every pane, ghost and placed alike.
+    // Midpoint- and intersection-snapped points get distinct
+    // markers (solid, bright ring) in every pane, ghost and
+    // placed alike.
     const placedMid = store.cleavePoint?.midpoint;
+    const placedCross = store.cleavePoint?.intersection;
     const ghostMid = store.cleaveGhost?.snap?.kind === 'midpoint';
+    const ghostCross = store.cleaveGhost?.snap?.kind === 'intersection';
     show(placedEl, placed,
-      `cleave-point cleave-placed${placedMid ? ' cleave-midpoint' : ''}`,
-      placedMid ? 6.5 : 5.5);
+      `cleave-point cleave-placed${placedMid ? ' cleave-midpoint' : ''}`
+      + `${placedCross ? ' cleave-intersection' : ''}`,
+      placedCross ? 7.5 : (placedMid ? 6.5 : 5.5));
     show(ghostEl, ghost,
-      `cleave-point cleave-ghost${ghostMid ? ' cleave-midpoint' : ''}`,
-      ghostMid ? 8 : 7);
+      `cleave-point cleave-ghost${ghostMid ? ' cleave-midpoint' : ''}`
+      + `${ghostCross ? ' cleave-intersection' : ''}`,
+      ghostCross ? 8.5 : (ghostMid ? 8 : 7));
     if (placed && ghost) {
       this.cleaveLineEl.style.display = '';
       this.cleaveLineEl.setAttribute('class', 'cleave-line cleave-dotted');
@@ -988,8 +1149,10 @@ export class Controller {
       this.renderFaceCleaveOverlay();
       return;
     }
-    const { px, py, shiftKey } = this.cleavePointer;
-    this.publishFaceCleaveGhost(this.faceCleaveGhost(px, py, shiftKey));
+    const { px, py, shiftKey, altKey } = this.cleavePointer;
+    this.publishFaceCleaveGhost(
+      this.faceCleaveGhost(px, py, shiftKey, altKey),
+    );
   }
 
   // --- transform gizmo ----------------------------------------------------------
@@ -1486,7 +1649,12 @@ export class Controller {
     // Navigation: middle/right-drag or Space/Alt+left-drag. Ortho
     // panes pan; Perspective orbits, and Shift turns the same drag
     // into a pan (Shift+right/middle, Shift+Space/Alt+left).
-    const navigate = navigationDragType({
+    // Exception: while cleave is armed in an ortho pane, Alt+left
+    // is the edge-intersection snap, not a pan — Space/middle/
+    // right still navigate.
+    const cleaveAltSnap = this.store.cleaveArmed && this.rig.isOrtho
+      && event.button === 0 && event.altKey && !this.spaceDown;
+    const navigate = cleaveAltSnap ? null : navigationDragType({
       isOrtho: this.rig.isOrtho,
       button: event.button,
       shiftKey: event.shiftKey,
@@ -1590,8 +1758,12 @@ export class Controller {
     if (this.store.cleaveArmed) {
       const { px, py } = this.view.ndcFromEvent(event);
       if (this.store.mode === 'face') {
-        this.cleavePointer = { px, py, shiftKey: event.shiftKey };
-        const ghost = this.faceCleaveGhost(px, py, event.shiftKey);
+        this.cleavePointer = {
+          px, py, shiftKey: event.shiftKey, altKey: event.altKey,
+        };
+        const ghost = this.faceCleaveGhost(
+          px, py, event.shiftKey, event.altKey,
+        );
         if (!ghost) {
           this.publishFaceCleaveGhost(null);
           this.store.setStatus('Cleave: no visible edge of the face here');
@@ -1615,7 +1787,9 @@ export class Controller {
         this.store.setStatus('Cleave needs an orthographic view');
         return;
       }
-      this.objectCleavePointer = { px, py, shiftKey: event.shiftKey };
+      this.objectCleavePointer = {
+        px, py, shiftKey: event.shiftKey, altKey: event.altKey,
+      };
       this.store.setCleaveObjectPreview(null);
       this.drag = {
         type: 'cleave',
@@ -1624,6 +1798,7 @@ export class Controller {
         px,
         py,
         shiftKey: event.shiftKey,
+        altKey: event.altKey,
       };
       // Start dot (snapped) + end dot under the cursor, in
       // every pane, from the first press.
@@ -1946,15 +2121,17 @@ export class Controller {
         this.el.style.cursor = 'crosshair';
         if (store.mode === 'face') {
           const { px, py } = this.view.ndcFromEvent(event);
-          this.cleavePointer = { px, py, shiftKey: event.shiftKey };
+          this.cleavePointer = {
+            px, py, shiftKey: event.shiftKey, altKey: event.altKey,
+          };
           this.publishFaceCleaveGhost(
-            this.faceCleaveGhost(px, py, event.shiftKey),
+            this.faceCleaveGhost(px, py, event.shiftKey, event.altKey),
           );
         } else if (store.mode === 'object' && this.rig.isOrtho) {
           // Hover dot: where the cleave would begin, snapped to
           // a vertex / edge midpoint / grid under the cursor.
           const { px, py } = this.view.ndcFromEvent(event);
-          this.publishObjectCleavePreview(px, py, event.shiftKey);
+          this.publishObjectCleavePreview(px, py, event.shiftKey, event.altKey);
         }
         return;
       }
@@ -1977,7 +2154,10 @@ export class Controller {
       drag.px = px;
       drag.py = py;
       drag.shiftKey = event.shiftKey;
-      this.objectCleavePointer = { px, py, shiftKey: event.shiftKey };
+      drag.altKey = event.altKey;
+      this.objectCleavePointer = {
+        px, py, shiftKey: event.shiftKey, altKey: event.altKey,
+      };
       this.publishObjectCleaveDrag();
       return;
     }
@@ -2139,13 +2319,14 @@ export class Controller {
       return;
     }
     if (drag?.type === 'cleave') {
-      // Final re-snap at the release pixel/Shift state, then cut
-      // through exactly the snapped start/end dots shown.
+      // Final re-snap at the release pixel/Shift/Alt state, then
+      // cut through exactly the snapped start/end dots shown.
       if (event) {
         const { px, py } = this.view.ndcFromEvent(event);
         drag.px = px;
         drag.py = py;
         drag.shiftKey = event.shiftKey;
+        drag.altKey = event.altKey;
       }
       this.publishObjectCleaveDrag();
       const { startEndpoint, endEndpoint } = drag;
@@ -2237,6 +2418,20 @@ export class Controller {
     }
     if (event.key === 'Shift' && this.objectCleavePointer) {
       this.objectCleavePointer.shiftKey = true;
+      this.refreshObjectCleave();
+      return;
+    }
+    // Alt toggles edge-intersection snap live under a stationary
+    // cursor (hover or mid object-cleave drag), like Shift.
+    if (event.key === 'Alt' && this.cleavePointer) {
+      event.preventDefault();
+      this.cleavePointer.altKey = true;
+      this.refreshFaceCleaveOverlay();
+      return;
+    }
+    if (event.key === 'Alt' && this.objectCleavePointer) {
+      event.preventDefault();
+      this.objectCleavePointer.altKey = true;
       this.refreshObjectCleave();
       return;
     }

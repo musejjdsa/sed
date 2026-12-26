@@ -216,7 +216,9 @@ right panel moves to a strip along the bottom so the panes keep usable
 width.
 
 Navigation per pane: mouse wheel zooms (to the cursor in ortho views).
-Ortho panes pan with middle/right-drag or Space/Alt-drag. In
+Ortho panes pan with middle/right-drag or Space/Alt-drag (while
+cleave is armed, Alt+left-drag is cleave's edge-intersection snap
+instead). In
 Perspective those drags orbit; hold Shift with any of them
 (Shift+right/middle-drag, Shift+Space/Alt-drag) to pan instead.
 `F`, View > Frame Selection and the pane frame button fit the
@@ -380,7 +382,10 @@ to an existing corner (diagonal corner-to-corner cleaves), or —
 away from corners — to alignment-snap: the new vertex takes the X
 or Y (view-plane axes; any axis in Perspective) of a vertex on
 another edge, with a cyan guide to that vertex and a status readout
-(`Snap Y = 1 (vertex 7)`). Both points on one edge refuses
+(`Snap Y = 1 (vertex 7)`). Hold Alt in an ortho pane to snap to
+where another visible edge crosses a face edge on screen
+(`Snap edge intersection`, magenta marker) — Alt wins over every
+other snap while held. Both points on one edge refuses
 and keeps the first point placed. Works in the Perspective pane too.
 In Object mode cleave is JED's sector cleave: drag a straight line in
 an orthographic pane and each selected object is cut into two objects
@@ -397,6 +402,15 @@ grid snap (hollow dot); the status bar names the snap
 (`Snap vertex 6 of Box A`, `Snap midpoint of edge 6–7 of Box A`).
 Hold Shift for alignment snap below those: one endpoint coordinate
 takes a vertex's matching X/Y/Z, with a cyan guide to that vertex.
+Hold Alt to snap an endpoint to the nearest projected intersection
+of two visible edges in the pane (magenta dot, `Snap edge
+intersection`), overriding vertex/midpoint/alignment/grid while
+held; pressing or releasing Alt mid-drag re-snaps live, and
+Alt+left-drag cleaves instead of panning while the tool is armed
+(Space/middle/right-drag still pan). Crossings follow the pane's
+occlusion rules — Solids/Rendered only where both edges are
+directly visible, Wireframe through everything — and meetings at
+a shared vertex stay vertex snap, not intersection snap.
 Release cuts through exactly the snapped dots shown. Escape or
 right-click cancels. Object
 halves are polygon-clipped against the plane, so untouched faces

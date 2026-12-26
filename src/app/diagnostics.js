@@ -87,6 +87,8 @@ export const describeCleaveEndpoint = (endpoint) => {
     case 'midpoint':
       return `midpoint snap: ${snap.label
         ?? `midpoint of edge ${snap.edge?.join('–')}`} at ${where}`;
+    case 'intersection':
+      return `edge intersection snap at ${where}`;
     case 'alignment':
       return `alignment snap: ${'XYZ'[snap.axis] ?? '?'} = `
         + `${fmtNumber(snap.value)} (${snap.label ?? 'vertex'}) at ${where}`;

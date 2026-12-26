@@ -772,8 +772,18 @@ view-pane {
         stroke-dasharray: none;
       }
 
+      /* Alt edge-intersection snap (ghost or placed): solid
+         magenta, white ring, larger — distinct from midpoint
+         green and alignment cyan. */
+      &.cleave-intersection {
+        fill: #ff4dd8;
+        stroke: #fff;
+        stroke-dasharray: none;
+      }
+
       /* Object-cleave endpoint dots, by snap kind: vertex solid
-         accent, midpoint solid green, alignment cyan, grid/free
+         accent, midpoint solid green, intersection solid magenta,
+         alignment cyan, grid/free
          hollow. Start dot gets a white ring so begin vs end
          reads at a glance. */
       &.cleave-snap-vertex {
@@ -783,6 +793,11 @@ view-pane {
 
       &.cleave-snap-midpoint {
         fill: #2ee66b;
+        stroke: #fff;
+      }
+
+      &.cleave-snap-intersection {
+        fill: #ff4dd8;
         stroke: #fff;
       }
 
