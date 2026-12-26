@@ -7,7 +7,7 @@ perspective camera. Editable mesh topology (shared vertices + polygon
 faces), grid snapping, face split/extrude/inset, grouping, rotation,
 per-pane Rendered/Solids/Wireframe rendering, mask objects (boolean
 difference in Rendered panes), a material library (per-object and
-per-face assignment), and reference image planes.
+per-face assignment), and reference image planes (inspector crop preview with Apply/Reset Crop).
 
 No build step. Modern JavaScript ES modules, custom web elements, native
 CSS nesting with custom properties. Three.js is pinned via an import map
@@ -59,7 +59,7 @@ src/app/
   autosave.js               scene autosave to localStorage (tested)
   diagnostics.js            action log ring buffer + formatting (tested)
   controller.js             per-pane pointer/keyboard: picking, dragging
-  reference-image.js        load/downscale reference image files
+  reference-image.js        load/downscale reference images, bake crop
 src/view/
   layout.js                 pure 4-pane layout/separator math (tested)
   render-modes.js           per-pane Rendered/Solids/Wireframe (tested)

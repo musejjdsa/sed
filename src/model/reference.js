@@ -49,6 +49,9 @@ export const REFERENCE_DEFAULTS = {
   visible: true,
   flipH: false,
   flipV: false,
+  // Pending crop in display fractions {left, top, right, bottom}
+  // (as seen on the plane, flips included), or null = uncropped.
+  crop: null,
   // Baked plane transform (Apply Transforms): the image quad's
   // offset/orientation inside the node, so applying the node's
   // position/rotation can reset those to zero while the plane
@@ -78,6 +81,7 @@ export const normalizeReference = (node) => {
   normalizeNodeVisibility(node);
   node.flipH = node.flipH === true;
   node.flipV = node.flipV === true;
+  node.crop = normalizeCrop(node.crop);
   if (typeof node.image !== 'string') node.image = '';
   if (!Array.isArray(node.position)) node.position = [0, 0, 0];
   if (!Array.isArray(node.rotationDeg)) node.rotationDeg = [0, 0, 0];
@@ -92,6 +96,94 @@ export const normalizeReference = (node) => {
 // Height is always derived from width + aspect, never stored.
 export const referenceHeight = (node) => node.width / node.aspect;
 
+// --- crop -------------------------------------------------------------------
+// A pending crop is {left, top, right, bottom} in display fractions
+// of the full image (0..1, top measured from the top, flips already
+// accounted for — it is the rectangle the user sees/drags). The
+// plane shrinks to that sub-rectangle at the same scale/position it
+// occupied, so Apply Crop (bake pixels, clear crop) is appearance-
+// identical. Full-frame/invalid crops normalize to null (uncropped).
+export const MIN_CROP_FRACTION = 0.01;
+
+export const normalizeCrop = (crop) => {
+  if (!crop || typeof crop !== 'object') return null;
+  const values = ['left', 'top', 'right', 'bottom'].map((k) => crop[k]);
+  if (!values.every(Number.isFinite)) return null;
+  let [left, top, right, bottom] = values.map((v) => clamp(v, 0, 1));
+  if (right - left < MIN_CROP_FRACTION) {
+    const mid = clamp((left + right) / 2, MIN_CROP_FRACTION / 2, 1 - MIN_CROP_FRACTION / 2);
+    left = mid - MIN_CROP_FRACTION / 2; right = mid + MIN_CROP_FRACTION / 2;
+  }
+  if (bottom - top < MIN_CROP_FRACTION) {
+    const mid = clamp((top + bottom) / 2, MIN_CROP_FRACTION / 2, 1 - MIN_CROP_FRACTION / 2);
+    top = mid - MIN_CROP_FRACTION / 2; bottom = mid + MIN_CROP_FRACTION / 2;
+  }
+  if (left <= 0 && top <= 0 && right >= 1 && bottom >= 1) return null;
+  return { left, top, right, bottom };
+};
+
+export const referenceCrop = (node) => normalizeCrop(node?.crop);
+
+// Displayed quad size + centre offset (quad-local metres) after crop.
+export const referenceDisplaySize = (node) => {
+  const width = Math.abs(node?.width ?? 0);
+  const height = Math.abs(referenceHeight(node) || 0);
+  const crop = referenceCrop(node);
+  if (!crop) return { width, height, offsetX: 0, offsetY: 0, crop: null };
+  return {
+    width: width * (crop.right - crop.left),
+    height: height * (crop.bottom - crop.top),
+    offsetX: ((crop.left + crop.right) / 2 - 0.5) * width,
+    offsetY: (0.5 - (crop.top + crop.bottom) / 2) * height,
+    crop,
+  };
+};
+
+// Texture UV for a quad corner (u,v in 0..1, v from bottom),
+// honouring crop (display fractions) and flips.
+export const referenceUV = (node, u, v) => {
+  const crop = referenceCrop(node);
+  const displayU = crop ? crop.left + u * (crop.right - crop.left) : u;
+  const displayV = crop ? (1 - crop.bottom) + v * (crop.bottom - crop.top) : v;
+  return [
+    node?.flipH ? 1 - displayU : displayU,
+    node?.flipV ? 1 - displayV : displayV,
+  ];
+};
+
+// Source-pixel rectangle for baking a crop: display fractions map
+// back through the flips into image coordinates.
+export const cropSourceRect = (crop, flipH, flipV, widthPx, heightPx) => {
+  const c = normalizeCrop(crop);
+  if (!c) return { x: 0, y: 0, width: widthPx, height: heightPx };
+  const left = flipH ? 1 - c.right : c.left;
+  const top = flipV ? 1 - c.bottom : c.top;
+  const x = Math.round(left * widthPx);
+  const y = Math.round(top * heightPx);
+  return {
+    x, y,
+    width: Math.max(1, Math.round((c.right - c.left) * widthPx)),
+    height: Math.max(1, Math.round((c.bottom - c.top) * heightPx)),
+  };
+};
+
+// Node fields after Apply Crop: new width/aspect for the cropped
+// image and a bakedPosition shifted to the cropped quad's centre,
+// so world appearance is unchanged and crop clears to uncropped.
+export const appliedCropFields = (node, aspect) => {
+  const display = referenceDisplaySize(node);
+  const rotation = compose([0, 0, 0], node?.bakedRotationDeg ?? [0, 0, 0]);
+  const offset = transformPoint(rotation, [display.offsetX, display.offsetY, 0]);
+  const baked = node?.bakedPosition ?? [0, 0, 0];
+  return {
+    width: display.width,
+    aspect: Number.isFinite(aspect) && aspect > 0
+      ? aspect : display.width / display.height,
+    bakedPosition: baked.map((value, axis) => value + offset[axis]),
+    crop: null,
+  };
+};
+
 // The image quad's transform inside the node (identity unless
 // Apply Transforms baked the node's position/rotation into it).
 export const referencePlaneMatrix = (node) => compose(
@@ -103,18 +195,24 @@ export const referencePlaneMatrix = (node) => compose(
 // counter-clockwise from bottom-left as seen from the front.
 export const referenceCorners = (node) => {
   const matrix = referencePlaneMatrix(node);
-  const halfWidth = Math.abs(node?.width ?? 0) / 2;
-  const halfHeight = Math.abs(referenceHeight(node) || 0) / 2;
+  const display = referenceDisplaySize(node);
+  const halfWidth = display.width / 2;
+  const halfHeight = display.height / 2;
   return [
     [-halfWidth, -halfHeight], [halfWidth, -halfHeight],
     [halfWidth, halfHeight], [-halfWidth, halfHeight],
-  ].map(([x, y]) => transformPoint(matrix, [x, y, 0]));
+  ].map(([x, y]) => transformPoint(
+    matrix, [x + display.offsetX, y + display.offsetY, 0],
+  ));
 };
 
-// Quad centre in node-local space (the baked offset).
-export const referenceCenter = (node) => transformPoint(
-  referencePlaneMatrix(node), [0, 0, 0],
-);
+// Quad centre in node-local space (baked offset + crop offset).
+export const referenceCenter = (node) => {
+  const display = referenceDisplaySize(node);
+  return transformPoint(
+    referencePlaneMatrix(node), [display.offsetX, display.offsetY, 0],
+  );
+};
 
 // Placement for a newly added plane: height = 90% of the active
 // pane's visible height (a margin so nothing clips at the pane

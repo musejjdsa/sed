@@ -65,3 +65,16 @@ approved to build until Sampson explicitly asks for that item.
 - Try-It Space Three.js loader deviation (classic r186 vs pinned 0.170.0);
   inlining pinned Three.js offered, pending Sampson's word.
 - Light theme menu item present but disabled per Sampson.
+
+## Reference crop + number scrub — done in v1.37.0
+- ~~Reference image crop: inspector preview rectangle (drag move /
+  corner resize + L/T/R/B % fields), plane renders the cropped
+  region in place; Reset Crop only while a crop is pending; Apply
+  Crop bakes via canvas (outside pixels dropped), width/aspect/
+  offset adjusted so world appearance is unchanged, crop cleared
+  (uncropped), one undo, diagnostics. Flips honoured; pending crop
+  persists in export/autosave.~~
+- ~~Number inputs: hover wheel (page scroll prevented, burst commits
+  once), click-drag scrub (Escape cancels, release commits once),
+  ArrowUp/Down step — metre fields 1m, Shift 10m; other fields
+  step / Shift 10x.~~

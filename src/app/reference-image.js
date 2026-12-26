@@ -6,6 +6,8 @@
 // — no needless re-encode quality loss. Downscaled images re-encode
 // as PNG (from PNG) or JPEG quality 0.9 (from JPEG).
 
+import { cropSourceRect } from '../model/reference.js';
+
 const MAX_DIMENSION = 2048;
 
 const readAsDataUrl = (file) => new Promise((resolve, reject) => {
@@ -39,4 +41,29 @@ export const loadReferenceImageFile = async (file) => {
     ? canvas.toDataURL('image/png')
     : canvas.toDataURL('image/jpeg', 0.9);
   return { image, aspect, widthPx: canvas.width, heightPx: canvas.height };
+};
+
+// Bake a pending crop: draw only the cropped source rectangle to a
+// new canvas, dropping every pixel outside it. `crop` is in display
+// fractions; flips map it back to image coordinates. Returns the
+// same shape as loadReferenceImageFile.
+export const cropReferenceImage = async (node) => {
+  const img = await loadImageElement(node.image);
+  const rect = cropSourceRect(
+    node.crop, node.flipH, node.flipV, img.naturalWidth, img.naturalHeight,
+  );
+  const canvas = document.createElement('canvas');
+  canvas.width = rect.width;
+  canvas.height = rect.height;
+  canvas.getContext('2d').drawImage(
+    img, rect.x, rect.y, rect.width, rect.height,
+    0, 0, rect.width, rect.height,
+  );
+  const image = node.image.startsWith('data:image/png')
+    ? canvas.toDataURL('image/png')
+    : canvas.toDataURL('image/jpeg', 0.9);
+  return {
+    image, aspect: rect.width / rect.height,
+    widthPx: rect.width, heightPx: rect.height,
+  };
 };

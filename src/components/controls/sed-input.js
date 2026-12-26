@@ -13,6 +13,10 @@
 import {
   SedControl, baseStyles, clamp, decimalsOf, emit, formatNumber,
 } from './base.js';
+import {
+  arrowStep, clampToRange, scrubValue, wheelNotches, wheelStep,
+} from './number-scrub.js';
+import { formatMetres, parseLengthToMetres } from '../../model/units.js';
 
 const styles = `
   ${baseStyles}
@@ -75,12 +79,18 @@ const styles = `
   .step:active { background: var(--sed-surface, #232b38); }
   .step + .step { border-top: 1px solid var(--sed-border, #333d4f); }
   .step svg { width: 8px; height: 5px; display: block; }
+  :host([type="number"]) .wrap, :host([unit="m"]) .wrap { cursor: ew-resize; }
+  :host([type="number"]) .field, :host([unit="m"]) .field { cursor: ew-resize; }
+  :host([scrubbing]) .wrap {
+    border-color: var(--sed-accent, #ffb454);
+    outline: 1px solid var(--sed-accent, #ffb454);
+  }
   .step path { fill: currentColor; }
 `;
 
 export class SedInput extends SedControl {
   static observedAttributes = [
-    ...SedControl.observedAttributes, 'value', 'type', 'min', 'max', 'step', 'placeholder',
+    ...SedControl.observedAttributes, 'value', 'type', 'min', 'max', 'step', 'placeholder', 'unit',
   ];
 
   constructor() {
@@ -143,6 +153,16 @@ export class SedInput extends SedControl {
         if (!this.disabled) this.stepBy(Number(stepEl.dataset.step));
       });
     });
+    // Hover wheel + click-drag scrub (numeric/metre fields). Wheel
+    // never scrolls the page; a burst commits once (debounced) so
+    // it is one undo step. Drag past 4px scrubs; a plain click
+    // still places the caret. Escape cancels a scrub.
+    this._wheelRemainder = 0;
+    this._wheelTimer = null;
+    this.addEventListener('wheel', (event) => this.onWheel(event),
+      { passive: false });
+    this.shadowRoot.querySelector('.wrap')
+      .addEventListener('pointerdown', (event) => this.onScrubDown(event));
     this.addEventListener('click', (event) => {
       if (this.isHostActivation(event) && !this.disabled) this.focus();
     });
@@ -172,6 +192,112 @@ export class SedInput extends SedControl {
   }
 
   get valueAsNumber() { return Number.parseFloat(this.value); }
+
+  get isMetre() { return this.getAttribute('unit') === 'm'; }
+  get isNumeric() { return this.type === 'number' || this.isMetre; }
+
+  numericValue() {
+    if (this.isMetre) return parseLengthToMetres(this.value);
+    const value = this.valueAsNumber;
+    return Number.isFinite(value) ? value : null;
+  }
+
+  formatNumeric(value) {
+    if (this.isMetre) return formatMetres(value);
+    const decimals = Math.max(
+      decimalsOf(this.getAttribute('step') ?? '1'),
+      decimalsOf(this.value || '0'),
+    );
+    return formatNumber(value, decimals);
+  }
+
+  // Set from scrub/wheel/arrow without touching _committed, so the
+  // eventual change event still fires exactly once.
+  setNumericValue(value) {
+    const next = clampToRange(value, this.min, this.max);
+    this._field.textContent = this.formatNumeric(next);
+    this.setFormValue(this.value);
+    this.syncAria();
+    emit(this, 'input', { value: this.value });
+    return next;
+  }
+
+  commitNumeric() {
+    if (this.value === this._committed) return;
+    this._committed = this.value;
+    emit(this, 'change', { value: this.value });
+  }
+
+  onWheel(event) {
+    if (!this.isNumeric || this.disabled) return;
+    event.preventDefault();
+    const { notches, remainder } = wheelNotches(
+      this._wheelRemainder, event.deltaY,
+    );
+    this._wheelRemainder = remainder;
+    if (!notches) return;
+    const current = this.numericValue() ?? 0;
+    this.setNumericValue(current + notches * wheelStep({
+      metre: this.isMetre, step: this.step, shift: event.shiftKey,
+    }));
+    clearTimeout(this._wheelTimer);
+    this._wheelTimer = setTimeout(() => this.commitNumeric(), 350);
+  }
+
+  onScrubDown(event) {
+    if (!this.isNumeric || this.disabled || event.button !== 0) return;
+    if (event.target.closest?.('.step')) return;
+    const startX = event.clientX;
+    const startValue = this.numericValue() ?? 0;
+    const startText = this.value;
+    let scrubbing = false;
+    const wrap = event.currentTarget;
+    const move = (moveEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (!scrubbing && Math.abs(dx) < 4) return;
+      if (!scrubbing) {
+        scrubbing = true;
+        this.setAttribute('scrubbing', '');
+        wrap.setPointerCapture?.(event.pointerId);
+        window.getSelection()?.removeAllRanges();
+      }
+      moveEvent.preventDefault();
+      this.setNumericValue(scrubValue(startValue, dx, {
+        metre: this.isMetre, step: this.step, shift: moveEvent.shiftKey,
+      }));
+    };
+    const cancel = () => {
+      cleanup();
+      this._field.textContent = startText;
+      this.setFormValue(this.value);
+      this.syncAria();
+      emit(this, 'input', { value: this.value });
+    };
+    const key = (keyEvent) => {
+      if (keyEvent.key === 'Escape' && scrubbing) {
+        keyEvent.preventDefault();
+        keyEvent.stopPropagation();
+        cancel();
+      }
+    };
+    const up = () => {
+      const wasScrubbing = scrubbing;
+      cleanup();
+      if (wasScrubbing) this.commitNumeric();
+    };
+    const cleanup = () => {
+      scrubbing = false;
+      this.removeAttribute('scrubbing');
+      wrap.removeEventListener('pointermove', move);
+      wrap.removeEventListener('pointerup', up);
+      wrap.removeEventListener('pointercancel', up);
+      document.removeEventListener('keydown', key, true);
+    };
+    wrap.addEventListener('pointermove', move);
+    wrap.addEventListener('pointerup', up);
+    wrap.addEventListener('pointercancel', up);
+    document.addEventListener('keydown', key, true);
+  }
 
   get min() { return this.numberAttr('min'); }
   set min(next) { this.setNumberAttr('min', next); }
@@ -206,7 +332,7 @@ export class SedInput extends SedControl {
   }
 
   syncType() {
-    const isNumber = this.type === 'number';
+    const isNumber = this.isNumeric;
     this._field.setAttribute('role', isNumber ? 'spinbutton' : 'textbox');
     this._field.setAttribute('inputmode', isNumber ? 'decimal' : 'text');
     this.syncAria();
@@ -225,13 +351,13 @@ export class SedInput extends SedControl {
   }
 
   syncAria() {
-    if (this.type !== 'number') return;
+    if (!this.isNumeric) return;
     const { min, max } = this;
     if (min !== null) this._field.setAttribute('aria-valuemin', String(min));
     else this._field.removeAttribute('aria-valuemin');
     if (max !== null) this._field.setAttribute('aria-valuemax', String(max));
     else this._field.removeAttribute('aria-valuemax');
-    const numeric = this.valueAsNumber;
+    const numeric = this.numericValue() ?? Number.NaN;
     if (Number.isFinite(numeric)) {
       this._field.setAttribute('aria-valuenow', String(numeric));
       this._field.removeAttribute('aria-invalid');
@@ -260,21 +386,15 @@ export class SedInput extends SedControl {
   }
 
   stepBy(direction, multiplier = 1) {
-    const step = this.step * direction * multiplier;
-    const current = Number.isFinite(this.valueAsNumber)
-      ? this.valueAsNumber
-      : Number.parseFloat(this._committed) || 0;
-    let next = current + step;
-    if (this.min !== null) next = Math.max(this.min, next);
-    if (this.max !== null) next = Math.min(this.max, next);
-    const decimals = Math.max(
-      decimalsOf(this.getAttribute('step') ?? '1'),
-      decimalsOf(this.value || '0'),
-    );
-    this.value = formatNumber(next, decimals);
-    this._committed = this.value;
-    emit(this, 'input', { value: this.value });
-    emit(this, 'change', { value: this.value });
+    const delta = direction * arrowStep({
+      metre: this.isMetre, step: this.step, shift: multiplier > 1,
+    }) * (multiplier > 1 ? 1 : multiplier);
+    const current = this.numericValue()
+      ?? (this.isMetre
+        ? parseLengthToMetres(this._committed) ?? 0
+        : Number.parseFloat(this._committed) || 0);
+    this.setNumericValue(current + delta);
+    this.commitNumeric();
   }
 
   onKeyDown(event) {
@@ -292,7 +412,7 @@ export class SedInput extends SedControl {
       this.blur();
       return;
     }
-    if (this.type !== 'number') return;
+    if (!this.isNumeric) return;
     if (key === 'ArrowUp' || key === 'ArrowDown') {
       event.preventDefault();
       event.stopPropagation();
@@ -301,8 +421,8 @@ export class SedInput extends SedControl {
     }
     // Keep the field numeric: block printable keys that cannot be
     // part of a number (editing/navigation/clipboard keys pass).
-    if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey
-      && !/[0-9eE.+-]/.test(key)) {
+    if (this.type === 'number' && key.length === 1 && !event.ctrlKey
+      && !event.metaKey && !event.altKey && !/[0-9eE.+-]/.test(key)) {
       event.preventDefault();
     }
   }

@@ -1787,6 +1787,7 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
         rotationDeg: [...source.rotationDeg],
         bakedPosition: [...(source.bakedPosition ?? [0, 0, 0])],
         bakedRotationDeg: [...(source.bakedRotationDeg ?? [0, 0, 0])],
+        crop: source.crop ? { ...source.crop } : null,
       };
     } else {
       let meshId = source.meshId;
@@ -2509,6 +2510,10 @@ const roundedNode = (node) => {
     copy.opacity = roundSerialized(node.opacity);
     copy.bakedPosition = roundVec3(node.bakedPosition ?? [0, 0, 0]);
     copy.bakedRotationDeg = roundVec3(node.bakedRotationDeg ?? [0, 0, 0]);
+    copy.crop = node.crop
+      ? Object.fromEntries(Object.entries(node.crop)
+        .map(([key, value]) => [key, roundSerialized(value)]))
+      : null;
   }
   return copy;
 };
