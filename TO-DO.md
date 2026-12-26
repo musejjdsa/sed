@@ -177,3 +177,12 @@ approved to build until Sampson explicitly asks for that item.
   untouched, groups/reference planes included, parent-adjusted,
   one undo, diagnostics, perspective/<3/element/ancestor/locked
   refusals with reasons.~~
+
+## Edge align semantics — done in v1.44.1
+- ~~Align Left/Right/Bottom/Top move almost every selected item
+  to the extreme item's screen edge in the active ortho view;
+  the extreme item(s) stay. Center in View / Center
+  Horizontally / Vertically keep the active-moves-to-references
+  semantics. 2+ items, groups/reference planes, parent-adjusted,
+  one undo, diagnostics, perspective/<2/element/ancestor/locked
+  refusals with reasons.~~

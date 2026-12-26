@@ -11,11 +11,12 @@
 const item = (id, label, extra = {}) => ({ id, label, ...extra });
 const sep = () => ({ separator: true });
 
-// Align / Center in the active ortho view: the active
-// (last-selected) node moves to the other selected nodes'
-// combined bbox; references never move, depth untouched. Edge
-// labels are screen edges in the current view. Shared by the
-// Edit and Model menus (same action ids).
+// Align / Center in the active ortho view. Center items move
+// only the active (last-selected) node to the other selected
+// nodes' combined bbox (references never move); edge items
+// (Left/Right/Bottom/Top) move almost every selected item to
+// the extreme item's screen edge, which stays. Depth is always
+// untouched. Shared by the Edit and Model menus (same ids).
 const alignSubmenu = (state) => item('align', 'Align', {
   disabled: !state.canAlign,
   submenu: [

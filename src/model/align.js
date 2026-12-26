@@ -1,10 +1,16 @@
 // Align / Center / Distribute in the current orthographic view.
 //
-// The active (last-selected) node is the only thing that moves;
-// every other selected node is a stationary reference and their
-// combined world bounding box is the target. Alignment happens
-// only on the two world axes spanning the view plane — the depth
-// axis is never touched.
+// Two alignment semantics share the submenu:
+// - Center in View and Center Horizontally/Vertically: the
+//   active (last-selected) node is the only thing that moves;
+//   every other selected node is a stationary reference and
+//   their combined world bounding box is the target.
+// - Align Left/Right/Bottom/Top (edge alignment): almost every
+//   selected item moves so all share the extreme item's screen
+//   edge; the extreme item(s) — leftmost, rightmost, bottommost
+//   or topmost — stay exactly where they are.
+// Alignment happens only on the two world axes spanning the view
+// plane — the depth axis is never touched.
 //
 // Edges are screen edges, matching src/view/cameras.js VIEW_DEFS:
 // each view axis carries the sign of screen-right / screen-up in
@@ -47,11 +53,124 @@ const screenEdges = (bounds, { axis, sign }) => {
   return { min, center: (min + max) / 2, max };
 };
 
-// Plan an alignment without mutating the scene. `selectedIds` is
+const EDGE_ALIGNMENTS = new Set([
+  'horizontal-min', 'horizontal-max',
+  'vertical-min', 'vertical-max',
+]);
+
+export const isEdgeAlignment = (alignment) => EDGE_ALIGNMENTS.has(alignment);
+
+// An ancestor plus its descendant would move the descendant twice
+// (once with the ancestor, once on its own), so multi-item
+// operations refuse before the normalizer silently drops the
+// descendant. Returns a refusal plan or null.
+const nestedSelectionRefusal = (scene, selectedIds, verb) => {
+  const rawIds = [...new Set(selectedIds ?? [])]
+    .filter((id) => scene.nodes[id]);
+  for (const id of rawIds) {
+    const subtree = new Set(descendantsOf(scene, id));
+    const nested = rawIds.find((other) => other !== id && subtree.has(other));
+    if (nested) {
+      return {
+        ok: false,
+        reason: `${scene.nodes[id].name} contains `
+          + `${scene.nodes[nested].name} — ${verb} separate items`,
+      };
+    }
+  }
+  return null;
+};
+
+// Plan an edge alignment (Left/Right/Bottom/Top): every selected
+// item moves on the one screen axis so its matching bbox edge
+// lands on the extreme item's edge; item(s) already at the
+// extreme carry zero deltas and are never touched. There is no
+// active/reference split. Returns { ok:false, reason } or
+// { ok:true, changed, mode:'edge', view, alignment, moves,
+// extremeIds, targetEdge } where moves follows selection order
+// and each entry is { id, delta, extreme, from, to, bounds }
+// with from/to the screen-axis edge before/after.
+const planEdgeAlignInView = (scene, selectedIds, view, alignment) => {
+  const nested = nestedSelectionRefusal(scene, selectedIds, 'align');
+  if (nested) return nested;
+  const ids = normalizeNodeSelection(scene, selectedIds);
+  if (ids.length < 2) {
+    return {
+      ok: false,
+      reason: 'select at least two items to align to the '
+        + 'extreme item',
+    };
+  }
+  const [horizontal, vertical] = ALIGN_VIEW_AXES[view];
+  const viewAxis = alignment.startsWith('horizontal')
+    ? horizontal : vertical;
+  const edge = alignment.split('-')[1]; // 'min' | 'max' (screen)
+  const items = ids.map((id) => {
+    const bounds = nodeBoundsWorld(scene, id);
+    return bounds
+      ? { id, bounds, edge: screenEdges(bounds, viewAxis)[edge] }
+      : null;
+  });
+  if (items.some((entry) => !entry)) {
+    return { ok: false, reason: 'nothing with bounds to align' };
+  }
+  const targetEdge = edge === 'min'
+    ? Math.min(...items.map((entry) => entry.edge))
+    : Math.max(...items.map((entry) => entry.edge));
+  const moves = items.map((entry) => {
+    const extreme = Math.abs(entry.edge - targetEdge) <= EPSILON;
+    const delta = [0, 0, 0];
+    if (!extreme) {
+      // Screen-space shift, converted back to a world-axis delta.
+      delta[viewAxis.axis] = viewAxis.sign * (targetEdge - entry.edge);
+    }
+    return {
+      id: entry.id,
+      delta,
+      extreme,
+      from: entry.edge,
+      to: targetEdge,
+      bounds: entry.bounds,
+    };
+  });
+  // A locked reference plane at the extreme never moves and is
+  // fine; one that would have to move refuses the whole align.
+  const locked = moves.find((move) => !move.extreme
+    && scene.nodes[move.id].kind === 'reference'
+    && scene.nodes[move.id].locked
+    && move.delta.some((component) => Math.abs(component) > EPSILON));
+  if (locked) {
+    return {
+      ok: false,
+      reason: `${scene.nodes[locked.id].name} is locked — unlock `
+        + 'it to align it',
+    };
+  }
+  const changed = moves.some((move) => move.delta
+    .some((component) => Math.abs(component) > EPSILON));
+  return {
+    ok: true,
+    changed,
+    mode: 'edge',
+    view,
+    alignment,
+    moves: changed
+      ? moves
+      : moves.map((move) => ({ ...move, delta: [0, 0, 0] })),
+    extremeIds: moves.filter((move) => move.extreme)
+      .map((move) => move.id),
+    targetEdge,
+  };
+};
+
+// Plan an alignment without mutating the scene. Edge alignments
+// (Left/Right/Bottom/Top) move almost every selected item to the
+// extreme item's edge (see planEdgeAlignInView). Center
+// alignments keep the active/reference split: `selectedIds` is
 // the selection (any order); `activeId` names the moving node and
 // defaults to the last selected id. Returns either
-// { ok:false, reason } or { ok:true, changed, activeId,
-// referenceIds, view, alignment, delta, movingBounds,
+// { ok:false, reason } or { ok:true, changed, mode:'center',
+// activeId, referenceIds, view, alignment, delta, movingBounds,
 // referenceBounds } where delta is the world-space move for the
 // active node (depth component always 0).
 export const planAlignInView = (
@@ -66,6 +185,9 @@ export const planAlignInView = (
   }
   if (!ALIGNMENTS.includes(alignment)) {
     return { ok: false, reason: `unknown alignment "${alignment}"` };
+  }
+  if (isEdgeAlignment(alignment)) {
+    return planEdgeAlignInView(scene, selectedIds, view, alignment);
   }
   const ids = normalizeNodeSelection(scene, selectedIds);
   if (ids.length < 2) {
@@ -128,6 +250,7 @@ export const planAlignInView = (
   return {
     ok: true,
     changed,
+    mode: 'center',
     activeId: movingId,
     referenceIds,
     view,
@@ -138,12 +261,22 @@ export const planAlignInView = (
   };
 };
 
-// Apply a plan: translate only the active node by the planned
-// world delta (parent-adjusted by translateNodeWorld, so a node
-// inside a rotated group still lands exactly). References are
-// never touched.
+// Apply a plan. Center plans translate only the active node by
+// the planned world delta; references are never touched. Edge
+// plans translate every non-extreme item; extreme items carry
+// zero deltas and are never touched. All moves are
+// parent-adjusted by translateNodeWorld, so an item inside a
+// rotated group still lands exactly.
 export const applyAlignInView = (scene, plan) => {
   if (!plan?.ok || !plan.changed) return false;
+  if (plan.moves) {
+    for (const move of plan.moves) {
+      if (move.delta.some((component) => component !== 0)) {
+        translateNodeWorld(scene, move.id, move.delta);
+      }
+    }
+    return true;
+  }
   translateNodeWorld(scene, plan.activeId, plan.delta);
   return true;
 };
@@ -177,22 +310,8 @@ export const planDistributeInView = (
   if (!DISTRIBUTIONS.includes(direction)) {
     return { ok: false, reason: `unknown distribution "${direction}"` };
   }
-  // An ancestor plus its descendant would move the descendant
-  // twice (once with the ancestor, once on its own), so refuse
-  // before the normalizer silently drops the descendant.
-  const rawIds = [...new Set(selectedIds ?? [])]
-    .filter((id) => scene.nodes[id]);
-  for (const id of rawIds) {
-    const subtree = new Set(descendantsOf(scene, id));
-    const nested = rawIds.find((other) => other !== id && subtree.has(other));
-    if (nested) {
-      return {
-        ok: false,
-        reason: `${scene.nodes[id].name} contains `
-          + `${scene.nodes[nested].name} — distribute separate items`,
-      };
-    }
-  }
+  const nested = nestedSelectionRefusal(scene, selectedIds, 'distribute');
+  if (nested) return nested;
   const ids = normalizeNodeSelection(scene, selectedIds);
   if (ids.length < 3) {
     return {

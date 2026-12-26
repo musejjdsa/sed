@@ -338,18 +338,26 @@ Apply Position keeps rotation (the origin lands on the parent
 origin); Apply Rotation keeps position. One undo step; a
 selection already at zero is a no-op with no history entry.
 
-Align (Edit/Model > Align): select the reference object(s) or
-group first, then Shift-select the object to move **last** — the
-active (last-selected) node is the only thing that moves, the
-rest of the selection is a stationary reference frame.
-**Center in View** centres the moving node's world bounding box
-on the references' combined bounding box along the active ortho
-view's two axes (Top centres X/Z, Front centres X/Y); the depth
-axis is never touched. Align Left/Center/Right and
-Bottom/Center/Top align screen edges/centres on one view axis.
-Groups and reference planes work on either side (a locked
-reference plane refuses to move); perspective refuses with the
-reason. One undo step; already aligned is a no-op.
+Align (Edit/Model > Align) has two semantics. **Center in
+View**, **Align Center Horizontally** and **Align Center
+Vertically** keep the active/reference split: select the
+reference object(s) or group first, then Shift-select the
+object to move **last** — the active (last-selected) node is
+the only thing that moves, the rest of the selection is a
+stationary reference frame whose combined bounding box it
+centres on along the active ortho view's axes (Top centres
+X/Z, Front centres X/Y). **Align Left / Right / Bottom / Top**
+instead move almost every selected item: all bounding-box
+edges land on the extreme item's screen edge — right-align
+leaves the rightmost item in place and moves the rest to its
+right edge, top-align leaves the topmost, and so on (items
+tied at the extreme all stay). Edge alignment needs 2+ items
+and has no active/reference split. Either way the depth axis
+is never touched, groups and reference planes take part (a
+locked reference plane refuses if it would have to move, but
+may sit at the extreme), perspective refuses with the reason,
+and one undo step covers the move; already aligned is a
+no-op.
 **Distribute Horizontally / Vertically** (same submenu) takes
 3+ selected items with no active/reference split: items sort by
 bounding-box centre along the chosen screen axis, the outermost
