@@ -919,6 +919,15 @@ diagnostics-panel {
       text-transform: uppercase;
       letter-spacing: 0.05em;
     }
+
+    & .instance-badge {
+      margin-left: auto;
+      font-size: 11px;
+      color: var(--accent);
+      white-space: nowrap;
+
+      & + .kind { margin-left: 6px; }
+    }
   }
 
   & .swatch {

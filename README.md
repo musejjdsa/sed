@@ -170,7 +170,8 @@ header). Each pane header sets its own view/render style/grid visibility; keys `
 `2` Right, `3` Rear, `4` Left, `5` Top, `6` Perspective and `F` (frame
 selection — the whole scene when nothing is selected) act on the
 active pane / its view type. The top bar holds the
-menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/delete/
+menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/
+duplicate linked/make single user/delete/
 group/Merge & Weld; Model: add primitives/reference, cleave/inset/
 extrude/split/bake, Apply Transforms, Flip Faces/Recalculate Outside; View: frame, Normals/Grid/Snap toggles, Diagnostics, Reset
 Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
@@ -438,7 +439,27 @@ Z blue.
 
 Objects: Add Box (`B`), Sphere (`P`), Cylinder (`Y`), Plane (`L`),
 Circle (`K`) — all editable shared-vertex meshes — Duplicate
-(`Ctrl+D`), Delete (`Del`). Plane and Circle land flat on the ground
+(`Ctrl+D`), Duplicate Linked (`Alt+D`), Delete (`Del`).
+
+Instances: **Duplicate Linked** (Edit menu, outliner context menu,
+`Alt+D`) clones the selection as instances sharing one mesh — face
+materials, default material and Plane/Circle segment counts included —
+so editing vertices/edges/faces, extruding, cleaving a face, insetting,
+flipping, changing segments or applying a material through any
+instance changes all of them. Position, rotation, name, visibility
+and mask assignment stay per-instance. The outliner marks instances
+with a ⧉ ×N badge (tooltip gives the count). **Make Single User**
+(Edit/outliner menu, enabled when the selection holds an instance)
+breaks the link with a deep copy, appearance unchanged; plain
+Duplicate is always independent (instances inside a plain-duplicated
+group stay instances of each other, not of the originals). Deleting
+one instance leaves the others untouched. Sharing survives
+Export/Import, autosave and undo (nodes carry a `meshId`; older scenes
+without one import with a unique mesh per object). Operations whose
+result would make one instance's geometry diverge from its siblings —
+object cleave, Merge & Weld's kept object, a mask-bake target, Apply
+Transforms — make that node single-user first and say so in the
+status/diagnostics, so siblings keep the original mesh. Plane and Circle land flat on the ground
 (XZ, normal up, 2 m across); while untouched they are parametric —
 the inspector's segment fields (Plane Width/Depth segments 1–64,
 Circle Segments 3–64) regenerate the vertex grid/disc live at the
@@ -459,7 +480,8 @@ Clicking a grouped object in the viewport selects its top-level
 group; the outliner can select a child or inner group inside it.
 Rename any object/group/reference plane by double-clicking its
 outliner row, pressing `F2` with it selected, right-clicking it
-(context menu: Rename, Duplicate, Delete, Group/Ungroup, Frame,
+(context menu: Rename, Duplicate, Duplicate Linked, Make Single
+User when applicable, Delete, Group/Ungroup, Frame,
 Visibility On/Ghost/Off, Move Up/Down and Bring to Front/Send
 to Back within the parent, Merge & Weld when applicable), or editing
 the inspector Name field. Names are labels only — duplicates are

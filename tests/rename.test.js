@@ -102,7 +102,7 @@ test('context menu model: contextual Group/Ungroup/Merge, visibility checked', (
     siblingIndex: 0, siblingCount: 3,
   });
   assert.deepEqual(ids(single), [
-    'rename', 'duplicate', 'delete', 'frame', 'visibility',
+    'rename', 'duplicate', 'duplicate-linked', 'delete', 'frame', 'visibility',
     'move-up', 'move-down', 'bring-to-front', 'send-to-back',
     'merge-weld',
   ]);
@@ -125,7 +125,7 @@ test('context menu model: contextual Group/Ungroup/Merge, visibility checked', (
     siblingIndex: 2, siblingCount: 3,
   });
   assert.deepEqual(ids(multiGroup), [
-    'rename', 'duplicate', 'delete', 'group', 'ungroup',
+    'rename', 'duplicate', 'duplicate-linked', 'delete', 'group', 'ungroup',
     'frame', 'visibility', 'move-up', 'move-down',
     'bring-to-front', 'send-to-back',
   ]); // no Merge & Weld when not applicable

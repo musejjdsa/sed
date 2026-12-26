@@ -2094,6 +2094,11 @@ export class Controller {
       store.duplicateSelected();
       return;
     }
+    if (event.altKey && !event.ctrlKey && !event.metaKey && key === 'd') {
+      event.preventDefault();
+      store.duplicateLinkedSelected();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && key === 'g') {
       event.preventDefault();
       if (event.shiftKey) store.ungroupSelected();

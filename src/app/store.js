@@ -12,7 +12,9 @@
 import {
   createStarterScene, addBox, addSphere, addCylinder, addPlane,
   addCircle, addReference,
-  groupNodes, ungroupNode, duplicateNode, deleteNode,
+  groupNodes, ungroupNode, duplicateNode, duplicateLinkedNode,
+  makeSingleUser, instanceCount, isInstance, syncSharedMeshes,
+  captureSharedMeshState, deleteNode,
   translateNodeWorld, serializeScene, deserializeScene,
   deserializeSceneWithReport, hierarchyRepairSummary,
   repairSceneHierarchy, descendantsOf, parentOf,
@@ -541,7 +543,7 @@ export class Store extends EventTarget {
   // serialized history form rounds coordinates; cancelling must
   // restore the scene bit-for-bit).
   beginGizmoDrag() {
-    return JSON.parse(JSON.stringify(this.scene));
+    return syncSharedMeshes(JSON.parse(JSON.stringify(this.scene)));
   }
 
   cancelGizmoDrag(snapshot, historyBegun) {
@@ -762,19 +764,24 @@ export class Store extends EventTarget {
   // leaves a phantom undo step or a half-applied scene.
   mutate(fn) {
     const snapshot = JSON.parse(JSON.stringify(this.scene));
+    const sharedBefore = captureSharedMeshState(this.scene);
     const redoStack = this.redoStack;
     this.beginHistory();
     let result;
     try {
       result = fn(this.scene);
     } catch (error) {
-      this.scene = snapshot;
+      // JSON snapshot broke shared references; re-share instances.
+      this.scene = syncSharedMeshes(snapshot);
       this.undoStack.pop();
       this.redoStack = redoStack;
       this.pruneMaterialSelection();
       this.pruneSelection();
       throw error;
     }
+    // Instance edits propagate: whichever instance the mutation
+    // replaced mesh/material/params on becomes canonical.
+    syncSharedMeshes(this.scene, sharedBefore);
     this.reportClearedPrimitives(clearStalePrimitiveParams(this.scene));
     const repairSummary = hierarchyRepairSummary(
       repairSceneHierarchy(this.scene),
@@ -790,7 +797,9 @@ export class Store extends EventTarget {
 
   // Mutation during a drag: history was already begun at drag start.
   mutateTransient(fn) {
+    const sharedBefore = captureSharedMeshState(this.scene);
     fn(this.scene);
+    syncSharedMeshes(this.scene, sharedBefore);
     this.reportClearedPrimitives(clearStalePrimitiveParams(this.scene));
     this.emit('scene');
   }
@@ -915,7 +924,9 @@ export class Store extends EventTarget {
       return null;
     }
     this.recordDiagnostic('Bake mask', 'success',
-      `${maskName} into ${targetName}: ${result.outcome}`);
+      `${maskName} into ${targetName}: ${result.outcome}`
+      + (result.madeSingleUser?.length
+        ? `; made single user: ${result.madeSingleUser.join(', ')}` : ''));
     this.selectAfterBake(targetId, targetParent);
     this.setStatus(result.outcome === 'no-intersection'
       ? `${maskName} did not intersect ${targetName}; mask removed, target unchanged`
@@ -943,7 +954,9 @@ export class Store extends EventTarget {
       return null;
     }
     this.recordDiagnostic('Bake all masks', 'success',
-      `${maskCount} mask(s) into ${target.name}: ${result.outcome}`);
+      `${maskCount} mask(s) into ${target.name}: ${result.outcome}`
+      + (result.madeSingleUser?.length
+        ? `; made single user: ${result.madeSingleUser.join(', ')}` : ''));
     this.selectAfterBake(targetId, targetParent);
     const masksLabel = maskCount === 1 ? '1 mask' : `${maskCount} masks`;
     this.setStatus(result.outcome === 'no-intersection'
@@ -971,6 +984,47 @@ export class Store extends EventTarget {
     this.setStatus(copies.length === 1
       ? `Duplicated to ${this.scene.nodes[copies[0]].name}`
       : `Duplicated ${copies.length} items`);
+  }
+
+  // Duplicate Linked (Alt+D): instances sharing mesh/materials/
+  // segments with the source — edit any, all follow. Transform,
+  // name and visibility are the copy's own.
+  duplicateLinkedSelected() {
+    const ids = this.selectedRootIds();
+    if (!ids.length) return;
+    const copies = this.mutate((scene) => ids.map(
+      (id) => duplicateLinkedNode(scene, id),
+    ).filter(Boolean));
+    this.selectNodes(copies);
+    this.setStatus(copies.length === 1
+      ? `Linked instance ${this.scene.nodes[copies[0]].name} `
+        + '(edits propagate to all instances)'
+      : `Created ${copies.length} linked instances`);
+    this.recordDiagnostic('Duplicate linked', 'success',
+      copies.map((id) => this.scene.nodes[id].name).join(', '));
+  }
+
+  // True when the selection holds an instance (group descendants
+  // included) that Make Single User could break out.
+  canMakeSingleUser() {
+    return this.selectedObjectIds()
+      .some((id) => isInstance(this.scene, id));
+  }
+
+  makeSingleUserSelected() {
+    if (!this.canMakeSingleUser()) {
+      this.setStatus('Make Single User: selection has no instances');
+      this.recordDiagnostic('Make single user', 'refused',
+        'no instance in selection');
+      return null;
+    }
+    const made = this.mutate((scene) => this.selection.nodes
+      .flatMap((id) => makeSingleUser(scene, id)));
+    const names = made.map((id) => this.scene.nodes[id].name);
+    this.setStatus(`Made single user: ${names.join(', ')}`);
+    this.recordDiagnostic('Make single user', 'success',
+      `${names.join(', ')} now independent`);
+    return made;
   }
 
   // Delete acts on what the mode selects: Object mode deletes
@@ -1169,6 +1223,9 @@ export class Store extends EventTarget {
     if (result.skippedIds.length) {
       notes.push(`${plural(result.skippedIds.length, 'reference plane')} skipped`);
     }
+    if (result.madeSingleUser?.length) {
+      notes.push(`made single user: ${result.madeSingleUser.join(', ')}`);
+    }
     const weldedLabel = `welded ${result.weldedVertices} `
       + `vert${result.weldedVertices === 1 ? 'ex' : 'ices'}`;
     this.setStatus((result.mergedObjects > 1
@@ -1218,7 +1275,9 @@ export class Store extends EventTarget {
     this.setStatus(
       `Applied ${mode === 'all' ? 'rotation + position' : mode} to `
       + `${parts.join(', ')} — world appearance unchanged`
-      + (mode === 'all' ? ' (scale is already baked)' : ''),
+      + (mode === 'all' ? ' (scale is already baked)' : '')
+      + (result.madeSingleUser?.length
+        ? `; made single user: ${result.madeSingleUser.join(', ')}` : ''),
     );
     this.recordDiagnostic(label, 'success',
       `baked ${mode} into ${parts.join(', ')}; `
@@ -1579,7 +1638,7 @@ export class Store extends EventTarget {
       centroid: info.centroid,
       normal: info.normal,
       distance: 0,
-      snapshot: JSON.parse(JSON.stringify(this.scene)),
+      snapshot: syncSharedMeshes(JSON.parse(JSON.stringify(this.scene))),
       selection: JSON.parse(JSON.stringify(this.selection)),
     };
     this.emit('face-arrow');
@@ -1592,7 +1651,7 @@ export class Store extends EventTarget {
   setFaceArrowDragDistance(distance) {
     const drag = this.faceArrowDrag;
     if (!drag || !Number.isFinite(distance)) return false;
-    const scene = JSON.parse(JSON.stringify(drag.snapshot));
+    const scene = syncSharedMeshes(JSON.parse(JSON.stringify(drag.snapshot)));
     if (distance !== 0) {
       for (const move of drag.vertexMoves) {
         const delta = move.normal.map((c) => c * distance);
@@ -1714,7 +1773,7 @@ export class Store extends EventTarget {
       targets,
       amount: 0,
       maxAmount,
-      snapshot: JSON.parse(JSON.stringify(this.scene)),
+      snapshot: syncSharedMeshes(JSON.parse(JSON.stringify(this.scene))),
       selection: JSON.parse(JSON.stringify(this.selection)),
     };
     const amount = Math.min(this.insetDistance, maxAmount * 0.999);
@@ -1734,7 +1793,7 @@ export class Store extends EventTarget {
     const armed = this.insetArmed;
     if (!armed || !Number.isFinite(amount)) return false;
     const clamped = Math.min(Math.max(amount, 0), armed.maxAmount * 0.999);
-    const scene = JSON.parse(JSON.stringify(armed.snapshot));
+    const scene = syncSharedMeshes(JSON.parse(JSON.stringify(armed.snapshot)));
     const inner = [];
     if (clamped > 0) {
       for (const { nodeId, indices } of armed.targets) {
@@ -1746,6 +1805,7 @@ export class Store extends EventTarget {
         ));
       }
     }
+    if (inner.length) syncSharedMeshes(scene, null, armed.targets[0].nodeId);
     armed.amount = clamped;
     this.insetDistance = clamped || this.insetDistance;
     this.applyingInsetPreview = true;
@@ -2059,6 +2119,9 @@ export class Store extends EventTarget {
       notes.push(`${result.clearedMaskIds.length} mask assignment`
         + `${result.clearedMaskIds.length > 1 ? 's' : ''} cleared`);
     }
+    if (result.madeSingleUser?.length) {
+      notes.push(`made single user: ${result.madeSingleUser.join(', ')}`);
+    }
     this.setStatus(`Cleaved ${names} in two`
       + (notes.length ? ` (${notes.join('; ')})` : ''));
     return result;
@@ -2067,6 +2130,10 @@ export class Store extends EventTarget {
   // Push a pre-mutation snapshot as one undo step and publish
   // (cleave and element delete, which validate before committing).
   commitSnapshot(before) {
+    // Direct-mutation paths (cleave, merge, material apply, …):
+    // propagate instance edits + drop stale segment params.
+    syncSharedMeshes(this.scene);
+    this.reportClearedPrimitives(clearStalePrimitiveParams(this.scene));
     this.undoStack.push(before);
     if (this.undoStack.length > 100) this.undoStack.shift();
     this.redoStack = [];

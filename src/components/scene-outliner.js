@@ -33,6 +33,7 @@ import {
   buildOutlinerContextMenu, clampMenuPosition,
 } from './outliner-menu-model.js';
 import { attachSubmenuHover } from './submenu-hover.js';
+import { instanceCount } from '../model/scene-model.js';
 
 const EYE_ICONS = { on: EYE_ICON, ghost: EYE_GHOST_ICON, off: EYE_OFF_ICON };
 
@@ -164,6 +165,7 @@ export class SceneOutliner extends HTMLElement {
       ),
       canMergeWeld: store.mode === 'object'
         && store.mergeableObjectCount() > 0,
+      canMakeSingleUser: store.canMakeSingleUser(),
       visibility: nodeVisibility(store.scene.nodes[id]),
       siblingIndex: store.siblingOrder(id)?.index ?? 0,
       siblingCount: store.siblingOrder(id)?.count ?? 1,
@@ -184,6 +186,8 @@ export class SceneOutliner extends HTMLElement {
         store.selection.nodes, action.slice('visibility-'.length),
       );
     } else if (action === 'duplicate') store.duplicateSelected();
+    else if (action === 'duplicate-linked') store.duplicateLinkedSelected();
+    else if (action === 'make-single-user') store.makeSingleUserSelected();
     else if (action === 'delete') store.deleteSelectedNodes();
     else if (action === 'group') store.groupSelected();
     else if (action === 'ungroup') store.ungroupSelected();
@@ -225,8 +229,14 @@ export class SceneOutliner extends HTMLElement {
       const label = maskTarget
         ? `${node.name} — mask → ${maskTarget.name}`
         : node.name;
-      const title = (maskTarget
-        ? `Mask for ${maskTarget.name} — hidden in Rendered panes, cuts its target there`
+      const instances = node.kind === 'object'
+        ? instanceCount(store.scene, id) : 0;
+      const title = (instances > 1
+        ? `Instance — shares mesh/materials with ${instances - 1} other`
+          + `${instances > 2 ? 's' : ''}; edits propagate to all`
+          + ' — Shift-click to add to selection'
+        : maskTarget
+          ? `Mask for ${maskTarget.name} — hidden in Rendered panes, cuts its target there`
         : node.kind === 'reference'
           ? `Reference plane${node.locked ? ' (locked — viewport clicks pass through)' : ''}`
             + ' — Shift-click to add to selection'
@@ -274,6 +284,9 @@ export class SceneOutliner extends HTMLElement {
               style="--depth:${depth}" title="${escapeHtml(title)}"
               aria-haspopup="menu">
               ${swatch}<span>${escapeHtml(label)}</span>
+              ${instances > 1
+                ? `<span class="instance-badge" aria-label="instance, ${instances} sharing">⧉ ×${instances}</span>`
+                : ''}
               <span class="kind">${escapeHtml(node.kind)}</span>
             </sed-button>`;
       return `

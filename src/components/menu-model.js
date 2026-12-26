@@ -34,6 +34,12 @@ export const buildMenus = (state) => [
       item('duplicate', 'Duplicate', {
         shortcut: 'Ctrl+D', disabled: !state.hasSelection,
       }),
+      item('duplicate-linked', 'Duplicate Linked', {
+        shortcut: 'Alt+D', disabled: !state.hasSelection,
+      }),
+      item('make-single-user', 'Make Single User', {
+        disabled: !state.canMakeSingleUser,
+      }),
       item('delete', state.deleteLabel, {
         shortcut: 'Del', disabled: !state.hasSelection,
       }),
@@ -180,6 +186,7 @@ export const menuStateFromStore = (store) => {
       (id) => store.scene.nodes[id]?.kind === 'group',
     ),
     canMergeWeld: store.mode === 'object' && store.mergeableObjectCount() > 0,
+    canMakeSingleUser: store.canMakeSingleUser(),
     deleteLabel: DELETE_LABELS[store.mode] ?? 'Delete',
     cleaveArmed: store.cleaveArmed,
     canCleave: (store.mode === 'face' && Boolean(selection.face))
