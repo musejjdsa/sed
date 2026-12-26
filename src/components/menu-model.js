@@ -52,6 +52,7 @@ export const buildMenus = (state) => [
       }),
       item('merge-weld', 'Merge & Weld', { disabled: !state.canMergeWeld }),
       item('union', 'Boolean Union', { disabled: !state.canUnion }),
+      item('cleanup', 'Cleanup', { disabled: !state.canCleanup }),
     ],
   },
   {
@@ -85,6 +86,7 @@ export const buildMenus = (state) => [
       sep(),
       item('bake-mask', 'Bake Mask', { disabled: !state.canBakeMask }),
       item('boolean-union', 'Boolean Union', { disabled: !state.canUnion }),
+      item('model-cleanup', 'Cleanup', { disabled: !state.canCleanup }),
       sep(),
       // Bake local position/rotation into geometry (scale is
       // already baked by the inspector/gizmo, so no Scale item).
@@ -182,7 +184,7 @@ export const buildMenus = (state) => [
 
 const DELETE_LABELS = {
   object: 'Delete',
-  vertex: 'Delete (unavailable in Vertex mode)',
+  vertex: 'Dissolve Vertex/Vertices',
   edge: 'Dissolve Edge(s)',
   face: 'Delete Face(s)',
 };
@@ -209,6 +211,7 @@ export const menuStateFromStore = (store) => {
     ),
     canMergeWeld: store.mode === 'object' && store.mergeableObjectCount() > 0,
     canUnion: store.canUnionSelected(),
+    canCleanup: store.canCleanupSelected(),
     canMakeSingleUser: store.canMakeSingleUser(),
     deleteLabel: DELETE_LABELS[store.mode] ?? 'Delete',
     cleaveArmed: store.cleaveArmed,

@@ -24,7 +24,7 @@ import {
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
   targetsBoundsWorld,
   bakeMask, bakeAllMasks, isMask, mergeAndWeld, activeVertexObjectIds,
-  unionObjects, unionObjectIds,
+  unionObjects, unionObjectIds, cleanupObjects, cleanupObjectIds,
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
   planeCrossesObjects, worldMatrix, normalizeNodeSelection,
   applyTransforms, applyTransformsWouldChange, flipSceneFaces,
@@ -42,7 +42,7 @@ import {
   nodeVisibility, setNodeVisibility,
 } from '../model/visibility.js';
 import {
-  splitFace, extrudeFace, dissolveEdges, deleteFaces,
+  splitFace, extrudeFace, dissolveEdges, deleteFaces, dissolveVertices,
   insetFaces, maxInsetAmount, extrudeFaces, createFace,
 } from '../model/operations.js';
 import {
@@ -1192,17 +1192,14 @@ export class Store extends EventTarget {
   // Delete acts on what the mode selects: Object mode deletes
   // nodes; Edge mode dissolves the selected edge(s) (adjacent
   // faces merge, shared vertices retained); Face mode deletes the
-  // selected face(s), leaving a hole; Vertex mode refuses —
-  // vertex-delete semantics are undecided, and it must never fall
-  // through to deleting the whole object.
+  // selected face(s), leaving a hole; Vertex mode dissolves the
+  // selected vertex/vertices when removal preserves the shape
+  // (collinear, planar-interior, duplicate, unused) and refuses
+  // real corners — it must never fall through to deleting the
+  // whole object.
   deleteSelected() {
     if (this.mode === 'vertex') {
-      this.setStatus(
-        'Vertex delete not available — Object mode deletes the object',
-      );
-      this.recordDiagnostic('Delete', 'refused',
-        'vertex mode has no vertex delete');
-      return null;
+      return this.deleteSelectedVertices();
     }
     if (this.mode === 'edge' || this.mode === 'face') {
       return this.deleteSelectedElements();
@@ -1225,6 +1222,69 @@ export class Store extends EventTarget {
     this.recordDiagnostic('Delete', 'success',
       `deleted ${names.join(', ')}`);
     return { deleted: ids.length };
+  }
+
+  // Vertex-mode Delete: dissolve the selected vertices when
+  // removal preserves the shape (see dissolveVertices). Grouped
+  // by unique shared mesh — marquee can span objects, and two
+  // instances of one mesh name the same vertex indices, so they
+  // dissolve once and propagate. One undo step; when every
+  // vertex is refused, scene/history/selection stay untouched.
+  deleteSelectedVertices() {
+    const elements = this.selection.elements
+      .filter((el) => el.kind === 'vertex');
+    if (!elements.length) {
+      this.setStatus('Select a vertex first, then Delete dissolves it');
+      this.recordDiagnostic('Dissolve vertex', 'refused',
+        'nothing selected');
+      return null;
+    }
+    const byMesh = new Map();
+    let refused = 0;
+    for (const el of elements) {
+      const node = this.scene.nodes[el.nodeId];
+      if (node?.kind !== 'object') {
+        refused += 1;
+        continue;
+      }
+      const key = node.meshId ?? `node:${el.nodeId}`;
+      if (!byMesh.has(key)) {
+        byMesh.set(key, { nodeId: el.nodeId, indices: new Set(), owners: [] });
+      }
+      const group = byMesh.get(key);
+      group.indices.add(el.index);
+      if (!group.owners.includes(el.nodeId)) group.owners.push(el.nodeId);
+    }
+    const before = serializeScene(this.scene);
+    let done = 0;
+    const ownerIds = [];
+    for (const group of byMesh.values()) {
+      const node = this.scene.nodes[group.nodeId];
+      const result = dissolveVertices(node.mesh, [...group.indices], {
+        defaultMaterialId: node.materialId ?? null,
+      });
+      if (result.dissolved) node.mesh = result.mesh;
+      done += result.dissolved;
+      refused += result.refused;
+      ownerIds.push(...group.owners);
+    }
+    const plural = (n) => `${n} vert${n === 1 ? 'ex' : 'ices'}`;
+    if (!done) {
+      this.setStatus(`Could not dissolve ${plural(refused)} `
+        + '(removal would change the shape)');
+      this.recordDiagnostic('Dissolve vertex', 'refused',
+        `${plural(refused)} refused, scene untouched`);
+      return { done, refused };
+    }
+    this.commitSnapshot(before);
+    this.recordDiagnostic('Dissolve vertex', 'success',
+      `${plural(done)} dissolved`
+      + (refused ? `, ${plural(refused)} refused` : ''));
+    this.selectNodes(ownerIds.filter((id) => this.scene.nodes[id]));
+    this.setStatus(`Dissolved ${plural(done)}`
+      + (refused ? ` (${plural(refused)} refused — `
+        + 'removal would change the shape)' : ''));
+    return { done, refused };
   }
 
   // Edge dissolve / face delete over the element set, grouped by
@@ -1481,6 +1541,106 @@ export class Store extends EventTarget {
       : `Unioned ${plural(result.shells, 'shell')} in ${result.name}`)
       + ` (volume ${volume(result.volumeBefore)}`
       + ` → ${volume(result.volumeAfter)})`
+      + (notes.length ? ` (${notes.join('; ')})` : ''));
+    return result;
+  }
+
+  // Objects Cleanup would process (groups expanded, Ghost/Off
+  // included, reference planes skipped) — drives the menu /
+  // inspector enabled state.
+  cleanableObjectCount() {
+    return cleanupObjectIds(this.scene, this.selection.nodes).length;
+  }
+
+  canCleanupSelected() {
+    return this.mode === 'object' && this.cleanableObjectCount() > 0;
+  }
+
+  // Cleanup: shape-preserving topology cleanup of the selected
+  // objects/groups — collinear degree-2 and interior planar
+  // vertices dissolved, coplanar same-material seams dissolved,
+  // duplicate/unused vertices removed. Instances clean once per
+  // shared mesh and propagate; parametric Plane/Circle grids are
+  // skipped. One undo step; a no-op/refusal adds no history.
+  cleanupSelected() {
+    if (this.mode !== 'object') {
+      this.setStatus('Cleanup works in Object mode');
+      this.recordDiagnostic('Cleanup', 'refused',
+        `works in Object mode, not ${this.mode} mode`);
+      return null;
+    }
+    if (!this.cleanableObjectCount()) {
+      this.setStatus('Select at least one object or group first, then Cleanup');
+      this.recordDiagnostic('Cleanup', 'refused', 'nothing selected');
+      return null;
+    }
+    const before = serializeScene(this.scene);
+    const snapshot = JSON.parse(JSON.stringify(this.scene));
+    let result;
+    try {
+      result = cleanupObjects(this.scene, this.selection.nodes);
+    } catch (error) {
+      this.scene = syncSharedMeshes(snapshot);
+      this.pruneSelection();
+      this.emit('scene');
+      this.emit('selection');
+      this.setStatus(`Cleanup failed: ${error.message} — scene untouched`);
+      this.recordDiagnostic('Cleanup', 'failed', error.message);
+      return null;
+    }
+    if (!result.changed) {
+      this.setStatus(result.reason);
+      this.recordDiagnostic('Cleanup',
+        result.outcome === 'info' ? 'info' : result.outcome,
+        result.reason
+        + (result.refusals.some(({ detail }) => detail)
+          ? ` ${result.refusals.map(({ detail }) => detail)
+            .filter(Boolean).join(' ')}` : ''));
+      return result;
+    }
+    const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+    const breakdown = [
+      ['collinear', result.collinearVertices],
+      ['planar', result.planarVertices],
+      ['duplicate', result.duplicateVertices],
+      ['unused/orphaned', result.unusedVertices],
+    ].filter(([, count]) => count > 0)
+      .map(([label, count]) => `${count} ${label}`)
+      .join(', ');
+    const counts = [
+      result.removedVertices
+        ? `removed ${result.removedVertices} `
+          + `vert${result.removedVertices === 1 ? 'ex' : 'ices'}`
+          + (breakdown ? ` (${breakdown})` : '')
+        : null,
+      result.dissolvedSeams
+        ? `dissolved ${plural(result.dissolvedSeams, 'coplanar seam')}`
+        : null,
+      result.removedFaces
+        ? `removed ${plural(result.removedFaces, 'face')}` : null,
+    ].filter(Boolean).join(', ');
+    const notes = [];
+    if (result.skippedParametricNames.length) {
+      notes.push(`parametric skipped: `
+        + result.skippedParametricNames.join(', '));
+    }
+    if (result.skippedIds.length) {
+      notes.push(`${plural(result.skippedIds.length, 'reference plane')} skipped`);
+    }
+    if (result.refusals.length) {
+      notes.push(`refused: ${result.refusals
+        .map(({ name, reason }) => `${name} (${reason})`).join('; ')}`);
+    }
+    this.recordDiagnostic('Cleanup', 'success',
+      `cleaned ${result.changedNames.join(', ')}: ${counts}`
+      + (notes.length ? `; ${notes.join('; ')}` : ''));
+    this.commitSnapshot(before);
+    this.selectNodes(this.selection.nodes
+      .filter((id) => this.scene.nodes[id]));
+    const target = result.changedNames.length === 1
+      ? result.changedNames[0]
+      : plural(result.changedNames.length, 'object');
+    this.setStatus(`Cleaned ${target}: ${counts}`
       + (notes.length ? ` (${notes.join('; ')})` : ''));
     return result;
   }

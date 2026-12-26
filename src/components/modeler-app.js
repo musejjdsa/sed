@@ -591,6 +591,8 @@ export class ModelerApp extends HTMLElement {
       'merge-weld': () => store.mergeAndWeldSelected(),
       union: () => store.unionSelected(),
       'boolean-union': () => store.unionSelected(),
+      cleanup: () => store.cleanupSelected(),
+      'model-cleanup': () => store.cleanupSelected(),
       'add-box': () => store.addBox(),
       'add-sphere': () => store.addSphere(),
       'add-cylinder': () => store.addCylinder(),

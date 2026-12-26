@@ -157,6 +157,17 @@ export class InspectorPanel extends HTMLElement {
       this.querySelector('[data-boolean-union]')
         ?.addEventListener('click', () => store.unionSelected());
     };
+    // Cleanup (Object mode, object/group selection):
+    // shape-preserving topology cleanup; parametric grids skip.
+    const cleanupButton = store.canCleanupSelected() ? `
+      <div class="button-grid">
+        <sed-button data-cleanup
+          title="Remove collinear/duplicate/unused vertices and dissolve coplanar seams — shape unchanged">Cleanup</sed-button>
+      </div>` : '';
+    const bindCleanup = () => {
+      this.querySelector('[data-cleanup]')
+        ?.addEventListener('click', () => store.cleanupSelected());
+    };
     // Scale factors are relative: apply once, then reset the field
     // to 1 (the store emit doesn't re-render while the field keeps
     // focus, so reset it here). Invalid factors just reset.
@@ -324,6 +335,7 @@ export class InspectorPanel extends HTMLElement {
           <span class="kind">selection</span></p>
         ${materialLine()}
         ${unionButton}
+        ${cleanupButton}
         ${lengthFields('Position (m, world)', multiCentroid, 'data-element-position-axis')}
         ${hasMesh ? dimensionFields() : ''}
         ${hasMesh ? scaleFields() : ''}
@@ -334,6 +346,7 @@ export class InspectorPanel extends HTMLElement {
         ${pivotFields()}`}`;
       bindPivot();
       bindUnion();
+      bindCleanup();
       if (multiCentroid) {
         bindCentroidPosition();
         bindDimensions();
@@ -511,6 +524,7 @@ export class InspectorPanel extends HTMLElement {
         ? `<p class="hint">Masked by: ${maskedBy.map(escapeHtml).join(', ')}</p>` : ''}
       ${bakeButtons}
       ${unionButton}
+      ${cleanupButton}
       ${lengthFields('Position (m)', node.position, 'data-position-axis')}
       ${node.kind === 'reference' ? '' : dimensionFields()}
       ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
@@ -556,6 +570,7 @@ export class InspectorPanel extends HTMLElement {
       store.bakeAllMasks(node.id);
     });
     bindUnion();
+    bindCleanup();
     this.querySelector('[data-node-name]')?.addEventListener('change', (event) => {
       // Store trims/refuses empty; show the resulting name either
       // way (success may have trimmed, refusal reverts).

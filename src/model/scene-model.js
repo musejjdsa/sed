@@ -51,7 +51,7 @@ import {
 } from './reference.js';
 import { subtractMeshes, unionMeshes, meshFromTriangles } from './csg.js';
 import {
-  cleaveFace, cleaveFaceBetween, weldMesh, WELD_EPSILON,
+  cleaveFace, cleaveFaceBetween, weldMesh, WELD_EPSILON, cleanupMesh,
 } from './operations.js';
 import { clipMeshByPlane, halfSpaceBoxMesh } from './cleave.js';
 import {
@@ -2681,6 +2681,128 @@ export const unionObjects = (scene, ids) => {
   summary.changed = true;
   summary.outcome = 'unioned';
   return absorbObjects(scene, ids, objectIds, summary);
+};
+
+// --- Cleanup ------------------------------------------------------------------
+// Shape-preserving topology cleanup of the selected objects /
+// groups (groups expand, Ghost/Off included — the selection was
+// explicit — reference planes skipped): collinear degree-2 and
+// interior planar vertices dissolved, coplanar same-material
+// seams dissolved, duplicate/unused vertices removed (see
+// cleanupMesh in operations.js). Instances share one mesh, so
+// each unique meshId cleans once and the result propagates to
+// every sibling — counts are per unique mesh, never multiplied
+// by the instance count. Parametric Plane/Circle grids are
+// skipped: their segment vertices are deliberate, and cleanup
+// would dissolve the grid the segment fields regenerate.
+
+export const cleanupObjectIds = unionObjectIds;
+
+export const cleanupObjects = (scene, ids) => {
+  repairSceneHierarchy(scene);
+  const objectIds = cleanupObjectIds(scene, ids ?? []);
+  const skippedIds = [];
+  const collectReferences = (id) => {
+    const node = scene.nodes[id];
+    if (!node) return;
+    if (node.kind === 'reference') {
+      if (!skippedIds.includes(id)) skippedIds.push(id);
+    } else if (node.kind === 'group') {
+      (node.children ?? []).forEach(collectReferences);
+    }
+  };
+  (ids ?? []).forEach(collectReferences);
+  const summary = {
+    objectIds,
+    skippedIds,
+    changedObjectIds: [],
+    changedNames: [],
+    cleanedMeshes: 0,
+    removedVertices: 0,
+    collinearVertices: 0,
+    planarVertices: 0,
+    duplicateVertices: 0,
+    unusedVertices: 0,
+    dissolvedSeams: 0,
+    removedFaces: 0,
+    skippedParametricNames: [],
+    refusals: [],
+    changed: false,
+    outcome: 'refused',
+    reason: null,
+  };
+  if (!objectIds.length) {
+    summary.reason = skippedIds.length
+      ? 'Reference planes have no mesh to clean — select objects or a group'
+      : 'Select at least one object or group first, then Cleanup';
+    return summary;
+  }
+  // One pass per unique shared mesh, in selection order.
+  const byMeshId = new Map();
+  for (const id of objectIds) {
+    const node = scene.nodes[id];
+    const key = node.meshId ?? `node:${id}`;
+    if (!byMeshId.has(key)) byMeshId.set(key, []);
+    byMeshId.get(key).push(id);
+  }
+  for (const [key, selectedIds] of byMeshId) {
+    const representative = scene.nodes[selectedIds[0]];
+    if (isParametricPrimitiveIntact(representative)) {
+      summary.skippedParametricNames.push(representative.name);
+      continue;
+    }
+    const result = cleanupMesh(representative.mesh, {
+      defaultMaterialId: representative.materialId ?? null,
+    });
+    if (!result.changed) {
+      if (result.reason) {
+        summary.refusals.push({
+          name: representative.name,
+          reason: result.reason,
+          detail: result.detail ?? null,
+        });
+      }
+      continue;
+    }
+    // Propagate to every instance sibling, selected or not.
+    for (const node of Object.values(scene.nodes)) {
+      if (node.kind === 'object' && (node.meshId ?? `node:${node.id}`) === key) {
+        node.mesh = result.mesh;
+      }
+    }
+    summary.cleanedMeshes += 1;
+    summary.changedObjectIds.push(...selectedIds);
+    summary.changedNames.push(
+      ...selectedIds.map((id) => scene.nodes[id].name),
+    );
+    for (const field of [
+      'removedVertices', 'collinearVertices', 'planarVertices',
+      'duplicateVertices', 'unusedVertices', 'dissolvedSeams',
+      'removedFaces',
+    ]) {
+      summary[field] += result[field];
+    }
+  }
+  summary.changed = summary.cleanedMeshes > 0;
+  if (summary.changed) {
+    summary.outcome = 'cleaned';
+    syncSharedMeshes(scene);
+  } else if (summary.refusals.length) {
+    summary.outcome = 'refused';
+    summary.reason = summary.refusals
+      .map(({ name, reason }) => `${name}: ${reason}`).join('; ');
+  } else if (summary.skippedParametricNames.length
+    && summary.skippedParametricNames.length === byMeshId.size) {
+    summary.outcome = 'info';
+    summary.reason = 'Parametric Plane/Circle grids are skipped '
+      + `(${summary.skippedParametricNames.join(', ')}) — `
+      + 'their segment vertices are deliberate';
+  } else {
+    summary.outcome = 'info';
+    summary.reason = 'Nothing to clean — no collinear, duplicate, '
+      + 'unused vertices or coplanar seams found';
+  }
+  return summary;
 };
 
 // --- Cleaving -----------------------------------------------------------------

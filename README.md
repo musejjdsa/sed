@@ -173,8 +173,8 @@ selection — the whole scene when nothing is selected) act on the
 active pane / its view type. The top bar holds the
 menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/
 duplicate linked/make single user/delete/
-group/Merge & Weld/Boolean Union; Model: add primitives/reference,
-cleave/inset/extrude/split/bake/Boolean Union, Apply Transforms,
+group/Merge & Weld/Boolean Union/Cleanup; Model: add primitives/reference,
+cleave/inset/extrude/split/bake/Boolean Union/Cleanup, Apply Transforms,
 Pivot, Flip Faces/Recalculate Outside; View: frame,
 Normals/Grid/Snap toggles, Diagnostics, Reset
 Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
@@ -428,9 +428,13 @@ the two faces sharing an edge merge into one polygon, and vertices
 still used by other faces are always retained (only orphaned
 vertices are pruned), which cleans up bake triangulation seams;
 Face mode deletes the selected face(s), leaving a hole; Vertex
-mode refuses rather than deleting the object. Boundary or
-non-manifold edges refuse with a status note. Marquee-selected
-edge/face sets act as one undo step.
+mode dissolves the selected vertex/vertices when removal
+preserves the shape — collinear degree-2, interior planar
+(grid intersection, fan centre), duplicate, unused, or a
+T-junction vertex once its coplanar seam dissolves — and refuses
+real corners whose removal would change the shape, rather than
+deleting the object. Boundary or non-manifold edges refuse with
+a status note. Marquee-selected element sets act as one undo step.
 
 Grid: cell size (default 1 m) and snap toggle in the top bar (also
 View menu). Grid visibility is per pane — the grid toggle in each
@@ -557,6 +561,21 @@ intersects itself is refused — select the original objects or
 split it first — as are open (boundary-edge) and non-manifold
 meshes, with the reason in the status bar and the scene untouched.
 Status/diagnostics report volume before → after. One undo step.
+**Cleanup** (Edit/Model menu, inspector button, Object mode) is
+the shape-preserving tidy-up for bake/CSG residue: selected
+objects/groups — groups expand, Ghost/Off included, reference
+planes skipped — dissolve collinear degree-2 vertices (the
+midpoints split edges leave behind) and interior planar
+vertices, dissolve coplanar seam edges where both faces share
+the same effective material, and remove duplicate/unused
+vertices. Instances clean once per shared mesh and propagate to
+every sibling (counts are per unique mesh). The result is
+validated before it lands — a watertight solid stays watertight,
+volume/area/bounds hold — or the mesh is refused unchanged with
+the reason; a clean mesh is a no-op with no undo step.
+Parametric Plane/Circle grids are skipped, since their segment
+vertices are deliberate. Status/diagnostics report the counts
+removed. One undo step.
 
 Masks: select an object and set **Mask for** in the inspector to another
 object or group. The mask is a non-destructive render modifier: in
