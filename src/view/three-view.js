@@ -1193,6 +1193,70 @@ export class ThreeView {
 
     this.drawGizmo();
     this.drawFaceArrow();
+    this.drawPivot();
+  }
+
+  // Custom pivot marker layout: world point + screen-constant
+  // size (~16px arms), or null when the pivot is disabled.
+  pivotLayout() {
+    const point = this.store.pivotPoint();
+    if (!point) return null;
+    const centre = toVector3(point);
+    const armPx = 16;
+    const size = this.rig.isOrtho
+      ? this.rig.metresPerPixel(this.height) * armPx
+      : (2 * centre.distanceTo(this.rig.camera.position)
+        * Math.tan(this.rig.perspCamera.fov * Math.PI / 360)
+        * armPx) / this.height;
+    if (!(size > 0) || !Number.isFinite(size)) return null;
+    const screen = this.project(centre);
+    if (screen.behind) return null;
+    return { point, centre, size, screen };
+  }
+
+  // Pivot marker under a pane pixel (within 14px of its centre).
+  pickPivot(px, py) {
+    const layout = this.pivotLayout();
+    if (!layout) return null;
+    return Math.hypot(px - layout.screen.x, py - layout.screen.y) <= 14
+      ? layout : null;
+  }
+
+  // Draw the custom pivot: magenta octahedron + world-axis cross,
+  // depth-test off, above the gizmo. Distinct from the accent
+  // selection / yellow hover family; turns yellow when hot
+  // (hovered or being dragged).
+  drawPivot() {
+    const layout = this.pivotLayout();
+    if (!layout) return;
+    const { centre, size } = layout;
+    const color = this.store.pivotHot ? '#ffd94d' : '#ff4fd8';
+    const add = (object) => {
+      object.renderOrder = RENDER_ORDER.pivot;
+      this.overlayGroup.add(object);
+    };
+    const arms = [];
+    for (const axis of [0, 1, 2]) {
+      const dir = new THREE.Vector3();
+      dir.setComponent(axis, size);
+      arms.push(centre.clone().sub(dir), centre.clone().add(dir));
+    }
+    add(new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(arms),
+      new THREE.LineBasicMaterial({
+        color, transparent: true, opacity: 0.95,
+        depthTest: false, depthWrite: false,
+      }),
+    ));
+    const diamond = new THREE.Mesh(
+      new THREE.OctahedronGeometry(size * 0.42),
+      new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity: 0.95,
+        depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+      }),
+    );
+    diamond.position.copy(centre);
+    add(diamond);
   }
 
   // --- picking ------------------------------------------------------------------

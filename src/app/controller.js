@@ -18,6 +18,7 @@ import { edgesOf } from '../model/mesh-data.js';
 import {
   solveDragSnap, solveAlignmentSnap, alignmentSnapStatus,
 } from '../model/drag-snap.js';
+import { resolvePivotDrag } from '../model/pivot.js';
 import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
 import {
   cleavePlaneFromLine, alignmentSnapEdgeParameter, resolveFaceCleaveSnap,
@@ -203,6 +204,7 @@ export class Controller {
           : store.insetArmed ? 'ew-resize' : 'default';
       }
       if (this.drag?.type === 'gizmo') this.cancelGizmoDrag();
+      if (this.drag?.type === 'pivot') this.cancelPivotDrag();
       if (this.drag?.type === 'face-arrow') store.cancelFaceArrowDrag();
       if (this.drag?.type === 'cleave') store.setCleaveObjectDrag(null);
       this.clearDragSnapMarker();
@@ -216,6 +218,7 @@ export class Controller {
     });
     viewportEl.addEventListener('pointerleave', () => {
       if (this.drag) return;
+      store.setPivotHot(false);
       this.hoverCandidate = null;
       this.view.setHover(null);
       this.view.setGizmoHover(null);
@@ -253,12 +256,16 @@ export class Controller {
       // Shift released mid Move-gizmo drag: re-snap without
       // alignment (grid/free fallback) under the stationary
       // cursor, exactly as pressing it re-snaps with alignment.
-      if (e.key === 'Shift') this.refreshGizmoShiftSnap(false);
+      if (e.key === 'Shift') {
+        this.refreshGizmoShiftSnap(false);
+        this.refreshPivotShiftSnap(false);
+      }
     });
     // Losing focus mid-Space-drag must not leave pan stuck on.
     window.addEventListener('blur', () => {
       this.spaceDown = false;
       this.refreshGizmoShiftSnap(false);
+      this.refreshPivotShiftSnap(false);
     });
   }
 
@@ -1331,6 +1338,138 @@ export class Controller {
     store.setStatus('Gizmo drag cancelled');
   }
 
+  // --- custom pivot marker drag ----------------------------------------------
+  // Dragging the magenta pivot marker moves the pivot in the
+  // pane's drag plane (ortho view axes; Perspective ground plane
+  // through the pivot, like object drags). Snapping (pivot.js):
+  // exact vertex snap within 14px wins, then Shift alignment to
+  // a visible vertex coordinate, then grid. No undo step — the
+  // pivot is editor state persisted with the layout.
+  tryStartPivotDrag(event) {
+    const { store } = this;
+    if (!store.pivot.enabled || store.cleaveArmed || store.insetArmed) {
+      return false;
+    }
+    const { px, py } = this.view.ndcFromEvent(event);
+    const layout = this.view.pickPivot(px, py);
+    if (!layout) return false;
+    const start = [...layout.point];
+    const drag = {
+      type: 'pivot',
+      start,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      snap: null,
+      shiftKey: Boolean(event.shiftKey),
+      lastPointer: null,
+      axes: this.rig.isOrtho
+        ? [this.rig.def.uAxis, this.rig.def.vAxis] : [0, 2],
+      // Visible vertices for vertex/alignment snap, snapshotted
+      // (the scene doesn't change during a pivot drag).
+      sources: this.alignmentSourceVertices([]),
+      axisPixelsPerMetre: [0, 1, 2].map((axis) => {
+        const a = this.view.project(new THREE.Vector3(...start));
+        const b = this.view.project(new THREE.Vector3(
+          ...start.map((c, i) => c + (i === axis ? 1 : 0)),
+        ));
+        return Math.hypot(b.x - a.x, b.y - a.y);
+      }),
+      plane: this.rig.isOrtho ? null
+        : new THREE.Plane(new THREE.Vector3(0, 1, 0), -start[1]),
+      planeStart: null,
+    };
+    if (drag.plane) {
+      drag.planeStart = this.rayPlanePoint(event, drag.plane);
+      if (!drag.planeStart) return false;
+    }
+    this.drag = drag;
+    store.setPivotHot(true);
+    this.view.setHover(null);
+    this.hoverCandidate = null;
+    this.el.style.cursor = 'grabbing';
+    store.setStatus(
+      `Pivot ${fmtVec(start)} — drag to move (Shift aligns to a vertex)`,
+    );
+    return true;
+  }
+
+  onPivotDragMove(event, { force = false } = {}) {
+    const { drag, store } = this;
+    drag.lastPointer = { clientX: event.clientX, clientY: event.clientY };
+    drag.shiftKey = Boolean(event.shiftKey);
+    if (!force && !drag.moved
+      && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 3) {
+      return;
+    }
+    let delta;
+    if (this.rig.isOrtho) {
+      delta = this.rig.screenDeltaToWorld(
+        event.clientX - drag.startX, event.clientY - drag.startY,
+        this.view.height,
+      ).toArray();
+    } else {
+      const point = this.rayPlanePoint(event, drag.plane);
+      if (!point || !drag.planeStart) return;
+      delta = point.sub(drag.planeStart).toArray();
+      delta[1] = 0;
+    }
+    const { px, py } = this.view.ndcFromEvent(event);
+    const vertexCandidates = drag.sources.map((source) => {
+      const screen = this.view.project(new THREE.Vector3(...source.point));
+      return {
+        ...source,
+        screenDistancePx: screen.behind
+          ? Infinity
+          : Math.hypot(px - screen.x, py - screen.y),
+      };
+    });
+    const { point, snap } = resolvePivotDrag({
+      start: drag.start,
+      delta,
+      axes: drag.axes,
+      cell: store.grid.cell,
+      snap: store.grid.snap,
+      shiftKey: event.shiftKey,
+      vertexCandidates,
+      alignmentSources: drag.sources,
+      pixelsPerMetre: drag.axisPixelsPerMetre,
+    });
+    drag.snap = snap;
+    drag.moved = true;
+    store.setPivot({ enabled: true, point });
+    store.setGizmoAlignmentSnap(snap?.alignments ?? null);
+    this.showDragSnapMarker(snap);
+    store.setStatus(
+      `Pivot ${fmtVec(point)}`
+      + (snap?.kind === 'vertex' ? ` · Snap ${snap.label}` : '')
+      + alignmentSnapStatus(snap?.alignments)
+      + (snap?.kind === 'grid' ? ' · Snap grid' : ''),
+    );
+  }
+
+  refreshPivotShiftSnap(shiftKey) {
+    const { drag } = this;
+    if (drag?.type !== 'pivot') return;
+    if (drag.shiftKey === shiftKey || !drag.lastPointer) return;
+    drag.shiftKey = shiftKey;
+    this.onPivotDragMove(
+      { ...drag.lastPointer, shiftKey }, { force: true },
+    );
+  }
+
+  cancelPivotDrag() {
+    const { drag, store } = this;
+    if (drag?.type !== 'pivot') return;
+    store.setPivot({ enabled: true, point: drag.start });
+    store.setGizmoAlignmentSnap(null);
+    store.setPivotHot(false);
+    this.clearDragSnapMarker();
+    this.drag = null;
+    this.el.style.cursor = 'default';
+    store.setStatus('Pivot drag cancelled');
+  }
+
   onPointerDown(event) {
     this.hooks.onActivate?.();
     this.el.setPointerCapture(event.pointerId);
@@ -1373,6 +1512,14 @@ export class Controller {
       this.store.commitInset();
       return;
     }
+
+    // Pivot marker: dragging it moves the custom pivot. It wins
+    // over picking/face-arrow, except Move/Scale gizmo handles
+    // (checked below, then the marker is the fallback) — the
+    // Scale centre sits on the pivot, and uniform scale must
+    // stay reachable there. Rotate rings never cover the centre.
+    if (!['move', 'scale'].includes(this.store.gizmoMode)
+      && this.tryStartPivotDrag(event)) return;
 
     // Face arrow: drag along the face normal to translate the
     // selected face(s) (Face mode, no other tool). It takes
@@ -1430,6 +1577,9 @@ export class Controller {
       if (handle && this.startGizmoDrag(event, handle)) return;
       if (handle) return; // handle refused (axis at camera): no fall-through
     }
+
+    // Pivot marker fallback after Move/Scale handles missed.
+    if (this.tryStartPivotDrag(event)) return;
 
     // Cleave armed: clicks belong to the tool, not selection/move.
     // Face mode is two-point and works in every pane (the ghost
@@ -1707,6 +1857,10 @@ export class Controller {
       this.onGizmoDragMove(event);
       return;
     }
+    if (drag?.type === 'pivot') {
+      this.onPivotDragMove(event);
+      return;
+    }
     if (drag?.type === 'face-arrow') {
       const ray = this.rayFromEvent(event);
       const param = drag.startParam === null ? null : rayAxisParam(
@@ -1747,6 +1901,20 @@ export class Controller {
         );
         return;
       }
+      // Pivot marker hover (hot in every pane, grab cursor).
+      if (store.pivot.enabled && !store.cleaveArmed && !store.insetArmed) {
+        const { px, py } = this.view.ndcFromEvent(event);
+        const overPivot = Boolean(this.view.pickPivot(px, py));
+        store.setPivotHot(overPivot);
+        if (overPivot && !['move', 'scale'].includes(store.gizmoMode)) {
+          this.view.setHover(null);
+          this.hoverCandidate = null;
+          this.el.style.cursor = 'grab';
+          const label = 'Pivot — drag to move (Shift aligns to a vertex)';
+          if (store.status !== label) store.setStatus(label);
+          return;
+        }
+      } else store.setPivotHot(false);
       if (!store.gizmoMode && !store.cleaveArmed && !store.insetArmed
         && !event.shiftKey) {
         const { px, py } = this.view.ndcFromEvent(event);
@@ -1930,6 +2098,25 @@ export class Controller {
       this.drag = null;
       return;
     }
+    if (drag?.type === 'pivot') {
+      if (drag.lastPointer && event) {
+        this.onPivotDragMove(event, { force: true });
+      }
+      this.clearDragSnapMarker();
+      store.setGizmoAlignmentSnap(null);
+      store.setPivotHot(false);
+      this.el.style.cursor = 'default';
+      if (drag.moved) {
+        store.recordDiagnostic('Set pivot', 'success',
+          `pivot dragged to ${fmtVec(store.pivot.point)}`
+          + (drag.snap ? ` (snap: ${drag.snap.kind} ${drag.snap.label})` : ''));
+        store.setStatus(
+          `Pivot ${fmtVec(store.pivot.point)} — Rotate/Scale act about it`,
+        );
+      }
+      this.drag = null;
+      return;
+    }
     if (drag?.type === 'face-arrow') {
       this.view.setFaceArrowHover(false);
       this.el.style.cursor = 'default';
@@ -2059,6 +2246,10 @@ export class Controller {
       this.refreshGizmoShiftSnap(true);
       return;
     }
+    if (event.key === 'Shift' && this.drag?.type === 'pivot') {
+      this.refreshPivotShiftSnap(true);
+      return;
+    }
     // Four controllers listen on window; only the active pane's acts.
     if (this.hooks.isActive && !this.hooks.isActive()) return;
     // Typing in a field / using a drop-down must not trigger app
@@ -2169,6 +2360,8 @@ export class Controller {
         } else if (store.insetArmed) {
           store.cancelInset();
           store.setStatus('Inset cancelled');
+        } else if (this.drag?.type === 'pivot') {
+          this.cancelPivotDrag(); // restores the pre-drag pivot
         } else if (this.drag?.type === 'gizmo') {
           this.cancelGizmoDrag(); // restores the pre-drag scene
         } else if (this.drag?.type === 'marquee' || this.drag?.type === 'cleave') {

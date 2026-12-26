@@ -2,7 +2,7 @@
 // A selected element set (vertex/edge/face, marquee or shift-click)
 // gets world-space Position (combined centroid), Scale factor and
 // Rotation delta fields, all applied to the set as a unit; several
-// selected nodes get centroid Position + Scale; a single
+// selected nodes get centroid Position + Scale + Rotation delta; a single
 // object/group/reference plane gets local Position/Rotation (local
 // to the parent group, world at the root), Scale factor fields
 // (object/group only), mask assignment + Bake Mask/Bake All Masks
@@ -34,7 +34,7 @@ export class InspectorPanel extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (!['scene', 'selection'].includes(detail.kind)) return;
+      if (!['scene', 'selection', 'pivot'].includes(detail.kind)) return;
       // Don't clobber a value the user is typing or a slider being
       // dragged (opacity streams transient scene changes). The focused
       // element is the control host (its field lives in shadow DOM).
@@ -188,6 +188,52 @@ export class InspectorPanel extends HTMLElement {
         <span class="swatch" style="background:${escapeHtml(material.color)}"></span>
         Material: ${escapeHtml(material.name)}</p>`;
     };
+    // Custom pivot: rotate/scale centre override. XYZ are world
+    // metres (units parse); editing a field enables the pivot.
+    // Buttons mirror the Model > Pivot submenu.
+    const pivotFields = () => `
+      <fieldset>
+        <legend>Pivot (m, world)</legend>
+        <sed-checkbox data-pivot-enabled data-focus-key="pivot-enabled"
+          ${store.pivot.enabled ? 'checked' : ''}>Custom pivot</sed-checkbox>
+        <div class="vector-fields">
+          ${store.pivot.point.map((value, axis) => `
+            <label><span>${AXES[axis]}</span>
+              <sed-input type="text" data-pivot-axis="${axis}"
+                aria-label="Pivot ${AXES[axis]} (m, or ft/in/cm)"
+                value="${formatMetres(value)}"></sed-input>
+            </label>`).join('')}
+        </div>
+        <div class="button-grid">
+          <sed-button data-pivot-centroid
+            title="Place the pivot at the selection centroid and enable it">Set to Centroid</sed-button>
+          <sed-button data-pivot-reset
+            title="Back to rotating about the selection centroid">Reset Pivot</sed-button>
+          <sed-button data-set-origin-pivot
+            title="Move the selected origin(s) onto the pivot, appearance unchanged">Set Origin to Pivot</sed-button>
+        </div>
+      </fieldset>`;
+    const bindPivot = () => {
+      this.querySelector('[data-pivot-enabled]')
+        ?.addEventListener('change', () => store.togglePivot());
+      this.querySelectorAll('[data-pivot-axis]').forEach((input) => {
+        input.addEventListener('change', () => {
+          const value = parseLengthToMetres(input.value);
+          const axis = Number(input.dataset.pivotAxis);
+          if (value === null || !store.setPivotAxis(axis, value)) {
+            input.value = formatMetres(store.pivot.point[axis]);
+          } else {
+            input.value = formatMetres(store.pivot.point[axis]);
+          }
+        });
+      });
+      this.querySelector('[data-pivot-centroid]')
+        ?.addEventListener('click', () => store.setPivotToSelectionCentroid());
+      this.querySelector('[data-pivot-reset]')
+        ?.addEventListener('click', () => store.resetPivot());
+      this.querySelector('[data-set-origin-pivot]')
+        ?.addEventListener('click', () => store.setOriginToPivotSelected());
+    };
     const bindCentroidPosition = () => {
       this.querySelectorAll('[data-element-position-axis]').forEach((input) => {
         input.addEventListener('change', () => {
@@ -234,11 +280,13 @@ export class InspectorPanel extends HTMLElement {
         ${dimensionFields()}
         ${scaleFields()}
         ${rotationFields()}
+        ${pivotFields()}
         ${moveButtons}`;
       bindCentroidPosition();
       bindDimensions();
       bindScale();
       bindRotation();
+      bindPivot();
       bindMoveButtons();
       restoreFocus();
       return;
@@ -262,12 +310,17 @@ export class InspectorPanel extends HTMLElement {
         ${lengthFields('Position (m, world)', multiCentroid, 'data-element-position-axis')}
         ${hasMesh ? dimensionFields() : ''}
         ${hasMesh ? scaleFields() : ''}
+        ${rotationFields()}
+        ${pivotFields()}
         ${moveButtons}` : `
-        <p class="hint">Nothing selected.</p>`}`;
+        <p class="hint">Nothing selected.</p>
+        ${pivotFields()}`}`;
+      bindPivot();
       if (multiCentroid) {
         bindCentroidPosition();
         bindDimensions();
         bindScale();
+        bindRotation();
         bindMoveButtons();
       }
       restoreFocus();
@@ -409,7 +462,9 @@ export class InspectorPanel extends HTMLElement {
       ${lengthFields('Position (m)', node.position, 'data-position-axis')}
       ${node.kind === 'reference' ? '' : dimensionFields()}
       ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
+      ${rotationFields()}
       ${node.kind === 'reference' ? '' : scaleFields()}
+      ${pivotFields()}
       ${moveButtons}`;
     const bindVector = (selector, apply) => {
       this.querySelectorAll(selector).forEach((input) => {
@@ -473,6 +528,8 @@ export class InspectorPanel extends HTMLElement {
     });
     bindDimensions();
     bindScale();
+    bindRotation();
+    bindPivot();
     bindMoveButtons();
     if (node.kind === 'reference') this.wireReference(node);
     restoreFocus();

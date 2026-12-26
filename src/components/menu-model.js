@@ -101,6 +101,26 @@ export const buildMenus = (state) => [
         ],
       }),
       sep(),
+      // Custom pivot: rotate/scale about a placed point instead
+      // of the selection centroid (drag its marker in a pane).
+      item('pivot', 'Pivot', {
+        submenu: [
+          item('toggle-pivot', 'Custom Pivot', {
+            kind: 'checkbox', checked: state.pivotEnabled,
+          }),
+          item('pivot-to-centroid', 'Set Pivot to Selection Centroid', {
+            disabled: !state.hasSelection && !state.hasElements,
+          }),
+          item('pivot-reset', 'Reset Pivot', {
+            disabled: !state.pivotEnabled,
+          }),
+          sep(),
+          item('set-origin-to-pivot', 'Set Origin to Pivot', {
+            disabled: !state.canSetOriginToPivot,
+          }),
+        ],
+      }),
+      sep(),
       item('flip-faces', 'Flip Faces', {
         shortcut: 'Shift+N', disabled: !state.canFlipFaces,
       }),
@@ -206,6 +226,9 @@ export const menuStateFromStore = (store) => {
     canBakeMask: Boolean(single
       && ((single.kind === 'object' && single.maskFor) || maskedTarget)),
     canApplyTransforms: selection.nodes.length > 0,
+    hasElements: selection.elements.length > 0,
+    pivotEnabled: Boolean(store.pivot?.enabled),
+    canSetOriginToPivot: store.canSetOriginToPivot(),
     canFlipFaces: store.canFlipFaces(),
     canRecalculateOutside: store.canRecalculateOutside(),
     showNormals: store.showNormals,

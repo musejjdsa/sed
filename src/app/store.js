@@ -19,7 +19,7 @@ import {
   deserializeSceneWithReport, hierarchyRepairSummary,
   repairSceneHierarchy, descendantsOf, parentOf,
   elementsCentroidWorld, moveElementsWorld, moveTargetsWorld,
-  rotateElementsWorld, rotateTargetsWorld, rotateNodeWorldAbout,
+  rotateTargetsWorld, rotateNodeWorldAbout,
   elementTargets,
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
   targetsBoundsWorld,
@@ -27,6 +27,7 @@ import {
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
   planeCrossesObjects, worldMatrix, normalizeNodeSelection,
   applyTransforms, applyTransformsWouldChange, flipSceneFaces,
+  setOriginToPivot, setOriginToPivotWouldChange,
   recalculateSceneOutside, clearStalePrimitiveParams,
   normalizePrimitiveParams, regeneratePrimitive,
   isParametricPrimitiveIntact,
@@ -47,6 +48,7 @@ import {
   duplicateMaterial, ensureSceneMaterials, updateMaterial,
 } from '../model/materials.js';
 import { faceCenter, faceNormal } from '../model/mesh-data.js';
+import { normalizePivot } from '../model/pivot.js';
 import { parseLengthToMetres, formatMetres } from '../model/units.js';
 import {
   invert, transformDirection, transformPoint,
@@ -153,6 +155,16 @@ export class Store extends EventTarget {
     // label,nodeId,index} }] or null. Shared so every pane draws
     // the guide + source ring, not just the dragged pane.
     this.gizmoAlignmentSnap = null;
+    // Custom transform pivot { enabled, point:[x,y,z] world }:
+    // when enabled, the Rotate/Scale gizmo and the inspector
+    // Rotation delta / Scale factor act about this point instead
+    // of the selection centroid (Move is unchanged — translation
+    // has no centre). Editor state, persisted with the layout by
+    // modeler-app; never in scene JSON/autosave (pivot.js).
+    this.pivot = normalizePivot(null);
+    // Pivot marker hover/drag highlight (shared so every pane
+    // draws the marker hot, not just the hovered one).
+    this.pivotHot = false;
     // Material library selection (UI state, not serialized): the
     // material the Materials panel edits / Apply assigns.
     ensureSceneMaterials(this.scene);
@@ -463,6 +475,9 @@ export class Store extends EventTarget {
   // Where the gizmo sits, or null when it shouldn't draw: no
   // selection, a scale gizmo over reference planes only (they size
   // by Width), or move/rotate over locked reference planes only.
+  // Move sits at the selection centroid; Rotate/Scale sit at the
+  // custom pivot when one is enabled (that is the point they
+  // turn/scale about), else the centroid.
   gizmoCentroid() {
     if (!this.gizmoMode) return null;
     if (!this.selection.elements.length && !this.selection.nodes.length) {
@@ -477,7 +492,148 @@ export class Store extends EventTarget {
         const node = this.scene.nodes[id];
         return !node || (node.kind === 'reference' && node.locked);
       })) return null;
+    if (this.gizmoMode !== 'move' && this.pivot.enabled) {
+      return [...this.pivot.point];
+    }
     return this.selectionCentroidWorld();
+  }
+
+  // --- custom pivot -----------------------------------------------------------
+  // The enabled pivot point (world), or null when transforms
+  // should use the selection centroid.
+  pivotPoint() {
+    return this.pivot.enabled ? [...this.pivot.point] : null;
+  }
+
+  // Centre for rotate/scale of the current selection: the custom
+  // pivot when enabled, else the selection centroid.
+  transformCentreWorld() {
+    return this.pivotPoint() ?? this.selectionCentroidWorld();
+  }
+
+  setPivotHot(hot) {
+    const value = Boolean(hot);
+    if (value === this.pivotHot) return;
+    this.pivotHot = value;
+    this.emit('pivot');
+  }
+
+  // Replace pivot state (toggle, numeric edit, marker drag).
+  // Emits 'pivot' so panes redraw the marker/gizmo and the app
+  // persists it with the layout. No undo step — editor state.
+  setPivot(pivot, { status = null } = {}) {
+    const next = normalizePivot(pivot);
+    if (JSON.stringify(next) === JSON.stringify(this.pivot)) return false;
+    this.pivot = next;
+    this.emit('pivot');
+    if (status) this.setStatus(status);
+    return true;
+  }
+
+  togglePivot() {
+    if (this.pivot.enabled) {
+      return this.setPivot(
+        { ...this.pivot, enabled: false },
+        { status: 'Custom pivot off — rotating about the selection centroid' },
+      );
+    }
+    // First enable with the point still at its untouched origin
+    // default would surprise; seed it from the selection instead
+    // when there is one and the point was never moved. A point
+    // the user placed (non-origin, or reset keeps it) is kept.
+    const untouched = this.pivot.point.every((c) => c === 0);
+    const centroid = untouched ? this.selectionCentroidWorld() : null;
+    return this.setPivot(
+      { enabled: true, point: centroid ?? this.pivot.point },
+      { status: 'Custom pivot on — drag the marker or edit Pivot in the inspector' },
+    );
+  }
+
+  setPivotToSelectionCentroid() {
+    const centroid = this.selectionCentroidWorld();
+    if (!centroid) {
+      this.setStatus('Select something first, then Set Pivot to Selection Centroid');
+      this.recordDiagnostic('Set pivot', 'refused', 'nothing selected');
+      return false;
+    }
+    const changed = this.setPivot({ enabled: true, point: centroid });
+    this.setStatus(
+      `Pivot set to selection centroid (${centroid.map((c) => c.toFixed(2)).join(', ')})`,
+    );
+    this.recordDiagnostic('Set pivot', 'success',
+      `pivot = selection centroid (${centroid.map((c) => c.toFixed(3)).join(', ')})`);
+    return changed;
+  }
+
+  // Reset = back to centroid behaviour. The point is kept so
+  // re-enabling restores where it was.
+  resetPivot() {
+    if (!this.pivot.enabled) {
+      this.setStatus('Pivot already reset — rotating about the selection centroid');
+      return false;
+    }
+    const changed = this.setPivot({ ...this.pivot, enabled: false });
+    this.setStatus('Pivot reset — rotating about the selection centroid');
+    this.recordDiagnostic('Reset pivot', 'success',
+      'custom pivot disabled; centroid behaviour restored');
+    return changed;
+  }
+
+  setPivotAxis(axis, value) {
+    if (![0, 1, 2].includes(axis) || !Number.isFinite(value)) return false;
+    const point = [...this.pivot.point];
+    point[axis] = value;
+    return this.setPivot({ enabled: true, point });
+  }
+
+  canSetOriginToPivot() {
+    return this.pivot.enabled && this.selection.nodes.length > 0
+      && !this.selection.elements.length;
+  }
+
+  // Permanently re-origin the selected node(s) onto the pivot
+  // (scene-model setOriginToPivot): origin lands on the pivot,
+  // world appearance identical, instances made single-user
+  // first. One undo step; already-there is a no-op.
+  setOriginToPivotSelected() {
+    if (!this.pivot.enabled) {
+      this.setStatus('Enable the custom pivot first, then Set Origin to Pivot');
+      this.recordDiagnostic('Set origin to pivot', 'refused',
+        'custom pivot not enabled');
+      return null;
+    }
+    if (!this.selection.nodes.length || this.selection.elements.length) {
+      this.setStatus('Select an object or group first, then Set Origin to Pivot');
+      this.recordDiagnostic('Set origin to pivot', 'refused',
+        'no node selection');
+      return null;
+    }
+    if (!setOriginToPivotWouldChange(
+      this.scene, this.selection.nodes, this.pivot.point,
+    )) {
+      this.setStatus('Set Origin to Pivot: origin already at the pivot');
+      this.recordDiagnostic('Set origin to pivot', 'info',
+        'selection already originates at the pivot');
+      return { nodes: 0, objects: 0, groups: 0, references: 0, vertices: 0 };
+    }
+    const result = this.mutate((scene) => setOriginToPivot(
+      scene, this.selection.nodes, this.pivot.point,
+    ));
+    const parts = [
+      result.objects && `${result.objects} object(s)`,
+      result.groups && `${result.groups} group(s)`,
+      result.references && `${result.references} reference plane(s)`,
+    ].filter(Boolean);
+    this.setStatus(
+      `Origin set to pivot on ${parts.join(', ')} — world appearance unchanged`
+      + (result.madeSingleUser?.length
+        ? `; made single user: ${result.madeSingleUser.join(', ')}` : ''),
+    );
+    this.recordDiagnostic('Set origin to pivot', 'success',
+      `re-origined ${parts.join(', ')} onto pivot `
+      + `(${this.pivot.point.map((c) => c.toFixed(3)).join(', ')}); `
+      + `${result.vertices} vertices rewritten; world unchanged`);
+    return result;
   }
 
   // Selected node ids with descendants of other selected nodes
@@ -2211,7 +2367,8 @@ export class Store extends EventTarget {
     return this.setSelectionPositionAxis(axis, value);
   }
 
-  // Inspector scale edit: relative factor about the centroid along
+  // Inspector scale edit: relative factor about the transform
+  // centre (custom pivot when enabled, else the centroid) along
   // one world axis, applied to the element set, or to the selected
   // object/group meshes when no elements are selected (reference
   // planes have no scale fields). Baked into vertices, deduped so
@@ -2220,17 +2377,18 @@ export class Store extends EventTarget {
     if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return false;
     if (this.selection.elements.length) {
       const targets = this.elementTargets();
-      const centroid = elementsCentroidWorld(this.scene, this.selection.elements);
-      if (!centroid || !targets.length) return false;
-      this.mutate((scene) => scaleTargetsWorld(scene, targets, centroid, axis, factor));
+      const centre = this.transformCentreWorld();
+      if (!centre || !targets.length) return false;
+      this.mutate((scene) => scaleTargetsWorld(scene, targets, centre, axis, factor));
       return true;
     }
     const targets = this.selection.nodes
       .flatMap((id) => nodeVertexTargets(this.scene, id));
     if (!targets.length) return false;
-    const centroid = targetsCentroidWorld(this.scene, targets);
-    if (!centroid) return false;
-    this.mutate((scene) => scaleTargetsWorld(scene, targets, centroid, axis, factor));
+    const centre = this.pivotPoint()
+      ?? targetsCentroidWorld(this.scene, targets);
+    if (!centre) return false;
+    this.mutate((scene) => scaleTargetsWorld(scene, targets, centre, axis, factor));
     return true;
   }
 
@@ -2300,16 +2458,35 @@ export class Store extends EventTarget {
     return true;
   }
 
-  // Inspector rotation edit: delta degrees about the element set's
-  // centroid around one world axis (single element included).
-  // Object rotation stays the absolute Rotation fields.
+  // Inspector rotation edit: delta degrees about the transform
+  // centre (custom pivot when enabled, else the centroid) around
+  // one world axis. Element sets rotate their deduped vertices;
+  // node selections orbit rigidly about the centre (locked
+  // reference planes excluded, like the gizmo). The absolute
+  // Rotation fields still set a single node's own rotation.
   rotateSelectedAxis(axis, degrees) {
     if (!Number.isFinite(degrees) || !degrees) return false;
-    if (!this.selection.elements.length) return false;
-    const elements = this.selection.elements;
+    const centre = this.transformCentreWorld();
+    if (!centre) return false;
+    if (this.selection.elements.length) {
+      const targets = this.elementTargets();
+      if (!targets.length) return false;
+      let rotated = false;
+      this.mutate((scene) => {
+        rotated = rotateTargetsWorld(scene, targets, centre, axis, degrees);
+      });
+      return rotated;
+    }
+    const roots = this.selectedRootIds().filter((id) => {
+      const node = this.scene.nodes[id];
+      return node && !(node.kind === 'reference' && node.locked);
+    });
+    if (!roots.length) return false;
     let rotated = false;
     this.mutate((scene) => {
-      rotated = rotateElementsWorld(scene, elements, axis, degrees);
+      rotated = roots.map((id) => rotateNodeWorldAbout(
+        scene, id, centre, axis, degrees,
+      )).some(Boolean);
     });
     return rotated;
   }

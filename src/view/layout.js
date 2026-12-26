@@ -15,6 +15,7 @@ import { DEFAULT_RENDER_MODES, normalizeRenderModes } from './render-modes.js';
 import { normalizeGridSettings } from './grid-settings.js';
 import { normalizeGhostSettings } from './ghost-settings.js';
 import { normalizeDiagnosticSettings } from '../app/diagnostics.js';
+import { normalizePivot } from '../model/pivot.js';
 
 export const PANE_COUNT = 4;
 export const LARGE_PANE = 3;
@@ -46,6 +47,9 @@ export const DEFAULT_LAYOUT = Object.freeze({
   // Diagnostics log settings (app/diagnostics.js): enabled +
   // history size. Entries themselves are session-only.
   diagnosticSettings: Object.freeze(normalizeDiagnosticSettings(null)),
+  // Custom transform pivot (model/pivot.js): editor state, so it
+  // persists with the layout — never in scene JSON/autosave.
+  pivot: Object.freeze(normalizePivot(null)),
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -136,6 +140,7 @@ export const normalizeLayout = (raw, validViews) => {
     gridSettings: normalizeGridSettings(null),
     ghostSettings: normalizeGhostSettings(null),
     diagnosticSettings: normalizeDiagnosticSettings(null),
+    pivot: normalizePivot(null),
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -177,5 +182,6 @@ export const normalizeLayout = (raw, validViews) => {
   fallback.diagnosticSettings = normalizeDiagnosticSettings(
     raw.diagnosticSettings,
   );
+  fallback.pivot = normalizePivot(raw.pivot);
   return fallback;
 };

@@ -111,6 +111,7 @@ export class ModelerApp extends HTMLElement {
     this.store.gridSettings = this.layout.gridSettings;
     this.store.ghostSettings = this.layout.ghostSettings;
     this.store.diagnosticSettings = this.layout.diagnosticSettings;
+    this.store.pivot = this.layout.pivot;
     if (autosave.status === 'ok' && autosave.repairSummary) {
       this.store.recordDiagnostic('Autosave restore', 'success',
         `hierarchy repaired: ${autosave.repairSummary}`);
@@ -524,7 +525,15 @@ export class ModelerApp extends HTMLElement {
         this.saveLayout();
       }
       for (const pane of this.panes) pane.view.rebuild();
-    } else if (kind === 'gizmo') {
+    } else if (kind === 'gizmo' || kind === 'pivot') {
+      // Pivot persists with the layout (editor state, not scene
+      // JSON); marker + rotate/scale gizmo redraw everywhere.
+      if (kind === 'pivot'
+        && JSON.stringify(this.layout.pivot)
+          !== JSON.stringify(this.store.pivot)) {
+        this.layout.pivot = this.store.pivot;
+        this.saveLayout();
+      }
       for (const pane of this.panes) {
         pane.view.rebuildOverlay();
         pane.view.requestRender();
@@ -591,6 +600,10 @@ export class ModelerApp extends HTMLElement {
       'apply-rotation': () => store.applyTransformsSelected('rotation'),
       'apply-position': () => store.applyTransformsSelected('position'),
       'apply-all': () => store.applyTransformsSelected('all'),
+      'toggle-pivot': () => store.togglePivot(),
+      'pivot-to-centroid': () => store.setPivotToSelectionCentroid(),
+      'pivot-reset': () => store.resetPivot(),
+      'set-origin-to-pivot': () => store.setOriginToPivotSelected(),
       'flip-faces': () => store.flipFacesSelected(),
       'recalculate-outside': () => store.recalculateOutsideSelected(),
       frame: () => this.activePane().controller.frame(),

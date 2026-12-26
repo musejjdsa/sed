@@ -960,6 +960,86 @@ export const applyTransforms = (scene, ids, mode) => {
   return result;
 };
 
+// --- Set Origin to Pivot --------------------------------------------------------
+// Permanently re-origin the selected node(s) onto a world-space
+// pivot point: each node's origin lands exactly on the pivot
+// (parent-adjusted local position), its rotation is kept, and
+// what it holds is offset by newLocal^-1 * oldLocal so the world
+// appearance is identical — an object's vertices, a group's
+// children, a reference plane's baked quad (the same baked-
+// matrix trick as Apply Transforms). An instance object is made
+// single-user first: offsetting shared vertices would move every
+// sibling. A group re-origin only rewrites child transforms, so
+// instances inside it keep sharing. Nodes already originating
+// at the pivot are skipped (no history-worthy change).
+
+const isVec3Point = (v) => Array.isArray(v) && v.length === 3
+  && v.every(Number.isFinite);
+
+const originAtPivot = (scene, id, pivot) => {
+  const origin = worldPosition(scene, id);
+  return origin.every((c, axis) => Math.abs(c - pivot[axis]) <= 1e-9);
+};
+
+export const setOriginToPivotWouldChange = (scene, ids, pivot) => (
+  isVec3Point(pivot)
+  && normalizeNodeSelection(scene, ids)
+    .some((id) => scene.nodes[id] && !originAtPivot(scene, id, pivot))
+);
+
+export const setOriginToPivot = (scene, ids, pivot) => {
+  const result = {
+    nodes: 0, objects: 0, groups: 0, references: 0, vertices: 0,
+    madeSingleUser: [],
+  };
+  if (!isVec3Point(pivot)) return result;
+  for (const id of normalizeNodeSelection(scene, ids)) {
+    const node = scene.nodes[id];
+    if (!node || originAtPivot(scene, id, pivot)) continue;
+    const parentId = parentOf(scene, id);
+    const newPosition = parentId
+      ? transformPoint(invert(worldMatrix(scene, parentId)), pivot)
+      : [...pivot];
+    const baked = multiply(
+      invert(compose(newPosition, node.rotationDeg)),
+      compose(node.position, node.rotationDeg),
+    );
+    if (node.kind === 'group') {
+      for (const childId of node.children ?? []) {
+        const child = scene.nodes[childId];
+        if (!child) continue;
+        const local = multiply(
+          baked, compose(child.position, child.rotationDeg),
+        );
+        const { position, rotationDeg } = decompose(local);
+        child.position = position;
+        child.rotationDeg = rotationDeg;
+      }
+      result.groups += 1;
+    } else if (node.kind === 'reference') {
+      normalizeReference(node);
+      const { position, rotationDeg } = decompose(
+        multiply(baked, referencePlaneMatrix(node)),
+      );
+      node.bakedPosition = position;
+      node.bakedRotationDeg = rotationDeg;
+      result.references += 1;
+    } else if (node.kind === 'object' && node.mesh) {
+      if (isInstance(scene, id)) {
+        makeSingleUser(scene, id);
+        result.madeSingleUser.push(node.name);
+      }
+      node.mesh.vertices = node.mesh.vertices
+        .map((vertex) => transformPoint(baked, vertex));
+      result.objects += 1;
+      result.vertices += node.mesh.vertices.length;
+    } else continue;
+    node.position = newPosition;
+    result.nodes += 1;
+  }
+  return result;
+};
+
 // --- Normals (scene level) --------------------------------------------------------
 // Flip Faces / Recalculate Outside over the selection. Targets
 // for a flip are { nodeId, faceIndices } with faceIndices null =

@@ -173,7 +173,7 @@ active pane / its view type. The top bar holds the
 menu bar (File: New Scene/Import/Export; Edit: undo/duplicate/
 duplicate linked/make single user/delete/
 group/Merge & Weld; Model: add primitives/reference, cleave/inset/
-extrude/split/bake, Apply Transforms, Flip Faces/Recalculate Outside; View: frame, Normals/Grid/Snap toggles, Diagnostics, Reset
+extrude/split/bake, Apply Transforms, Pivot, Flip Faces/Recalculate Outside; View: frame, Normals/Grid/Snap toggles, Diagnostics, Reset
 Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
 Grid, All Preferences… `Ctrl+,`), edit-mode and transform-gizmo icons, and grid show (active
 pane)/snap/cell-size. The sidebar
@@ -317,6 +317,28 @@ Scale has no item: it is already baked by the inspector/gizmo.
 Apply Position keeps rotation (the origin lands on the parent
 origin); Apply Rotation keeps position. One undo step; a
 selection already at zero is a no-op with no history entry.
+
+Custom pivot (Model > Pivot, or the inspector's Pivot fieldset):
+enable **Custom Pivot** and the Rotate (`R`) and Scale (`T`)
+gizmos — and the inspector's Rotation Δ / Scale fields, for node
+and element selections alike — act about a placed world point
+instead of the selection centroid; the Move gizmo is unchanged.
+A magenta octahedron-and-cross marker shows the pivot in every
+pane: drag it in an ortho pane (view plane) or Perspective
+(ground plane through the pivot) with the usual snapping — an
+exact visible vertex within 14px wins, Shift aligns a coordinate
+to a visible vertex, otherwise grid snap (Snap toggle respected);
+Escape cancels the drag. Numeric X/Y/Z fields (units parse) place
+it exactly, **Set to Centroid** puts it on the selection centroid,
+and **Reset Pivot** returns to centroid behaviour (the point is
+kept for re-enabling). **Set Origin to Pivot** permanently moves
+the selected object/group/reference origin(s) onto the pivot —
+parent-adjusted, rotation kept, contents offset so the world
+appearance is identical; an instance is made single-user first
+and says so. One undo step; an origin already on the pivot is a
+no-op. The pivot is editor state: it persists with the layout
+across sessions, and is deliberately not written to scene
+Export/Import JSON or autosave.
 
 Normals: **Flip Faces** (`Shift+N`, Model menu) reverses the
 winding of the selected face(s), or every face of the selected
