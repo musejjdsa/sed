@@ -128,6 +128,11 @@ export class Store extends EventTarget {
     // Perspective pane camera(s) drawn in ortho panes (View menu
     // / All Preferences > General; persisted with the layout).
     this.showPerspectiveCamera = false;
+    // Nest instances under their display parent in the outliner
+    // (View menu / All Preferences > General; persisted with the
+    // layout). Display only — scene hierarchy is untouched.
+    // On by default.
+    this.nestInstancesInOutliner = true;
     // Set by modeler-app: () => [perspective-camera descriptors]
     // for every Perspective pane, so ortho panes can draw their
     // position/frustum. Null in standalone/test use.
@@ -319,6 +324,13 @@ export class Store extends EventTarget {
     if (value === this.showPerspectiveCamera) return;
     this.showPerspectiveCamera = value;
     this.emit('perspective-camera');
+  }
+
+  setNestInstancesInOutliner(nest) {
+    const value = Boolean(nest);
+    if (value === this.nestInstancesInOutliner) return;
+    this.nestInstancesInOutliner = value;
+    this.emit('outliner');
   }
 
   setGridSettings(patch) {

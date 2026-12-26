@@ -16,7 +16,9 @@ import { normalizeGridSettings } from './grid-settings.js';
 import { normalizeGhostSettings } from './ghost-settings.js';
 import { normalizeDiagnosticSettings } from '../app/diagnostics.js';
 import { normalizePivot } from '../model/pivot.js';
-import { normalizeCollapsedGroupIds } from './outliner-state.js';
+import {
+  normalizeCollapsedGroupIds, normalizeCollapsedInstanceIds,
+} from './outliner-state.js';
 
 export const PANE_COUNT = 4;
 export const LARGE_PANE = 3;
@@ -59,6 +61,12 @@ export const DEFAULT_LAYOUT = Object.freeze({
   // (view/outliner-state.js): editor state, persists with the
   // layout — never in scene JSON/autosave.
   collapsedOutlinerGroups: Object.freeze([]),
+  // Nest instances beneath their earliest-created display parent
+  // in the Scene list (display only; actual hierarchy untouched).
+  // On by default, including layouts saved before it existed.
+  nestInstancesInOutliner: true,
+  // Instance parents collapsed in the Scene list, by node id.
+  collapsedOutlinerInstances: Object.freeze([]),
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -152,6 +160,8 @@ export const normalizeLayout = (raw, validViews) => {
     diagnosticSettings: normalizeDiagnosticSettings(null),
     pivot: normalizePivot(null),
     collapsedOutlinerGroups: [],
+    nestInstancesInOutliner: DEFAULT_LAYOUT.nestInstancesInOutliner,
+    collapsedOutlinerInstances: [],
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -199,6 +209,12 @@ export const normalizeLayout = (raw, validViews) => {
   fallback.pivot = normalizePivot(raw.pivot);
   fallback.collapsedOutlinerGroups = normalizeCollapsedGroupIds(
     raw.collapsedOutlinerGroups,
+  );
+  if (typeof raw.nestInstancesInOutliner === 'boolean') {
+    fallback.nestInstancesInOutliner = raw.nestInstancesInOutliner;
+  }
+  fallback.collapsedOutlinerInstances = normalizeCollapsedInstanceIds(
+    raw.collapsedOutlinerInstances,
   );
   return fallback;
 };

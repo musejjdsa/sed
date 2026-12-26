@@ -160,14 +160,14 @@ test('wiring: disclosure, aria-expanded, tree keys, persistence event', () => {
   assert.match(outliner, /ArrowLeft/);
   assert.match(outliner, /toggleGroupCollapsed/);
   assert.match(outliner, /outliner-collapse-change/);
-  assert.match(outliner, /expandAncestors/); // rename reaches hidden rows
+  assert.match(outliner, /expandOutlinerAncestors/); // rename reaches hidden rows
   // Disclosure click must not select: handler only toggles.
   assert.match(
     outliner,
     /data-disclosure[\s\S]{0,300}toggleGroupCollapsed\(button\.dataset\.disclosure\)/,
   );
   const app = source('../src/components/modeler-app.js');
-  assert.match(app, /collapsedGroupIds =\s*\n?\s*this\.layout\.collapsedOutlinerGroups/);
+  assert.match(app, /outliner\.collapsedGroupIds = this\.layout\.collapsedOutlinerGroups/);
   assert.match(app, /outliner-collapse-change/);
   assert.match(app, /saveLayout\(\)/);
   const css = source('../css/style.css');

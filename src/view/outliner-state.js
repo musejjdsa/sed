@@ -1,12 +1,14 @@
-// Pure outliner collapse state: which group rows hide their
-// children in the Scene list. This is editor/layout state only —
-// collapsing never changes the scene, selection, visibility, or
-// inspector. Ids persist with the layout (view/layout.js), so a
-// collapsed group stays collapsed across sessions; stale ids for
-// deleted/imported-away groups are harmless and Expand All clears
-// them. No DOM here; scene-outliner.js renders from these helpers.
+// Pure outliner display/collapse state: which group rows hide
+// their children in the Scene list, and (optionally, on by
+// default) how instances nest beneath a display parent. This is
+// editor/layout state only — nesting/collapsing never changes
+// the scene hierarchy, selection, visibility, or inspector. Ids
+// persist with the layout (view/layout.js), so collapsed rows
+// stay collapsed across sessions; stale ids for deleted/
+// imported-away nodes are harmless and Expand All clears them.
+// No DOM here; scene-outliner.js renders from these helpers.
 
-const MAX_COLLAPSED_GROUPS = 5000;
+const MAX_COLLAPSED_ROWS = 5000;
 
 // Validate/normalize persisted collapsed group ids: strings only,
 // de-duplicated, order preserved, capped so corrupt storage can't
@@ -19,10 +21,28 @@ export const normalizeCollapsedGroupIds = (raw) => {
     if (typeof id !== 'string' || !id || seen.has(id)) continue;
     seen.add(id);
     ids.push(id);
-    if (ids.length >= MAX_COLLAPSED_GROUPS) break;
+    if (ids.length >= MAX_COLLAPSED_ROWS) break;
   }
   return ids;
 };
+
+// Instance-parent collapse uses the same persisted-id shape.
+export const normalizeCollapsedInstanceIds = normalizeCollapsedGroupIds;
+export const isInstanceCollapsed = (collapsedIds, id) => (
+  collapsedIds.includes(id)
+);
+export const toggleCollapsedInstance = (collapsedIds, id) => (
+  isInstanceCollapsed(collapsedIds, id)
+    ? collapsedIds.filter((collapsedId) => collapsedId !== id)
+    : normalizeCollapsedInstanceIds([...collapsedIds, id])
+);
+export const setAllInstancesCollapsed = (
+  collapsedIds, parentIds, collapsed,
+) => (
+  collapsed
+    ? normalizeCollapsedInstanceIds([...collapsedIds, ...parentIds])
+    : []
+);
 
 export const isGroupCollapsed = (collapsedIds, id) => (
   collapsedIds.includes(id)
@@ -94,31 +114,224 @@ export const expandAncestors = (collapsedIds, scene, id) => {
   return collapsedIds.filter((collapsedId) => !ancestors.has(collapsedId));
 };
 
-// A row is visible unless an ancestor group is collapsed; a
-// collapsed group hides its children, never itself.
-export const isOutlinerRowVisible = (scene, collapsedIds, id) => (
-  ancestorGroupIds(scene, id).every(
-    (ancestor) => !isGroupCollapsed(collapsedIds, ancestor),
-  )
-);
+// --- instance display nesting --------------------------------------
+// Objects sharing a meshId are instances. For display only, the
+// earliest-created node in each set is the parent and every other
+// instance nests beneath it, wherever those nodes actually live
+// in the scene hierarchy. "Earliest-created" is the numeric node
+// id suffix SED assigns on creation (n12 before n30), falling
+// back to scene insertion order for imported/foreign ids. If the
+// parent is deleted, the next-earliest survivor becomes parent.
+// Actual parentage (groups/roots) is untouched: drag reparent,
+// reorder, visibility inheritance and serialization all keep
+// using the real hierarchy.
 
-// Visible row ids in render order (depth-first, collapsed
-// subtrees pruned). Selection/inspector are unaffected — this is
-// only what the list draws.
-export const visibleOutlinerIds = (scene, collapsedIds) => {
-  const collapsed = new Set(collapsedIds);
-  const ids = [];
-  const seen = new Set();
-  const walk = (id) => {
-    if (seen.has(id)) return;
-    seen.add(id);
-    const node = scene?.nodes?.[id];
-    if (!node) return;
-    ids.push(id);
-    if (node.kind === 'group' && !collapsed.has(id)) {
-      for (const child of node.children ?? []) walk(child);
+const creationOrder = (scene) => {
+  const insertion = new Map(
+    Object.keys(scene?.nodes ?? {}).map((id, index) => [id, index]),
+  );
+  const numeric = (id) => {
+    const match = /(\d+)$/.exec(id);
+    return match ? Number(match[1]) : null;
+  };
+  return (a, b) => {
+    const na = numeric(a);
+    const nb = numeric(b);
+    if (na !== null && nb !== null && na !== nb) return na - nb;
+    return (insertion.get(a) ?? 0) - (insertion.get(b) ?? 0);
+  };
+};
+
+// Map meshId -> instance ids in creation order (sets of 2+ only).
+export const collectInstanceSets = (scene) => {
+  const byMesh = new Map();
+  for (const node of Object.values(scene?.nodes ?? {})) {
+    if (node?.kind !== 'object' || !node.meshId) continue;
+    if (!byMesh.has(node.meshId)) byMesh.set(node.meshId, []);
+    byMesh.get(node.meshId).push(node.id);
+  }
+  const compare = creationOrder(scene);
+  for (const [meshId, ids] of byMesh) {
+    if (ids.length < 2) byMesh.delete(meshId);
+    else ids.sort(compare);
+  }
+  return byMesh;
+};
+
+// Actual hierarchy facts: parent/index per reachable node, plus
+// the reachable set. Cycle-safe like collectGroupIds.
+const actualHierarchy = (scene) => {
+  const parentById = new Map();
+  const indexById = new Map();
+  const reachable = new Set();
+  const walk = (id, parentId, index) => {
+    if (reachable.has(id) || !scene?.nodes?.[id]) return;
+    reachable.add(id);
+    parentById.set(id, parentId);
+    indexById.set(id, index);
+    const node = scene.nodes[id];
+    if (node.kind === 'group') {
+      (node.children ?? []).forEach((child, at) => walk(child, id, at));
     }
   };
-  for (const root of scene?.roots ?? []) walk(root);
-  return ids;
+  (scene?.roots ?? []).forEach((id, at) => walk(id, null, at));
+  return { parentById, indexById, reachable };
 };
+
+// Display-parent relationships for one scene. A set only nests
+// when its parent is reachable in the actual hierarchy —
+// otherwise children stay at their actual locations rather than
+// vanishing under an unreachable parent. (A parent inside a
+// collapsed group still nests: the whole display subtree hides
+// with that group, which is the sensible reading.)
+export const instanceDisplayRelations = (scene) => {
+  const { reachable } = actualHierarchy(scene);
+  const parentById = new Map(); // nested instance -> display parent
+  const childrenByParent = new Map(); // display parent -> [instances]
+  const countById = new Map(); // any instance -> set size
+  for (const ids of collectInstanceSets(scene).values()) {
+    for (const id of ids) countById.set(id, ids.length);
+    const [parent, ...children] = ids;
+    if (!reachable.has(parent)) continue;
+    childrenByParent.set(parent, children);
+    for (const child of children) parentById.set(child, parent);
+  }
+  return { parentById, childrenByParent, countById };
+};
+
+export const collectInstanceParentIds = (scene) => [
+  ...instanceDisplayRelations(scene).childrenByParent.keys(),
+];
+
+// The display tree the outliner renders: actual hierarchy order,
+// except nested instances are lifted out of their actual slots
+// and appear under their display parent. Every reachable node
+// appears exactly once. Entry fields keep actual and display
+// parentage separate so drag/reorder/context actions can keep
+// operating on the real hierarchy:
+//   { id, depth, actualParentId, actualSiblingIndex,
+//     displayParentId, displayChildren, instanceCount,
+//     isInstanceParent, instanceParentId, groupCollapsed,
+//     instanceCollapsed }
+export const buildOutlinerDisplayTree = (scene, options = {}) => {
+  const nestInstances = options.nestInstances !== false;
+  const collapsedGroups = new Set(options.collapsedGroupIds ?? []);
+  const collapsedInstances = new Set(options.collapsedInstanceIds ?? []);
+  const { parentById: actualParent, indexById } = actualHierarchy(scene);
+  const relations = instanceDisplayRelations(scene);
+  const nestedElsewhere = nestInstances
+    ? new Set(relations.parentById.keys())
+    : new Set();
+  const seen = new Set();
+  const build = (id, depth, displayParentId) => {
+    if (seen.has(id) || !scene?.nodes?.[id]) return null;
+    seen.add(id);
+    const node = scene.nodes[id];
+    const groupCollapsed = node.kind === 'group'
+      && collapsedGroups.has(id);
+    const instanceChildren = nestInstances
+      ? relations.childrenByParent.get(id) ?? []
+      : [];
+    const instanceCollapsed = instanceChildren.length > 0
+      && collapsedInstances.has(id);
+    const displayChildren = [];
+    if (node.kind === 'group' && !groupCollapsed) {
+      for (const child of node.children ?? []) {
+        if (nestedElsewhere.has(child)) continue;
+        const entry = build(child, depth + 1, id);
+        if (entry) displayChildren.push(entry);
+      }
+    }
+    if (!instanceCollapsed) {
+      for (const child of instanceChildren) {
+        const entry = build(child, depth + 1, id);
+        if (entry) displayChildren.push(entry);
+      }
+    }
+    return {
+      id,
+      depth,
+      actualParentId: actualParent.get(id) ?? null,
+      actualSiblingIndex: indexById.get(id) ?? 0,
+      displayParentId,
+      displayChildren,
+      instanceCount: relations.countById.get(id) ?? 0,
+      isInstanceParent: instanceChildren.length > 0,
+      instanceParentId: nestInstances
+        ? relations.parentById.get(id) ?? null
+        : null,
+      groupCollapsed,
+      instanceCollapsed,
+      // Actual group children lifted under an instance parent
+      // elsewhere (display only), for the row tooltip.
+      nestedElsewhereCount: node.kind === 'group'
+        ? (node.children ?? [])
+          .filter((child) => nestedElsewhere.has(child)).length
+        : 0,
+    };
+  };
+  const roots = [];
+  for (const id of scene?.roots ?? []) {
+    if (nestedElsewhere.has(id)) continue;
+    const entry = build(id, 0, null);
+    if (entry) roots.push(entry);
+  }
+  return roots;
+};
+
+export const flattenOutlinerDisplayTree = (tree) => {
+  const entries = [];
+  const walk = (entry) => {
+    entries.push(entry);
+    for (const child of entry.displayChildren) walk(child);
+  };
+  for (const entry of tree ?? []) walk(entry);
+  return entries;
+};
+
+// Expand whatever hides a node's row — actual ancestor groups,
+// plus (when nesting) its instance parent's collapse and that
+// parent's actual ancestors — so inline rename has a row to
+// edit in. The node's own collapse state is untouched.
+export const expandOutlinerAncestors = (state, scene, id, options = {}) => {
+  const nestInstances = options.nestInstances !== false;
+  const parent = nestInstances
+    ? instanceDisplayRelations(scene).parentById.get(id)
+    : null;
+  if (!parent) {
+    return {
+      collapsedGroupIds: expandAncestors(
+        state?.collapsedGroupIds ?? [], scene, id,
+      ),
+      collapsedInstanceIds: [...(state?.collapsedInstanceIds ?? [])],
+    };
+  }
+  // Nested: the row lives under its display parent, so only the
+  // parent's actual ancestors + instance collapse hide it — the
+  // instance's own actual group collapse does not.
+  return {
+    collapsedGroupIds: expandAncestors(
+      state?.collapsedGroupIds ?? [], scene, parent,
+    ),
+    collapsedInstanceIds: (state?.collapsedInstanceIds ?? [])
+      .filter((collapsedId) => collapsedId !== parent),
+  };
+};
+
+// A row is visible unless an ancestor group is collapsed (or,
+// when nesting, its instance parent is collapsed / hidden); a
+// collapsed row hides its display children, never itself.
+export const isOutlinerRowVisible = (scene, collapsedIds, id, options = {}) => (
+  visibleOutlinerIds(scene, collapsedIds, options).includes(id)
+);
+
+// Visible row ids in render order (display tree, collapsed
+// subtrees pruned). Selection/inspector are unaffected — this is
+// only what the list draws.
+export const visibleOutlinerIds = (scene, collapsedIds, options = {}) => (
+  flattenOutlinerDisplayTree(buildOutlinerDisplayTree(scene, {
+    nestInstances: options.nestInstances,
+    collapsedGroupIds: collapsedIds,
+    collapsedInstanceIds: options.collapsedInstanceIds ?? [],
+  })).map((entry) => entry.id)
+);

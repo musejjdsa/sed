@@ -109,6 +109,8 @@ export class ModelerApp extends HTMLElement {
     // Before panes/toolbar are built, so first render honours them.
     this.store.showNormals = this.layout.showNormals;
     this.store.showPerspectiveCamera = this.layout.showPerspectiveCamera;
+    this.store.nestInstancesInOutliner =
+      this.layout.nestInstancesInOutliner;
     this.store.spotlightGrid = this.layout.spotlightGrid;
     this.store.gridSettings = this.layout.gridSettings;
     this.store.ghostSettings = this.layout.ghostSettings;
@@ -160,12 +162,17 @@ export class ModelerApp extends HTMLElement {
       'inspector-panel', 'preferences-dialog', 'diagnostics-panel']) {
       this.querySelector(selector).store = this.store;
     }
-    // Outliner group collapse is layout state by node id (list
-    // presentation only; scene JSON/autosave never carry it).
-    this.querySelector('scene-outliner').collapsedGroupIds =
-      this.layout.collapsedOutlinerGroups;
+    // Outliner group/instance collapse is layout state by node
+    // id (list presentation only; scene JSON/autosave never
+    // carry it).
+    const outliner = this.querySelector('scene-outliner');
+    outliner.collapsedGroupIds = this.layout.collapsedOutlinerGroups;
+    outliner.collapsedInstanceIds =
+      this.layout.collapsedOutlinerInstances;
     this.addEventListener('outliner-collapse-change', ({ detail }) => {
       this.layout.collapsedOutlinerGroups = detail.collapsedGroupIds;
+      this.layout.collapsedOutlinerInstances =
+        detail.collapsedInstanceIds ?? [];
       this.saveLayout();
     });
 
@@ -599,6 +606,12 @@ export class ModelerApp extends HTMLElement {
       for (const pane of this.panes) {
         pane.view.rebuildPerspectiveCameraOverlay();
       }
+    } else if (kind === 'outliner') {
+      // Nest-instances setting persists with the layout; the
+      // outliner itself re-renders from the same event.
+      this.layout.nestInstancesInOutliner =
+        this.store.nestInstancesInOutliner;
+      this.saveLayout();
     } else if (kind === 'diagnostics') {
       // Settings persist with the layout; entries/open state don't.
       if (JSON.stringify(this.layout.diagnosticSettings)
@@ -677,6 +690,9 @@ export class ModelerApp extends HTMLElement {
       'toggle-normals': () => store.setShowNormals(!store.showNormals),
       'toggle-perspective-camera': () => store.setShowPerspectiveCamera(
         !store.showPerspectiveCamera,
+      ),
+      'toggle-nest-instances': () => store.setNestInstancesInOutliner(
+        !store.nestInstancesInOutliner,
       ),
       'toggle-grid': () => store.setGrid({ show: store.grid.show === false }),
       'toggle-snap': () => store.setGrid({ snap: !store.grid.snap }),

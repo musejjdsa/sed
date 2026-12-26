@@ -105,7 +105,7 @@ src/components/             custom web elements (light DOM panels)
   scene-outliner.js         object/group tree, tri-state eye, rename + context menu
   outliner-menu-model.js    pure context-menu structure + clamping (tested)
   outliner-drop-model.js    pure drag drop-target resolution (tested)
-  view/outliner-state.js    pure outliner group collapse state (tested)
+  view/outliner-state.js    pure outliner display tree + collapse state (tested)
   inspector-panel.js        numeric position/rotation, move up/down
 scripts/bundle.mjs          zero-dependency single-file bundler (Try-It)
 tests/                      node --test suites (model, layout, render modes, CSG/masks, reference, version, bundle)
@@ -542,7 +542,17 @@ so editing vertices/edges/faces, extruding, cleaving a face, insetting,
 flipping, changing segments or applying a material through any
 instance changes all of them. Position, rotation, name, visibility
 and mask assignment stay per-instance. The outliner marks instances
-with a ⧉ ×N badge (tooltip gives the count). **Make Single User**
+with a ⧉ ×N badge (tooltip gives the count) and, by default, nests
+every other instance beneath the earliest-created node sharing its
+mesh (the display parent; if it is deleted the next-earliest
+survivor takes over), collapsible via the parent row's disclosure
+triangle, Left/Right keys, or the context menu's Collapse/Expand
+Instances. **View > Nest Instances in Outliner** (also All
+Preferences > General) turns nesting off; the setting and collapse
+state persist with the layout. Nesting is display only — actual
+group membership is unchanged, so drag reparent, reorder, eye
+inheritance, selection, rename and context actions on a nested row
+still operate on its real hierarchy. **Make Single User**
 (Edit/outliner menu, enabled when the selection holds an instance)
 breaks the link with a deep copy, appearance unchanged; plain
 Duplicate is always independent (instances inside a plain-duplicated
