@@ -490,6 +490,69 @@ command-palette {
   }
 }
 
+/* Radial pie menu (pie-menu.js): Alt+Q mode/gizmo picker at
+   the cursor; modes top half, gizmos bottom half. */
+pie-menu {
+  & .pie-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 95;
+  }
+
+  & .pie-menu {
+    position: fixed;
+    outline: none;
+    filter: drop-shadow(0 12px 32px rgb(0 0 0 / 0.55));
+  }
+
+  & .pie-slice {
+    fill: var(--panel);
+    stroke: var(--border);
+    stroke-width: 1.5;
+    cursor: pointer;
+
+    &.pie-current { fill: var(--sed-surface-hover); }
+    &.pie-highlight { fill: var(--accent); }
+  }
+
+  & .pie-label {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    color: var(--text);
+    font-size: 12px;
+    pointer-events: none;
+
+    & small {
+      color: var(--muted);
+      font: 10px ui-monospace, Consolas, monospace;
+    }
+
+    &.pie-highlight {
+      color: var(--sed-accent-ink);
+      & small { color: var(--sed-accent-ink); }
+    }
+  }
+
+  & .pie-center {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    color: var(--muted);
+    font-size: 11px;
+    text-transform: capitalize;
+    pointer-events: none;
+
+    & small { font: 9px ui-monospace, Consolas, monospace; }
+  }
+}
+
 /* Contextual sidebar sections (Face operations / Materials). */
 tool-panel {
   display: block;

@@ -93,7 +93,8 @@ export class ModelerApp extends HTMLElement {
         </aside>
       </main>
       <preferences-dialog></preferences-dialog>
-      <command-palette></command-palette>`;
+      <command-palette></command-palette>
+      <pie-menu></pie-menu>`;
 
     this.store = new Store();
     // Restore the autosaved scene (if any) before panes are built,
@@ -174,7 +175,7 @@ export class ModelerApp extends HTMLElement {
 
     for (const selector of ['view-toolbar', 'tool-options-bar', 'tool-panel',
       'scene-outliner', 'inspector-panel', 'preferences-dialog',
-      'diagnostics-panel', 'command-palette']) {
+      'diagnostics-panel', 'command-palette', 'pie-menu']) {
       this.querySelector(selector).store = this.store;
     }
     this.querySelector('command-palette').recentIds =
@@ -228,6 +229,30 @@ export class ModelerApp extends HTMLElement {
     this.addEventListener('command-palette-action', ({ detail }) => {
       this.runMenuCommand(detail.id);
     });
+    // Pie menu (Alt+Q at the cursor, View menu centred):
+    // applying a slice switches edit mode or gizmo tool.
+    this.lastPointer = null;
+    document.addEventListener('pointermove', (event) => {
+      this.lastPointer = [event.clientX, event.clientY];
+    }, true);
+    this.addEventListener('pie-menu-action', ({ detail }) => {
+      if (detail.kind === 'mode') this.store.setMode(detail.value);
+      else this.store.setGizmoMode(detail.value);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey
+        || event.key.toLowerCase() !== 'q' || event.repeat) return;
+      const inField = event.composedPath().some((el) => el instanceof HTMLElement
+        && (el.tagName === 'SED-INPUT' || el.tagName === 'SED-SELECT'
+          || el instanceof HTMLInputElement
+          || el instanceof HTMLTextAreaElement));
+      if (inField) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const [x, y] = this.lastPointer
+        ?? [window.innerWidth / 2, window.innerHeight / 2];
+      this.querySelector('pie-menu').open(x, y, { altHeld: true });
+    }, true);
     // Ctrl+, opens All Preferences (traditional preferences key);
     // Ctrl+K / Cmd+K toggles the command palette. Capture phase
     // so neither fires modelling shortcuts or field editing
@@ -846,6 +871,9 @@ export class ModelerApp extends HTMLElement {
       'recalculate-outside': () => store.recalculateOutsideSelected(),
       frame: () => this.activePane().controller.frame(),
       'command-palette': () => this.querySelector('command-palette').toggle(),
+      'pie-menu': () => this.querySelector('pie-menu').open(
+        window.innerWidth / 2, window.innerHeight / 2,
+      ),
       'toggle-isolation': () => this.toggleIsolation(),
       're-isolate': () => this.reIsolateSelection(),
       'toggle-normals': () => store.setShowNormals(!store.showNormals),

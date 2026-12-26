@@ -253,7 +253,11 @@ the rest in the order proposed.
   show/snap/cell/settings moved from the top toolbar. Pure model
   in tool-options-model.js, regression tests in
   tests/tool-options.test.js.
-- 3. Radial/pie menu for mode + gizmo switching.
+- ~~3. Radial/pie menu for mode + gizmo switching.~~ Done in
+  v1.50.0: Alt+Q at the cursor (View menu centred), modes top
+  half / gizmos bottom half, flick + release Alt or click,
+  Esc/outside cancels. Pure model in pie-menu-model.js,
+  regression tests in tests/pie-menu.test.js.
 - 4. Inspector grouping with collapsible sections.
 - 5. Hover pre-highlight + cursor affordances in every mode.
 - 6. Status-bar contextual tool hints.
