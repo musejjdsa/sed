@@ -178,6 +178,9 @@ export const buildMenus = (state) => [
     items: [
       item('frame', 'Frame Selection', { shortcut: 'F' }),
       item('command-palette', 'Command Palette', { shortcut: 'Ctrl+K' }),
+      // Radial mode/gizmo picker at the cursor (Q alone is the
+      // Select gizmo, hence Alt+Q); flick + release Alt, or click.
+      item('pie-menu', 'Mode / Gizmo Pie Menu', { shortcut: 'Alt+Q' }),
       // Isolated view: only the selection (group descendants /
       // element owners) renders and picks, framed in the active
       // pane; exit restores the pre-isolation cameras/layout.

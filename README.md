@@ -106,6 +106,8 @@ src/components/             custom web elements (light DOM panels)
   menu-model.js             pure menu structure + enabled states (tested)
   command-palette.js        Ctrl+K command search modal
   command-palette-model.js  pure palette flatten/search/recents (tested)
+  pie-menu.js               Alt+Q radial mode/gizmo picker
+  pie-menu-model.js         pure pie slices/geometry (tested)
   tool-panel.js             sidebar Materials library
   scene-outliner.js         object/group tree, tri-state eye, rename + context menu
   outliner-menu-model.js    pure context-menu structure + clamping (tested)
@@ -198,7 +200,13 @@ View menu) searches every menu command by name, menu path, or
 shortcut (substring + fuzzy): type to filter, `↑`/`↓` move,
 `Enter` runs, `Esc` closes. Disabled commands show greyed with
 what they need; an empty query lists recent commands first
-(persisted with the layout). The sidebar
+(persisted with the layout). **Mode / Gizmo Pie Menu**
+(`Alt+Q` at the cursor, also View menu centred; `Q` alone is the
+Select gizmo) is a radial picker: edit modes across the top half,
+gizmo tools across the bottom, current ones marked. Flick toward
+a slice and release `Alt`, or click a slice, to apply; releasing
+`Alt` with the cursor still centred leaves it open for a click,
+and `Esc` or a click outside cancels. The sidebar
 holds the outliner, inspector and Materials (collapsed to a swatch
 row until expanded).
 
