@@ -176,3 +176,62 @@ test('rendering routes through ear clipping, no fan remains', () => {
   assert.doesNotMatch(view, /\[face\[0\], face\[i\]/);
   assert.doesNotMatch(view, /\[ring\[0\], ring\[i\]/);
 });
+
+test('cleanup Box 5 cleave x4 (n69): counts, volume, watertight, centroids', () => {
+  const scene = deserializeScene(JSON.parse(readFileSync(
+    new URL('./fixtures/cleanup-box5-cleave.json', import.meta.url), 'utf8',
+  )));
+  const node = scene.nodes.n69;
+  assert.equal(node.mesh.vertices.length, 12);
+  assert.equal(node.mesh.faces.length, 9);
+  const beforeVolume = signedVolume(node.mesh);
+  const result = cleanupMesh(node.mesh, {
+    defaultMaterialId: node.materialId,
+  });
+  assert.equal(result.changed, true);
+  assert.equal(result.mesh.vertices.length, 10);
+  assert.equal(result.mesh.faces.length, 7);
+  assert.equal(result.removedVertices, 2);
+  assert.equal(result.dissolvedSeams, 2);
+  assert.ok(isWatertight(result.mesh));
+  assert.ok(close(signedVolume(result.mesh), beforeVolume, 1e-6),
+    `volume ${signedVolume(result.mesh)} != ${beforeVolume}`);
+  // Top/bottom merge into reflex pentagons; every face (pentagons
+  // included) triangulates to its own area with centroids inside.
+  const pentagons = result.mesh.faces.filter((face) => face.length === 5);
+  assert.equal(pentagons.length, 2);
+  for (const face of result.mesh.faces) {
+    assertTriangulationExact(face.map((vi) => result.mesh.vertices[vi]));
+  }
+});
+
+test('reflex pentagon triangulates exact: both windings, all dominant axes', () => {
+  // The cleaned n69 top face [6,2,1,5,9], reflex at vertex 5.
+  const scene = deserializeScene(JSON.parse(readFileSync(
+    new URL('./fixtures/cleanup-box5-cleave.json', import.meta.url), 'utf8',
+  )));
+  const node = scene.nodes.n69;
+  const { mesh } = cleanupMesh(node.mesh, {
+    defaultMaterialId: node.materialId,
+  });
+  const pentagon = mesh.faces.find((face) => face.length === 5);
+  const points = pentagon.map((vi) => mesh.vertices[vi]);
+  // Cyclic axis permutations put the dominant normal on Y, Z, X;
+  // reversal flips winding. Every combination must stay exact.
+  const permutations = [
+    ([x, y, z]) => [x, y, z],
+    ([x, y, z]) => [y, z, x],
+    ([x, y, z]) => [z, x, y],
+  ];
+  for (const permute of permutations) {
+    const moved = points.map(permute);
+    assertTriangulationExact(moved);
+    assertTriangulationExact([...moved].reverse());
+    // Every ring rotation (fan/ear start point) too.
+    for (let start = 1; start < moved.length; start += 1) {
+      assertTriangulationExact(
+        [...moved.slice(start), ...moved.slice(0, start)],
+      );
+    }
+  }
+});

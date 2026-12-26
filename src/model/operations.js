@@ -794,8 +794,10 @@ const cleanupSurfaceArea = (mesh) => mesh.faces.reduce(
 
 // A merged ring may be concave (fine — rendering ear-clips it),
 // but it must be a simple polygon whose triangulated area is the
-// ring's own area, every triangle winding with the ring. A
-// self-intersecting ring fails this and the merge refuses,
+// ring's own area, every triangle winding with the ring and
+// every triangle centroid inside the ring (area alone can
+// coincide while a fill covers a notch and misses elsewhere).
+// A self-intersecting ring fails this and the merge refuses,
 // instead of creating a face no fill can draw correctly.
 const cleanupRingTriangulates = (mesh, ring) => {
   const points = ring.map((vi) => mesh.vertices[vi]);
@@ -809,11 +811,36 @@ const cleanupRingTriangulates = (mesh, ring) => {
     normal[1] += (p[2] - q[2]) * (p[0] + q[0]);
     normal[2] += (p[0] - q[0]) * (p[1] + q[1]);
   });
+  const drop = [0, 1, 2].sort(
+    (a, b) => Math.abs(normal[b]) - Math.abs(normal[a]),
+  )[0];
+  const flat = points.map((point) => point.filter((_, axis) => axis !== drop));
+  const centroidInside = (triangle) => {
+    const centroid = [0, 1].map((axis) => (
+      triangle.reduce((sum, i) => sum + flat[i][axis], 0) / 3
+    ));
+    let inside = false;
+    flat.forEach((p, i) => {
+      const q = flat[(i + 1) % flat.length];
+      const cross = (centroid[0] - p[0]) * (q[1] - p[1])
+        - (centroid[1] - p[1]) * (q[0] - p[0]);
+      const dot = (centroid[0] - p[0]) * (centroid[0] - q[0])
+        + (centroid[1] - p[1]) * (centroid[1] - q[1]);
+      if (Math.abs(cross) <= 1e-12 && dot <= 1e-12) inside = true;
+      if ((p[1] > centroid[1]) !== (q[1] > centroid[1])) {
+        const x = p[0] + ((centroid[1] - p[1]) / (q[1] - p[1]))
+          * (q[0] - p[0]);
+        if (centroid[0] < x) inside = !inside;
+      }
+    });
+    return inside;
+  };
   let triangulatedArea = 0;
   for (const triangle of triangulatePolygon(points)) {
     const [a, b, c] = triangle.map((i) => points[i]);
     const triNormal = cleanupCross(cleanupSub(b, a), cleanupSub(c, a));
     if (cleanupDot(triNormal, normal) < 0) return false;
+    if (!centroidInside(triangle)) return false;
     triangulatedArea += cleanupLength(triNormal) / 2;
   }
   return Math.abs(triangulatedArea - ringArea)
