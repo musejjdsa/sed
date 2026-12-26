@@ -16,6 +16,7 @@ import { normalizeGridSettings } from './grid-settings.js';
 import { normalizeGhostSettings } from './ghost-settings.js';
 import { normalizeDiagnosticSettings } from '../app/diagnostics.js';
 import { normalizePivot } from '../model/pivot.js';
+import { normalizeCollapsedGroupIds } from './outliner-state.js';
 
 export const PANE_COUNT = 4;
 export const LARGE_PANE = 3;
@@ -50,6 +51,10 @@ export const DEFAULT_LAYOUT = Object.freeze({
   // Custom transform pivot (model/pivot.js): editor state, so it
   // persists with the layout — never in scene JSON/autosave.
   pivot: Object.freeze(normalizePivot(null)),
+  // Outliner groups collapsed in the Scene list, by node id
+  // (view/outliner-state.js): editor state, persists with the
+  // layout — never in scene JSON/autosave.
+  collapsedOutlinerGroups: Object.freeze([]),
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -141,6 +146,7 @@ export const normalizeLayout = (raw, validViews) => {
     ghostSettings: normalizeGhostSettings(null),
     diagnosticSettings: normalizeDiagnosticSettings(null),
     pivot: normalizePivot(null),
+    collapsedOutlinerGroups: [],
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -183,5 +189,8 @@ export const normalizeLayout = (raw, validViews) => {
     raw.diagnosticSettings,
   );
   fallback.pivot = normalizePivot(raw.pivot);
+  fallback.collapsedOutlinerGroups = normalizeCollapsedGroupIds(
+    raw.collapsedOutlinerGroups,
+  );
   return fallback;
 };

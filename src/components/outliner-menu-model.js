@@ -10,7 +10,8 @@ import { VISIBILITY_LABELS } from '../model/visibility.js';
 
 // state: { selectionCount, rootCount, hasGroup, canMergeWeld,
 //          canMakeSingleUser, visibility, siblingIndex,
-//          siblingCount } — visibility
+//          siblingCount, isGroup, groupCollapsed, hasAnyGroup,
+//          anyGroupCollapsed, anyGroupExpanded } — visibility
 // is the right-clicked row's own state, checked in the submenu.
 // Merge & Weld appears only when applicable; Group/Ungroup only
 // when they can act (group -> Ungroup, multi-selected -> Group).
@@ -42,6 +43,26 @@ export const buildOutlinerContextMenu = (state) => {
       { kind: 'radio', checked: state.visibility === value },
     )),
   }));
+  // Outliner collapse (list only; scene/selection untouched):
+  // toggle for a right-clicked group, plus Collapse/Expand All
+  // whenever the scene has groups, disabled when already so.
+  if (state.isGroup || state.hasAnyGroup) {
+    items.push({ separator: true });
+    if (state.isGroup) {
+      items.push(item(
+        'toggle-collapse-group',
+        state.groupCollapsed ? 'Expand Group' : 'Collapse Group',
+      ));
+    }
+    if (state.hasAnyGroup) {
+      items.push(item('collapse-all-groups', 'Collapse All Groups', {
+        disabled: !state.anyGroupExpanded,
+      }));
+      items.push(item('expand-all-groups', 'Expand All Groups', {
+        disabled: !state.anyGroupCollapsed,
+      }));
+    }
+  }
   const atTop = !(state.siblingIndex > 0);
   const atBottom = !(state.siblingIndex < (state.siblingCount ?? 1) - 1);
   items.push({ separator: true });
