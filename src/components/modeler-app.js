@@ -646,6 +646,8 @@ export class ModelerApp extends HTMLElement {
       'align-vertical-min': () => store.alignSelectedInView('vertical-min'),
       'align-vertical-center': () => store.alignSelectedInView('vertical-center'),
       'align-vertical-max': () => store.alignSelectedInView('vertical-max'),
+      'distribute-horizontal': () => store.distributeSelectedInView('horizontal'),
+      'distribute-vertical': () => store.distributeSelectedInView('vertical'),
       'add-box': () => store.addBox(),
       'add-sphere': () => store.addSphere(),
       'add-cylinder': () => store.addCylinder(),

@@ -350,6 +350,18 @@ Bottom/Center/Top align screen edges/centres on one view axis.
 Groups and reference planes work on either side (a locked
 reference plane refuses to move); perspective refuses with the
 reason. One undo step; already aligned is a no-op.
+**Distribute Horizontally / Vertically** (same submenu) takes
+3+ selected items with no active/reference split: items sort by
+bounding-box centre along the chosen screen axis, the outermost
+two never move, and the interior items move on that axis only so
+centres are evenly spaced — centre-to-centre spacing, not equal
+edge-to-edge gaps, so differently sized items keep different
+gaps. The other view axis and depth are untouched; groups and
+reference planes take part (a locked plane may sit at an end,
+but refuses as an interior item); perspective, fewer than three
+items, element selections, and ancestor-plus-descendant
+selections refuse with the reason. One undo step; already even
+is a no-op.
 
 Custom pivot (Model > Pivot, or the inspector's Pivot fieldset):
 enable **Custom Pivot** and the Rotate (`R`) and Scale (`T`)
