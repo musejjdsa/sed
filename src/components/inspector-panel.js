@@ -23,6 +23,9 @@ import { formatMetres, parseLengthToMetres } from '../model/units.js';
 import {
   VISIBILITY_LABELS, effectiveVisibility, nodeVisibility,
 } from '../model/visibility.js';
+import {
+  normalizeCollapsedInspectorSections, toggleInspectorSection,
+} from './inspector-sections-model.js';
 
 const ALIGN_VIEWS = [
   ['front', 'Front'], ['right', 'Right'], ['rear', 'Rear'],
@@ -48,6 +51,19 @@ export class InspectorPanel extends HTMLElement {
     this.render();
   }
 
+  // Collapsed section ids (layout state, set by modeler-app).
+  // Toggling a header flips the id, re-renders, and emits
+  // 'inspector-section-change' so the app persists it.
+  set collapsedSectionIds(ids) {
+    this._collapsedSectionIds =
+      normalizeCollapsedInspectorSections(ids);
+    this.render();
+  }
+
+  get collapsedSectionIds() {
+    return normalizeCollapsedInspectorSections(this._collapsedSectionIds);
+  }
+
   render() {
     const store = this._store;
     if (!store) return;
@@ -60,6 +76,49 @@ export class InspectorPanel extends HTMLElement {
       if (focusKey) this.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
     };
     const { selection, scene } = store;
+    // Collapsible section wrapper: header toggle + body. The
+    // body stays in the DOM while collapsed (hidden), so field
+    // bindings and focus restoration work unchanged either way.
+    // Empty bodies render nothing (no orphan headers).
+    const collapsedSections = this.collapsedSectionIds;
+    const section = (id, label, body) => {
+      if (!body || !body.trim()) return '';
+      const collapsed = collapsedSections.includes(id);
+      return `
+      <div class="inspector-section" data-inspector-section="${id}">
+        <sed-button variant="row" class="inspector-section-toggle"
+          data-inspector-section-toggle="${id}"
+          data-focus-key="section-${id}"
+          aria-expanded="${!collapsed}"
+          title="${collapsed ? 'Expand' : 'Collapse'} ${label}">
+          <span class="inspector-section-triangle" aria-hidden="true">${collapsed ? '▸' : '▾'}</span>${label}
+        </sed-button>
+        <div class="inspector-section-body" ${collapsed ? 'hidden' : ''}>
+          ${body}
+        </div>
+      </div>`;
+    };
+    const bindSections = () => {
+      this.querySelectorAll('[data-inspector-section-toggle]')
+        .forEach((toggle) => {
+          toggle.addEventListener('click', () => {
+            this._collapsedSectionIds = toggleInspectorSection(
+              this._collapsedSectionIds,
+              toggle.dataset.inspectorSectionToggle,
+            );
+            this.dispatchEvent(new CustomEvent(
+              'inspector-section-change',
+              {
+                bubbles: true,
+                detail: {
+                  collapsedSectionIds: [...this._collapsedSectionIds],
+                },
+              },
+            ));
+            this.render();
+          });
+        });
+    };
     const vectorFields = (label, values, step, dataAttr, min = '') => `
       <fieldset>
         <legend>${label}</legend>
@@ -302,19 +361,21 @@ export class InspectorPanel extends HTMLElement {
         <h2>Inspector</h2>
         <p class="inspector-name">${title}
           <span class="kind">${escapeHtml(kindLabel)}</span></p>
-        ${materialLine()}
-        ${lengthFields('Position (m, world)', centroid, 'data-element-position-axis')}
-        ${dimensionFields()}
-        ${scaleFields()}
-        ${rotationFields()}
-        ${pivotFields()}
-        ${moveButtons}`;
+        ${section('transform', 'Transform', `
+          ${lengthFields('Position (m, world)', centroid, 'data-element-position-axis')}
+          ${scaleFields()}
+          ${rotationFields()}
+          ${moveButtons}`)}
+        ${section('dimensions', 'Dimensions', dimensionFields())}
+        ${section('material', 'Material', materialLine())}
+        ${section('pivot', 'Pivot', pivotFields())}`;
       bindCentroidPosition();
       bindDimensions();
       bindScale();
       bindRotation();
       bindPivot();
       bindMoveButtons();
+      bindSections();
       restoreFocus();
       return;
     }
@@ -333,17 +394,18 @@ export class InspectorPanel extends HTMLElement {
         ${multiCentroid ? `
         <p class="inspector-name">${selection.nodes.length} items
           <span class="kind">selection</span></p>
-        ${materialLine()}
-        ${unionButton}
-        ${cleanupButton}
-        ${lengthFields('Position (m, world)', multiCentroid, 'data-element-position-axis')}
-        ${hasMesh ? dimensionFields() : ''}
-        ${hasMesh ? scaleFields() : ''}
-        ${rotationFields()}
-        ${pivotFields()}
-        ${moveButtons}` : `
+        ${section('transform', 'Transform', `
+          ${lengthFields('Position (m, world)', multiCentroid, 'data-element-position-axis')}
+          ${hasMesh ? scaleFields() : ''}
+          ${rotationFields()}
+          ${moveButtons}`)}
+        ${section('dimensions', 'Dimensions',
+          hasMesh ? dimensionFields() : '')}
+        ${section('material', 'Material', materialLine())}
+        ${section('actions', 'Actions', unionButton + cleanupButton)}
+        ${section('pivot', 'Pivot', pivotFields())}` : `
         <p class="hint">Nothing selected.</p>
-        ${pivotFields()}`}`;
+        ${section('pivot', 'Pivot', pivotFields())}`}`;
       bindPivot();
       bindUnion();
       bindCleanup();
@@ -354,6 +416,7 @@ export class InspectorPanel extends HTMLElement {
         bindRotation();
         bindMoveButtons();
       }
+      bindSections();
       restoreFocus();
       return;
     }
@@ -498,14 +561,7 @@ export class InspectorPanel extends HTMLElement {
         </div>
       </fieldset>`
       : '';
-    this.innerHTML = `
-      <h2>Inspector</h2>
-      <label class="field">
-        <span>Name <span class="kind">${escapeHtml(node.kind)}</span></span>
-        <sed-input type="text" data-node-name data-focus-key="node-name"
-          aria-label="Name" value="${escapeHtml(node.name)}"></sed-input>
-      </label>
-      ${node.kind === 'reference' ? '' : materialLine()}
+    const visibilityField = `
       <label class="field">
         <span>Visibility${effectiveVisibility(scene, node.id) !== nodeVisibility(node)
           ? ` <span>effective ${VISIBILITY_LABELS[effectiveVisibility(scene, node.id)]} via group</span>`
@@ -516,22 +572,33 @@ export class InspectorPanel extends HTMLElement {
           <sed-option value="ghost">Ghost (faint, clicks pass through)</sed-option>
           <sed-option value="off">Off (hidden)</sed-option>
         </sed-select>
+      </label>`;
+    this.innerHTML = `
+      <h2>Inspector</h2>
+      <label class="field">
+        <span>Name <span class="kind">${escapeHtml(node.kind)}</span></span>
+        <sed-input type="text" data-node-name data-focus-key="node-name"
+          aria-label="Name" value="${escapeHtml(node.name)}"></sed-input>
       </label>
-      ${primitiveField}
-      ${referenceField}
-      ${maskField}
-      ${maskedBy.length
-        ? `<p class="hint">Masked by: ${maskedBy.map(escapeHtml).join(', ')}</p>` : ''}
-      ${bakeButtons}
-      ${unionButton}
-      ${cleanupButton}
-      ${lengthFields('Position (m)', node.position, 'data-position-axis')}
-      ${node.kind === 'reference' ? '' : dimensionFields()}
-      ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
-      ${rotationFields()}
-      ${node.kind === 'reference' ? '' : scaleFields()}
-      ${pivotFields()}
-      ${moveButtons}`;
+      ${section('transform', 'Transform', `
+        ${lengthFields('Position (m)', node.position, 'data-position-axis')}
+        ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
+        ${rotationFields()}
+        ${node.kind === 'reference' ? '' : scaleFields()}
+        ${moveButtons}`)}
+      ${section('dimensions', 'Dimensions',
+        node.kind === 'reference' ? '' : dimensionFields())}
+      ${section('material', 'Material',
+        node.kind === 'reference' ? '' : materialLine())}
+      ${section('visibility', 'Visibility', visibilityField)}
+      ${section('segments', 'Segments', primitiveField)}
+      ${section('reference', 'Reference', referenceField)}
+      ${section('mask', 'Mask', maskField
+        + (maskedBy.length
+          ? `<p class="hint">Masked by: ${maskedBy.map(escapeHtml).join(', ')}</p>` : ''))}
+      ${section('actions', 'Actions',
+        bakeButtons + unionButton + cleanupButton)}
+      ${section('pivot', 'Pivot', pivotFields())}`;
     const bindVector = (selector, apply) => {
       this.querySelectorAll(selector).forEach((input) => {
         input.addEventListener('change', () => {
@@ -599,6 +666,7 @@ export class InspectorPanel extends HTMLElement {
     bindRotation();
     bindPivot();
     bindMoveButtons();
+    bindSections();
     if (node.kind === 'reference') this.wireReference(node);
     restoreFocus();
   }

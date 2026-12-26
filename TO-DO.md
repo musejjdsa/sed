@@ -258,7 +258,13 @@ the rest in the order proposed.
   half / gizmos bottom half, flick + release Alt or click,
   Esc/outside cancels. Pure model in pie-menu-model.js,
   regression tests in tests/pie-menu.test.js.
-- 4. Inspector grouping with collapsible sections.
+- ~~4. Inspector grouping with collapsible sections.~~ Done in
+  v1.51.0: Transform/Dimensions/Material/Visibility/Segments/
+  Reference/Mask/Actions/Pivot sections (only those the
+  selection has), Mask + Pivot collapsed by default, fold state
+  persisted with the layout. Pure model in
+  inspector-sections-model.js, regression tests in
+  tests/inspector-sections.test.js.
 - 5. Hover pre-highlight + cursor affordances in every mode.
 - 6. Status-bar contextual tool hints.
 - 7. Outliner filter/search box.
