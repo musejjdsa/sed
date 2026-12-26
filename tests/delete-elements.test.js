@@ -1,7 +1,8 @@
 // Element Delete semantics: Edge mode dissolves edges (adjacent
 // faces merge, shared vertices retained), Face mode deletes faces
-// leaving a hole, Vertex mode refuses — Delete must never fall
-// through to deleting the whole object outside Object mode.
+// leaving a hole, Vertex mode dissolves safe vertices and refuses
+// real corners — Delete must never fall through to deleting the
+// whole object outside Object mode.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -129,17 +130,21 @@ test('store: Edge mode Delete dissolves, object survives, undo restores', () => 
   assert.equal(store.scene.nodes[boxA].mesh.faces.length, 5);
 });
 
-test('store: Vertex mode Delete refuses and never deletes the object', () => {
+test('store: Vertex mode Delete refuses a corner, never deletes object', () => {
   const store = new Store();
   const [boxA, node] = starterBox(store);
   store.setMode('vertex');
   store.selectElements([{ kind: 'vertex', nodeId: boxA, index: 0 }]);
-  assert.equal(store.deleteSelected(), null);
+  // A cube corner is a real corner: dissolving it would change
+  // the shape, so it refuses (safe vertices dissolve — see
+  // cleanup.test.js).
+  assert.deepEqual(store.deleteSelected(), { done: 0, refused: 1 });
   assert.ok(store.scene.nodes[boxA]);
   assert.equal(node.mesh.faces.length, 6);
   assert.equal(node.mesh.vertices.length, 8);
   assert.equal(store.undoStack.length, 0); // no history entry
-  assert.match(store.status, /Vertex delete not available/);
+  assert.equal(store.selection.elements.length, 1); // kept
+  assert.match(store.status, /Could not dissolve 1 vertex/);
 });
 
 test('store: Face mode Delete removes face(s), hole left, undo restores', () => {

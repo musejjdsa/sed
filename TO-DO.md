@@ -43,10 +43,19 @@ approved to build until Sampson explicitly asks for that item.
 - Export OBJ and/or glTF so models can leave SED.
 - Consider OBJ import.
 
-## 5. Cleanup
-- Remove collinear degree-2 vertices left by edge dissolve.
-- Dissolve coplanar seams.
-- Vertex Delete dissolves when safe (currently refuses).
+## 5. Cleanup — done in v1.40.0
+- ~~Cleanup (Edit/Model menu + inspector, Object mode): selected
+  objects/groups (groups expand, Ghost/Off included, references
+  skipped; instances clean once per shared mesh and propagate)
+  dissolve collinear degree-2 and interior planar vertices,
+  dissolve coplanar same-material seams, and remove
+  duplicate/unused vertices — shape/volume/watertight preserved
+  (validated, else refused unchanged), one undo, status counts +
+  diagnostics, no-op adds no history. Parametric Plane/Circle
+  grids are skipped (segment vertices are deliberate).~~
+- ~~Vertex Delete dissolves when safe (collinear, planar-interior,
+  duplicate, unused, T-junction via its coplanar seam) and
+  refuses real corners whose removal would change the shape.~~
 
 ## 6. Everyday editing basics
 - ~~Rename objects/groups in the outliner.~~ Done in v1.32.0 (double-click / F2 / right-click context menu, inspector Name field).

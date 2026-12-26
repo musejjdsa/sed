@@ -2,7 +2,9 @@
 // plain-data mesh from mesh-data.js; each returns a new mesh so callers can
 // keep the old one for undo snapshots.
 
-import { cloneMesh, faceNormal } from './mesh-data.js';
+import {
+  cloneMesh, faceNormal, isWatertight, signedVolume,
+} from './mesh-data.js';
 
 // --- Snapping ---------------------------------------------------------------
 
@@ -730,6 +732,792 @@ export const weldMesh = (mesh, epsilon = WELD_EPSILON) => {
     // Orphans beyond the welded-away duplicate slots themselves.
     prunedVertices: pruned.removedVertices - weldedVertices,
   };
+};
+
+// --- Cleanup ------------------------------------------------------------------
+// Shape-preserving topology cleanup: unused vertices pruned,
+// duplicate (coincident) vertices merged, collinear degree-2
+// vertices dissolved out of their face rings, interior planar
+// vertices dissolved by merging their coplanar incident faces,
+// and coplanar seam edges dissolved where both faces share the
+// same effective material. Every step is validated as it goes
+// (ring validity, edge incidence never worsens), and the whole
+// result is checked against the input — watertight stays
+// watertight, signed volume / surface area / used-vertex bounds
+// are preserved — or the mesh comes back unchanged with a reason.
+// Vertex indices stay stable until the final prune, so batches
+// (Vertex-mode Delete) can name several vertices at once.
+
+const cleanupSub = (a, b) => a.map((c, axis) => c - b[axis]);
+const cleanupDot = (a, b) => a.reduce((sum, c, axis) => sum + c * b[axis], 0);
+const cleanupCross = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const cleanupLength = (a) => Math.hypot(...a);
+
+// Angle tolerance for "collinear" / "coplanar": sine of the angle
+// between segments (or face normals). CSG/bake residue is exact
+// to float dust; export rounding to 6 decimals keeps it far below
+// this, while a deliberate shallow feature stays untouched.
+const CLEANUP_ANGLE_SIN = 1e-5;
+// Coincident-vertex tolerance (m): duplicate records of one point,
+// not Merge & Weld's deliberate 0.1mm stitching distance.
+const CLEANUP_DUPLICATE_EPSILON = 1e-7;
+
+const cleanupMeshExtent = (mesh) => {
+  let extent = 0;
+  for (const vertex of mesh.vertices) {
+    extent = Math.max(extent, cleanupLength(vertex));
+  }
+  return Math.max(1, extent);
+};
+
+const cleanupUsedVertices = (mesh) => new Set(mesh.faces.flat());
+
+const cleanupFaceArea = (mesh, face) => {
+  const normal = [0, 0, 0];
+  face.forEach((vi, i) => {
+    const p = mesh.vertices[vi];
+    const q = mesh.vertices[face[(i + 1) % face.length]];
+    normal[0] += (p[1] - q[1]) * (p[2] + q[2]);
+    normal[1] += (p[2] - q[2]) * (p[0] + q[0]);
+    normal[2] += (p[0] - q[0]) * (p[1] + q[1]);
+  });
+  return cleanupLength(normal) / 2;
+};
+
+const cleanupSurfaceArea = (mesh) => mesh.faces.reduce(
+  (sum, face) => sum + cleanupFaceArea(mesh, face), 0,
+);
+
+const cleanupUsedBounds = (mesh) => {
+  const used = cleanupUsedVertices(mesh);
+  const points = [...used].map((vi) => mesh.vertices[vi]);
+  if (!points.length) return null;
+  return [0, 1, 2].map((axis) => [
+    Math.min(...points.map((p) => p[axis])),
+    Math.max(...points.map((p) => p[axis])),
+  ]);
+};
+
+// Undirected + directed edge incidence, for "never worsens"
+// checks: cleanup may stitch a T-junction (incidence improves)
+// but must not create a non-manifold edge or a duplicated
+// directed edge where none was.
+const cleanupEdgeCounts = (mesh) => {
+  const undirected = new Map();
+  const directed = new Map();
+  const stride = Math.max(1, mesh.vertices.length);
+  for (const face of mesh.faces) {
+    face.forEach((a, i) => {
+      const b = face[(i + 1) % face.length];
+      if (a === b) return;
+      const uKey = a < b ? a * stride + b : b * stride + a;
+      undirected.set(uKey, (undirected.get(uKey) ?? 0) + 1);
+      const dKey = a * stride + b;
+      directed.set(dKey, (directed.get(dKey) ?? 0) + 1);
+    });
+  }
+  return { undirected, directed };
+};
+
+const cleanupIncidenceWorsened = (before, after) => {
+  for (const [key, count] of after.undirected) {
+    if (count > 2 && (before.undirected.get(key) ?? 0) <= 2) return true;
+  }
+  for (const [key, count] of after.directed) {
+    if (count > 1 && (before.directed.get(key) ?? 0) <= 1) return true;
+  }
+  return false;
+};
+
+const cleanupEffectiveMaterial = (mesh, faceIndex, defaultMaterialId) => (
+  mesh.faceMaterials?.[faceIndex] ?? defaultMaterialId ?? null
+);
+
+// Plane of a face { normal (unit), offset, centroid } when the
+// face is planar within tolerance; null for warped/degenerate.
+const cleanupFacePlane = (mesh, faceIndex, extent = null, cache = null) => {
+  const face = mesh.faces[faceIndex];
+  // Vertices never move during cleanup, and unchanged faces keep
+  // their ring array identity, so planes cache safely by ring.
+  if (cache?.planes.has(face)) return cache.planes.get(face);
+  if (!face || face.length < 3) return null;
+  const centroid = [0, 1, 2].map((axis) => face.reduce(
+    (sum, vi) => sum + mesh.vertices[vi][axis], 0,
+  ) / face.length);
+  const raw = [0, 0, 0];
+  face.forEach((vi, i) => {
+    const p = mesh.vertices[vi];
+    const q = mesh.vertices[face[(i + 1) % face.length]];
+    raw[0] += (p[1] - q[1]) * (p[2] + q[2]);
+    raw[1] += (p[2] - q[2]) * (p[0] + q[0]);
+    raw[2] += (p[0] - q[0]) * (p[1] + q[1]);
+  });
+  const magnitude = cleanupLength(raw);
+  if (!(magnitude > 1e-14)) return null;
+  const normal = raw.map((c) => c / magnitude);
+  const offset = cleanupDot(normal, centroid);
+  const tolerance = 1e-6 * (extent ?? cleanupMeshExtent(mesh));
+  const planar = face.every((vi) => Math.abs(
+    cleanupDot(normal, mesh.vertices[vi]) - offset,
+  ) <= tolerance);
+  const plane = planar ? { normal, offset, centroid } : null;
+  if (cache) cache.planes.set(face, plane);
+  return plane;
+};
+
+// Two faces lie in one plane, facing the same way.
+const cleanupFacesCoplanar = (mesh, first, second, extent = null, cache = null) => {
+  const planeA = cleanupFacePlane(mesh, first, extent, cache);
+  const planeB = cleanupFacePlane(mesh, second, extent, cache);
+  if (!planeA || !planeB) return false;
+  const dot = cleanupDot(planeA.normal, planeB.normal);
+  if (dot < 1 - CLEANUP_ANGLE_SIN * CLEANUP_ANGLE_SIN) return false;
+  const tolerance = 1e-6 * (extent ?? cleanupMeshExtent(mesh));
+  return Math.abs(planeA.offset - planeB.offset) <= tolerance;
+};
+
+// Neighbours of a vertex in the edge graph + incident face indices.
+const cleanupVertexInfo = (mesh, vertex) => {
+  const neighbors = new Set();
+  const faces = [];
+  const occurrences = [];
+  mesh.faces.forEach((face, faceIndex) => {
+    face.forEach((vi, i) => {
+      if (vi !== vertex) return;
+      if (!faces.includes(faceIndex)) faces.push(faceIndex);
+      occurrences.push({ faceIndex, position: i });
+      neighbors.add(face[(i + 1) % face.length]);
+      neighbors.add(face[(i + face.length - 1) % face.length]);
+    });
+  });
+  neighbors.delete(vertex);
+  return { neighbors: [...neighbors], faces, occurrences };
+};
+
+// Incidence for every vertex in one face pass, so the cleanup
+// loop doesn't rescan all faces per candidate vertex.
+const cleanupVertexInfoMap = (mesh) => {
+  const map = new Map();
+  const entry = (vertex) => {
+    if (!map.has(vertex)) {
+      map.set(vertex, { neighbors: new Set(), faces: [], occurrences: [] });
+    }
+    return map.get(vertex);
+  };
+  mesh.faces.forEach((face, faceIndex) => {
+    face.forEach((vi, i) => {
+      const info = entry(vi);
+      if (!info.faces.includes(faceIndex)) info.faces.push(faceIndex);
+      info.occurrences.push({ faceIndex, position: i });
+      info.neighbors.add(face[(i + 1) % face.length]);
+      info.neighbors.add(face[(i + face.length - 1) % face.length]);
+    });
+  });
+  for (const [vertex, info] of map) {
+    info.neighbors.delete(vertex);
+    info.neighbors = [...info.neighbors];
+  }
+  return map;
+};
+
+// A degree-2 vertex lying on the straight segment between its
+// two neighbours: removing it from every ring merges the two
+// edge segments into one, shape unchanged. Refused when an
+// incident face would collapse, the vertex repeats in a ring, or
+// the merged edge would become non-manifold / duplicate-directed
+// (a T-junction stitch — one existing face on the merged edge
+// plus one incident face — is allowed and improves incidence).
+const cleanupCollinearDissolve = (mesh, vertex, info = null) => {
+  const { neighbors, faces } = info ?? cleanupVertexInfo(mesh, vertex);
+  if (neighbors.length !== 2 || !faces.length) return false;
+  const [a, b] = neighbors;
+  const point = mesh.vertices[vertex];
+  const toA = cleanupSub(mesh.vertices[a], point);
+  const toB = cleanupSub(mesh.vertices[b], point);
+  const lengthA = cleanupLength(toA);
+  const lengthB = cleanupLength(toB);
+  if (!(lengthA > 1e-12) || !(lengthB > 1e-12)) return false;
+  // Between the neighbours (segments point opposite ways) and
+  // collinear within the angle tolerance.
+  if (cleanupDot(toA, toB) >= 0) return false;
+  const sin = cleanupLength(cleanupCross(toA, toB)) / (lengthA * lengthB);
+  if (sin > CLEANUP_ANGLE_SIN) return false;
+  for (const faceIndex of faces) {
+    const face = mesh.faces[faceIndex];
+    if (face.length <= 3) return false;
+    if (face.filter((vi) => vi === vertex).length !== 1) return false;
+  }
+  const before = cleanupEdgeCounts(mesh);
+  const incident = new Set(faces);
+  const nextFaces = mesh.faces.map((face, faceIndex) => (
+    incident.has(faceIndex) ? face.filter((vi) => vi !== vertex) : face
+  ));
+  const after = cleanupEdgeCounts({ ...mesh, faces: nextFaces });
+  if (cleanupIncidenceWorsened(before, after)) return false;
+  mesh.faces = nextFaces;
+  return true;
+};
+
+// An interior vertex whose incident faces are all coplanar with
+// one effective material (grid intersection, fan centre): merge
+// the incident faces into their boundary ring, dropping the
+// vertex. The boundary must be one simple cycle not containing
+// the vertex, with the same signed area as the faces it replaces.
+const cleanupPlanarVertexDissolve = (mesh, vertex, defaultMaterialId, {
+  info = null, extent = null, cache = null,
+} = {}) => {
+  const vertexInfo = info ?? cleanupVertexInfo(mesh, vertex);
+  const { faces } = vertexInfo;
+  if (faces.length < 2) return false;
+  const material = cleanupEffectiveMaterial(mesh, faces[0], defaultMaterialId);
+  const sameMaterial = faces.every((faceIndex) => (
+    cleanupEffectiveMaterial(mesh, faceIndex, defaultMaterialId) === material
+  ));
+  if (!sameMaterial) return false;
+  // Cheap boundary pre-check from the vertex's ring occurrences:
+  // interior vertices have no boundary edge at the vertex, a
+  // straight-boundary vertex has two collinear opposite ones;
+  // anything else (a real corner of the planar region) refuses
+  // before the incident faces are processed at all.
+  const stride = Math.max(1, mesh.vertices.length);
+  const directedAtVertex = new Set();
+  const boundaryNeighbors = [];
+  for (const { faceIndex, position } of vertexInfo.occurrences) {
+    const face = mesh.faces[faceIndex];
+    const prev = face[(position + face.length - 1) % face.length];
+    const next = face[(position + 1) % face.length];
+    directedAtVertex.add(prev * stride + vertex);
+    directedAtVertex.add(vertex * stride + next);
+  }
+  for (const { faceIndex, position } of vertexInfo.occurrences) {
+    const face = mesh.faces[faceIndex];
+    const prev = face[(position + face.length - 1) % face.length];
+    const next = face[(position + 1) % face.length];
+    if (!directedAtVertex.has(vertex * stride + prev)) {
+      boundaryNeighbors.push(prev);
+    }
+    if (!directedAtVertex.has(next * stride + vertex)) {
+      boundaryNeighbors.push(next);
+    }
+  }
+  if (boundaryNeighbors.length === 2) {
+    const [a, b] = boundaryNeighbors;
+    const toA = cleanupSub(mesh.vertices[a], mesh.vertices[vertex]);
+    const toB = cleanupSub(mesh.vertices[b], mesh.vertices[vertex]);
+    const lengthA = cleanupLength(toA);
+    const lengthB = cleanupLength(toB);
+    const straight = lengthA > 1e-12 && lengthB > 1e-12
+      && cleanupDot(toA, toB) < 0
+      && cleanupLength(cleanupCross(toA, toB)) / (lengthA * lengthB)
+        <= CLEANUP_ANGLE_SIN;
+    if (!straight) return false;
+  } else if (boundaryNeighbors.length !== 0) {
+    return false;
+  }
+  const coplanar = faces.every((faceIndex) => (
+    cleanupFacesCoplanar(mesh, faces[0], faceIndex, extent, cache)
+  ));
+  if (!coplanar) return false;
+  // Boundary = directed edges of incident faces whose reverse is
+  // not also incident. Interior edges cancel in pairs.
+  const incidentDirected = new Map();
+  for (const faceIndex of faces) {
+    const face = mesh.faces[faceIndex];
+    face.forEach((from, i) => {
+      const to = face[(i + 1) % face.length];
+      const key = from * stride + to;
+      incidentDirected.set(key, (incidentDirected.get(key) ?? 0) + 1);
+    });
+  }
+  const boundaryNext = new Map();
+  for (const faceIndex of faces) {
+    const face = mesh.faces[faceIndex];
+    face.forEach((from, i) => {
+      const to = face[(i + 1) % face.length];
+      if (incidentDirected.has(to * stride + from)) return;
+      if (boundaryNext.has(from)) boundaryNext.set(from, null);
+      else boundaryNext.set(from, to);
+    });
+  }
+  if (!boundaryNext.size || boundaryNext.has(vertex)
+    || [...boundaryNext.values()].some((to) => to === null)) {
+    return false;
+  }
+  const ring = [];
+  const ringSeen = new Set();
+  let current = boundaryNext.keys().next().value;
+  while (current !== undefined && !ringSeen.has(current)) {
+    ring.push(current);
+    ringSeen.add(current);
+    current = boundaryNext.get(current);
+  }
+  if (ring.length !== boundaryNext.size
+    || boundaryNext.get(ring[ring.length - 1]) !== ring[0]) {
+    return false;
+  }
+  if (ring.length < 3) return false;
+  // Signed area in the shared plane must match the replaced faces
+  // (catches holes / reflex unions the boundary walk misreads).
+  const plane = cleanupFacePlane(mesh, faces[0], extent, cache);
+  const drop = plane.normal.indexOf(plane.normal.reduce(
+    (best, c) => (Math.abs(c) > Math.abs(best) ? c : best), 0,
+  ));
+  const signedArea = (indices) => {
+    const cached = cache?.areas.get(indices)?.get(drop);
+    if (cached !== undefined) return cached;
+    const points = indices.map((vi) => mesh.vertices[vi]
+      .filter((_, axis) => axis !== drop));
+    const area = points.reduce((sum, p, i) => {
+      const q = points[(i + 1) % points.length];
+      return sum + p[0] * q[1] - q[0] * p[1];
+    }, 0) / 2;
+    if (cache) {
+      if (!cache.areas.has(indices)) cache.areas.set(indices, new Map());
+      cache.areas.get(indices).set(drop, area);
+    }
+    return area;
+  };
+  const ringArea = signedArea(ring);
+  const facesArea = faces.reduce(
+    (sum, faceIndex) => sum + signedArea(mesh.faces[faceIndex]), 0,
+  );
+  const areaTolerance = 1e-7 * Math.max(1, Math.abs(facesArea));
+  if (Math.abs(ringArea - facesArea) > areaTolerance) return false;
+  const before = cleanupEdgeCounts(mesh);
+  const keepMaterial = faces
+    .map((faceIndex) => mesh.faceMaterials?.[faceIndex] ?? null)
+    .find((id) => id !== null) ?? null;
+  const nextFaces = [];
+  const nextMaterials = [];
+  mesh.faces.forEach((face, faceIndex) => {
+    if (faceIndex === faces[0]) {
+      nextFaces.push(ring);
+      nextMaterials.push(keepMaterial);
+    }
+    if (faces.includes(faceIndex)) return;
+    nextFaces.push(face);
+    nextMaterials.push(mesh.faceMaterials?.[faceIndex] ?? null);
+  });
+  const after = cleanupEdgeCounts({ ...mesh, faces: nextFaces });
+  if (cleanupIncidenceWorsened(before, after)) return false;
+  mesh.faces = nextFaces;
+  mesh.faceMaterials = nextMaterials;
+  return true;
+};
+
+// Dissolve one coplanar seam edge (exactly two faces, same
+// effective material, one plane). Returns true when dissolved.
+const cleanupSeamDissolve = (mesh, a, b, defaultMaterialId, {
+  extent = null, sharing = null, cache = null,
+} = {}) => {
+  if (!sharing) {
+    sharing = [];
+    mesh.faces.forEach((face, faceIndex) => {
+      const uses = face.some((from, i) => {
+        const to = face[(i + 1) % face.length];
+        return (from === a && to === b) || (from === b && to === a);
+      });
+      if (uses) sharing.push(faceIndex);
+    });
+  }
+  if (sharing.length !== 2) return false;
+  const [first, second] = sharing;
+  if (cleanupEffectiveMaterial(mesh, first, defaultMaterialId)
+    !== cleanupEffectiveMaterial(mesh, second, defaultMaterialId)) {
+    return false;
+  }
+  if (!cleanupFacesCoplanar(mesh, first, second, extent, cache)) return false;
+  const before = cleanupEdgeCounts(mesh);
+  const trial = cloneMesh(mesh);
+  if (dissolveEdgeInPlace(trial, a, b) === null) return false;
+  if (cleanupIncidenceWorsened(before, cleanupEdgeCounts(trial))) {
+    return false;
+  }
+  mesh.faces = trial.faces;
+  mesh.faceMaterials = trial.faceMaterials;
+  return true;
+};
+
+// Coincident used-vertex groups (spatial hash, transitive within
+// the tolerance like weldMesh).
+const cleanupDuplicateGroups = (mesh) => {
+  const used = cleanupUsedVertices(mesh);
+  const epsilon = CLEANUP_DUPLICATE_EPSILON;
+  const parent = mesh.vertices.map((_, index) => index);
+  const find = (index) => {
+    let root = index;
+    while (parent[root] !== root) root = parent[root];
+    while (parent[index] !== root) {
+      const next = parent[index];
+      parent[index] = root;
+      index = next;
+    }
+    return root;
+  };
+  const cells = new Map();
+  mesh.vertices.forEach((vertex, index) => {
+    if (!used.has(index)) return;
+    const cell = vertex.map((c) => Math.floor(c / epsilon));
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          const bucket = cells.get(
+            `${cell[0] + dx},${cell[1] + dy},${cell[2] + dz}`,
+          );
+          if (!bucket) continue;
+          for (const other of bucket) {
+            if (cleanupLength(cleanupSub(vertex, mesh.vertices[other]))
+              <= epsilon) {
+              const rootA = find(index);
+              const rootB = find(other);
+              if (rootA !== rootB) {
+                parent[Math.max(rootA, rootB)] = Math.min(rootA, rootB);
+              }
+            }
+          }
+        }
+      }
+    }
+    const key = cell.join(',');
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(index);
+  });
+  const groups = new Map();
+  mesh.vertices.forEach((_, index) => {
+    if (!used.has(index)) return;
+    const root = find(index);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(index);
+  });
+  return [...groups.values()].filter((group) => group.length > 1);
+};
+
+// Merge duplicate vertices, one linked component at a time:
+// groups a face touches together merge (or refuse) as a unit, so
+// face-to-face shells never half-weld into a non-manifold edge.
+// A component refuses when merging would collapse/repeat a ring,
+// duplicate a face, or worsen edge incidence. Returns how many
+// vertex records were merged away.
+const cleanupMergeDuplicates = (mesh, onlyVertex = null) => {
+  const groups = cleanupDuplicateGroups(mesh);
+  if (!groups.length) return 0;
+  const groupOf = new Map();
+  groups.forEach((group, groupIndex) => {
+    group.forEach((vi) => groupOf.set(vi, groupIndex));
+  });
+  const linked = groups.map(() => new Set());
+  for (const face of mesh.faces) {
+    const touched = [...new Set(
+      face.map((vi) => groupOf.get(vi)).filter((g) => g !== undefined),
+    )];
+    for (const a of touched) {
+      for (const b of touched) if (a !== b) linked[a].add(b);
+    }
+  }
+  const seen = new Set();
+  let merged = 0;
+  groups.forEach((_, start) => {
+    if (seen.has(start)) return;
+    const component = [];
+    const queue = [start];
+    seen.add(start);
+    while (queue.length) {
+      const current = queue.shift();
+      component.push(current);
+      for (const next of linked[current]) {
+        if (!seen.has(next)) {
+          seen.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    if (onlyVertex !== null && !component.some(
+      (groupIndex) => groups[groupIndex].includes(onlyVertex),
+    )) return;
+    const remap = new Map();
+    for (const groupIndex of component) {
+      const [canonical, ...duplicates] = groups[groupIndex];
+      duplicates.forEach((vi) => remap.set(vi, canonical));
+    }
+    const nextFaces = mesh.faces.map((face) => {
+      const ring = [];
+      for (const vi of face) {
+        const mapped = remap.get(vi) ?? vi;
+        if (ring[ring.length - 1] !== mapped) ring.push(mapped);
+      }
+      if (ring.length > 1 && ring[0] === ring[ring.length - 1]) ring.pop();
+      return ring;
+    });
+    const ringKeys = new Set();
+    let valid = nextFaces.every((ring) => {
+      if (ring.length < 3 || new Set(ring).size !== ring.length) return false;
+      const key = canonicalRing(ring);
+      const reversedKey = canonicalRing([...ring].reverse());
+      // A duplicate face (either winding) created by the merge
+      // would double-cover surface; refuse the component.
+      const wasDuplicate = mesh.faces.some(
+        (face) => canonicalRing(face) === key
+          || canonicalRing([...face].reverse()) === key,
+      );
+      if (!wasDuplicate && (ringKeys.has(key) || ringKeys.has(reversedKey))) {
+        return false;
+      }
+      ringKeys.add(key);
+      return true;
+    });
+    if (valid) {
+      valid = !cleanupIncidenceWorsened(
+        cleanupEdgeCounts(mesh),
+        cleanupEdgeCounts({ ...mesh, faces: nextFaces }),
+      );
+    }
+    if (!valid) return;
+    mesh.faces = nextFaces;
+    merged += remap.size;
+  });
+  return merged;
+};
+
+const cleanupValidInput = (mesh) => Boolean(mesh)
+  && Array.isArray(mesh.vertices) && Array.isArray(mesh.faces)
+  && mesh.vertices.every((vertex) => Array.isArray(vertex)
+    && vertex.length === 3 && vertex.every(Number.isFinite))
+  && mesh.faces.every((face) => Array.isArray(face) && face.length >= 3
+    && face.every((vi) => Number.isInteger(vi)
+      && vi >= 0 && vi < mesh.vertices.length));
+
+// Whole-mesh Cleanup. Pure: input untouched. Returns
+// { mesh, changed, removedVertices, collinearVertices,
+//   planarVertices, duplicateVertices, unusedVertices,
+//   dissolvedSeams, removedFaces, reason } — reason set (and the
+// mesh unchanged) when input is invalid or the result would not
+// preserve shape; changed false with reason null is a clean
+// no-op (nothing to remove).
+export const cleanupMesh = (mesh, { defaultMaterialId = null } = {}) => {
+  const counts = {
+    removedVertices: 0,
+    collinearVertices: 0,
+    planarVertices: 0,
+    duplicateVertices: 0,
+    unusedVertices: 0,
+    dissolvedSeams: 0,
+    removedFaces: 0,
+  };
+  if (!cleanupValidInput(mesh)) {
+    return {
+      mesh: cloneMesh(mesh ?? { vertices: [], faces: [] }),
+      changed: false,
+      ...counts,
+      reason: 'mesh data is invalid',
+    };
+  }
+  const next = cloneMesh(mesh);
+  const initialUsed = cleanupUsedVertices(next);
+  counts.unusedVertices = next.vertices.length - initialUsed.size;
+  const beforeVolume = signedVolume(next);
+  const beforeArea = cleanupSurfaceArea(next);
+  const beforeWatertight = isWatertight(next);
+  const beforeBounds = cleanupUsedBounds(next);
+  const beforeFaceCount = next.faces.length;
+
+  // Duplicate records merge once up front: later dissolves only
+  // orphan vertices, they never create new coincident pairs.
+  counts.duplicateVertices += cleanupMergeDuplicates(next);
+  // Iterate: each dissolve can expose the next (seam merge makes
+  // a vertex collinear; collinear removal joins seam segments).
+  const cache = { planes: new WeakMap(), areas: new WeakMap() };
+  const maxSteps = (next.vertices.length + next.faces.length) * 4 + 16;
+  for (let step = 0; step < maxSteps; step += 1) {
+    let progressed = false;
+    const extent = cleanupMeshExtent(next);
+    const infoMap = cleanupVertexInfoMap(next);
+    for (const [vertex, info] of infoMap) {
+      if (cleanupCollinearDissolve(next, vertex, info)) {
+        counts.collinearVertices += 1;
+        progressed = true;
+        break;
+      }
+      if (cleanupPlanarVertexDissolve(next, vertex, defaultMaterialId, {
+        info, extent, cache,
+      })) {
+        counts.planarVertices += 1;
+        progressed = true;
+        break;
+      }
+    }
+    if (progressed) continue;
+    const edgeFaces = new Map();
+    next.faces.forEach((face, faceIndex) => {
+      face.forEach((from, i) => {
+        const to = face[(i + 1) % face.length];
+        if (from === to) return;
+        const key = from < to ? `${from}:${to}` : `${to}:${from}`;
+        if (!edgeFaces.has(key)) edgeFaces.set(key, []);
+        const sharing = edgeFaces.get(key);
+        if (!sharing.includes(faceIndex)) sharing.push(faceIndex);
+      });
+    });
+    for (const [a, b] of edgesOfCleanup(next)) {
+      const sharing = edgeFaces.get(a < b ? `${a}:${b}` : `${b}:${a}`);
+      if (cleanupSeamDissolve(next, a, b, defaultMaterialId, { extent, sharing, cache })) {
+        counts.dissolvedSeams += 1;
+        progressed = true;
+        break;
+      }
+    }
+    if (!progressed) break;
+  }
+
+  const pruned = pruneOrphanVertices(next);
+  counts.removedVertices = pruned.removedVertices;
+  counts.removedFaces = beforeFaceCount - pruned.mesh.faces.length;
+  // Vertices orphaned by seam/planar merges beyond the counted
+  // categories read as unused in the report.
+  const accounted = counts.unusedVertices + counts.duplicateVertices
+    + counts.collinearVertices + counts.planarVertices;
+  if (counts.removedVertices > accounted) {
+    counts.unusedVertices += counts.removedVertices - accounted;
+  }
+  const changed = counts.removedVertices > 0 || counts.dissolvedSeams > 0;
+  if (!changed) {
+    return {
+      mesh: cloneMesh(mesh), changed: false, ...counts, reason: null,
+    };
+  }
+  // Shape preservation gate: a watertight solid stays watertight,
+  // volume/area/bounds hold within float-dust tolerances.
+  const result = pruned.mesh;
+  // Tolerances scale with surface area: dissolving a vertex a
+  // fraction of a micron off its edge (export rounding) moves
+  // volume by roughly area x that offset.
+  const volumeTolerance = 2e-6 * Math.max(1, beforeArea);
+  const areaTolerance = 2e-6 * Math.max(1, beforeArea);
+  const bounds = cleanupUsedBounds(result);
+  const boundsHeld = (!beforeBounds && !bounds) || (beforeBounds && bounds
+    && beforeBounds.every(([min, max], axis) => (
+      Math.abs(bounds[axis][0] - min) <= 1e-6
+      && Math.abs(bounds[axis][1] - max) <= 1e-6
+    )));
+  const preserved = (!beforeWatertight || isWatertight(result))
+    && Math.abs(signedVolume(result) - beforeVolume) <= volumeTolerance
+    && Math.abs(cleanupSurfaceArea(result) - beforeArea) <= areaTolerance
+    && boundsHeld;
+  const failureDetail = preserved ? '' : ` (watertight `
+    + `${beforeWatertight}->${isWatertight(result)}, volume `
+    + `${beforeVolume}->${signedVolume(result)}, area `
+    + `${beforeArea}->${cleanupSurfaceArea(result)}, bounds `
+    + `${boundsHeld}, removed ${counts.removedVertices} vertices / `
+    + `${counts.dissolvedSeams} seams, collinear `
+    + `${counts.collinearVertices}, planar ${counts.planarVertices}, `
+    + `duplicate ${counts.duplicateVertices}, unused `
+    + `${counts.unusedVertices})`;
+  if (!preserved) {
+    return {
+      mesh: cloneMesh(mesh),
+      changed: false,
+      ...counts,
+      removedVertices: 0,
+      collinearVertices: 0,
+      planarVertices: 0,
+      duplicateVertices: 0,
+      unusedVertices: 0,
+      dissolvedSeams: 0,
+      removedFaces: 0,
+      reason: 'cleanup would not preserve the shape',
+      detail: failureDetail.trim(),
+    };
+  }
+  return { mesh: result, changed: true, ...counts, reason: null };
+};
+
+// Unique undirected edges (local copy: mesh-data's edgesOf would
+// be a circular-feeling import beside the other helpers here).
+const edgesOfCleanup = (mesh) => {
+  const seen = new Set();
+  const edges = [];
+  for (const face of mesh.faces) {
+    face.forEach((a, i) => {
+      const b = face[(i + 1) % face.length];
+      if (a === b) return;
+      const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        edges.push(a < b ? [a, b] : [b, a]);
+      }
+    });
+  }
+  return edges;
+};
+
+// Dissolve one vertex when safe (Vertex-mode Delete): unused,
+// duplicate, collinear degree-2, interior planar, or a
+// T-junction vertex that becomes collinear once its coplanar
+// seam edge dissolves. Anything else — a real corner whose
+// removal would change the shape — refuses, mesh untouched.
+// Mutates `mesh` (a clone) only on success; vertex indices stay
+// stable (the vertex becomes unused; callers prune at the end).
+const cleanupDissolveVertexInPlace = (mesh, vertex, defaultMaterialId) => {
+  if (!mesh.vertices[vertex]) return false;
+  const used = cleanupUsedVertices(mesh);
+  if (!used.has(vertex)) return true; // already unused: delete = prune
+  const trial = cloneMesh(mesh);
+  // Duplicate of another vertex: merging removes this record
+  // (or the other one, when this is the canonical record — the
+  // point survives either way, which is what dissolve means).
+  const duplicates = cleanupMergeDuplicates(trial, vertex);
+  if (duplicates && !cleanupUsedVertices(trial).has(vertex)) {
+    mesh.faces = trial.faces;
+    mesh.faceMaterials = trial.faceMaterials;
+    return true;
+  }
+  if (cleanupCollinearDissolve(trial, vertex)
+    || cleanupPlanarVertexDissolve(trial, vertex, defaultMaterialId)) {
+    mesh.faces = trial.faces;
+    mesh.faceMaterials = trial.faceMaterials;
+    return true;
+  }
+  // T-junction: dissolve coplanar seams incident to the vertex,
+  // then retry. Roll back (trial discarded) if it still refuses.
+  const { neighbors } = cleanupVertexInfo(trial, vertex);
+  let seamDissolved = false;
+  for (const neighbor of neighbors) {
+    if (cleanupSeamDissolve(trial, vertex, neighbor, defaultMaterialId)) {
+      seamDissolved = true;
+    }
+  }
+  if (seamDissolved
+    && (cleanupCollinearDissolve(trial, vertex)
+      || cleanupPlanarVertexDissolve(trial, vertex, defaultMaterialId)
+      || !cleanupUsedVertices(trial).has(vertex))) {
+    mesh.faces = trial.faces;
+    mesh.faceMaterials = trial.faceMaterials;
+    return true;
+  }
+  return false;
+};
+
+// Dissolve a set of vertices by index (marquee/shift-click set).
+// Indices stay stable during the batch; pruning happens once at
+// the end. Returns { mesh, dissolved, refused, removedVertices }.
+export const dissolveVertices = (mesh, indices, {
+  defaultMaterialId = null,
+} = {}) => {
+  const next = cloneMesh(mesh);
+  let dissolved = 0;
+  let refused = 0;
+  for (const vertex of [...new Set(indices)]) {
+    if (cleanupDissolveVertexInPlace(next, vertex, defaultMaterialId)) {
+      dissolved += 1;
+    } else {
+      refused += 1;
+    }
+  }
+  const pruned = pruneOrphanVertices(next);
+  return { ...pruned, dissolved, refused };
 };
 
 // --- Inset face ---------------------------------------------------------------
