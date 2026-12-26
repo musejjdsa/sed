@@ -1084,7 +1084,9 @@ export class Store extends EventTarget {
     this.recordDiagnostic('Bake mask', 'success',
       `${maskName} into ${targetName}: ${result.outcome}`
       + (result.madeSingleUser?.length
-        ? `; made single user: ${result.madeSingleUser.join(', ')}` : ''));
+        ? `; made single user: ${result.madeSingleUser.join(', ')}` : '')
+      + (result.cleanedIds?.length
+        ? '; overlapping shells self-unioned before subtract' : ''));
     this.selectAfterBake(targetId, targetParent);
     this.setStatus(result.outcome === 'no-intersection'
       ? `${maskName} did not intersect ${targetName}; mask removed, target unchanged`
@@ -1114,7 +1116,9 @@ export class Store extends EventTarget {
     this.recordDiagnostic('Bake all masks', 'success',
       `${maskCount} mask(s) into ${target.name}: ${result.outcome}`
       + (result.madeSingleUser?.length
-        ? `; made single user: ${result.madeSingleUser.join(', ')}` : ''));
+        ? `; made single user: ${result.madeSingleUser.join(', ')}` : '')
+      + (result.cleanedIds?.length
+        ? '; overlapping shells self-unioned before subtract' : ''));
     this.selectAfterBake(targetId, targetParent);
     const masksLabel = maskCount === 1 ? '1 mask' : `${maskCount} masks`;
     this.setStatus(result.outcome === 'no-intersection'
