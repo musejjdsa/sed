@@ -37,8 +37,8 @@ export const statusHintFor = ({
   let hint;
   if (walkthrough) {
     hint = walkFly
-      ? 'Walkthrough · WASD fly · Space/C up/down · F walk · Esc exit'
-      : 'Walkthrough · WASD move · Space jump · Shift sprint · F fly · Esc exit';
+      ? 'Walkthrough · WASD fly · Space/C up/down · F walk · [ ] scale · Esc'
+      : 'Walkthrough · WASD move · Space jump · F fly · [ ] scale · Esc exit';
   } else if (cleaveArmed) {
     hint = mode === 'face'
       ? (cleavePointPlaced

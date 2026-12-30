@@ -17,6 +17,9 @@ import { normalizeGhostSettings } from './ghost-settings.js';
 import { normalizeDiagnosticSettings } from '../app/diagnostics.js';
 import { normalizePivot } from '../model/pivot.js';
 import {
+  DEFAULT_WALK_SCALE, normalizeWalkScale,
+} from '../model/walkthrough.js';
+import {
   normalizeCollapsedGroupIds, normalizeCollapsedInstanceIds,
 } from './outliner-state.js';
 import {
@@ -81,6 +84,9 @@ export const DEFAULT_LAYOUT = Object.freeze({
   // (components/inspector-sections-model.js): editor state,
   // persists with the layout — never scene JSON/autosave.
   collapsedInspectorSections: DEFAULT_COLLAPSED_INSPECTOR_SECTIONS,
+  // Walkthrough player scale (All Preferences > Walkthrough):
+  // editor state, persists with the layout — never scene JSON.
+  walkScale: DEFAULT_WALK_SCALE,
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -178,6 +184,7 @@ export const normalizeLayout = (raw, validViews) => {
     collapsedOutlinerInstances: [],
     recentCommands: [],
     collapsedInspectorSections: [...DEFAULT_COLLAPSED_INSPECTOR_SECTIONS],
+    walkScale: DEFAULT_WALK_SCALE,
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -235,5 +242,6 @@ export const normalizeLayout = (raw, validViews) => {
   fallback.recentCommands = normalizeRecentCommandIds(raw.recentCommands);
   fallback.collapsedInspectorSections =
     normalizeCollapsedInspectorSections(raw.collapsedInspectorSections);
+  fallback.walkScale = normalizeWalkScale(raw.walkScale);
   return fallback;
 };

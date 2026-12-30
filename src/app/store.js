@@ -56,6 +56,7 @@ import {
   planDistributeInView,
 } from '../model/align.js';
 import { normalizePivot } from '../model/pivot.js';
+import { normalizeWalkScale } from '../model/walkthrough.js';
 import {
   addCreatedToIsolation, createIsolation, isolatedNodeIds,
 } from '../model/isolation.js';
@@ -148,6 +149,10 @@ export class Store extends EventTarget {
     // pre-walk camera/layout snapshot; this flag exists so the
     // menu checkbox, toolbar Play button and status hint agree.
     this.walkthroughActive = false;
+    // Walkthrough player scale (All Preferences > Walkthrough;
+    // 0.1 = 1/10-scale player for 1/10-scale buildings).
+    // Persisted with the layout by modeler-app.
+    this.walkScale = normalizeWalkScale(null);
     // Set by modeler-app: () => [perspective-camera descriptors]
     // for every Perspective pane, so ortho panes can draw their
     // position/frustum. Null in standalone/test use.
@@ -339,6 +344,13 @@ export class Store extends EventTarget {
     if (value === this.showPerspectiveCamera) return;
     this.showPerspectiveCamera = value;
     this.emit('perspective-camera');
+  }
+
+  setWalkScale(scale) {
+    const value = normalizeWalkScale(scale);
+    if (value === this.walkScale) return;
+    this.walkScale = value;
+    this.emit('walkthrough');
   }
 
   setWalkthroughActive(active) {

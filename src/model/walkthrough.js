@@ -4,8 +4,11 @@
 // and the camera; this module owns where the player is.
 //
 // The player is a vertical capsule approximated as a cylinder:
-// `position` is the feet, radius WALK_RADIUS, total height
-// WALK_HEIGHT, eye at WALK_EYE_HEIGHT (1.7m). Collision runs
+// `position` is the feet. At player scale 1 the radius is
+// WALK_RADIUS, total height WALK_HEIGHT and eye WALK_EYE_HEIGHT
+// (1.7m); every dimension, speed, gravity and jump scales in
+// proportion, so a 1/10-scale building gets a 1/10-scale player
+// (eye 0.17m, step 0.045m). Collision runs
 // against the triangulated world-space faces of every
 // effectively-On object (Ghost/Off pass through, reference
 // planes are editor aids and never collide, mask objects are
@@ -40,6 +43,14 @@ export const WALK_SPRINT_SPEED = 7.5;
 export const WALK_FLY_SPEED = 8;
 export const WALK_GRAVITY = 22;
 export const WALK_JUMP_SPEED = 7;
+export const DEFAULT_WALK_SCALE = 1;
+export const MIN_WALK_SCALE = 0.001;
+export const MAX_WALK_SCALE = 100;
+// HUD/settings presets: architectural model scales plus larger
+// players for miniature scenes. [ / ] step through these.
+export const WALK_SCALE_PRESETS = Object.freeze([
+  0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10,
+]);
 const TERMINAL_FALL = 30;
 const MAX_SUBSTEP = 1 / 240;
 const EPS = 1e-6;
@@ -48,6 +59,74 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const finiteOr = (value, fallback) => (
   Number.isFinite(value) ? value : fallback
 );
+
+// Player scale is editor state persisted with the layout.
+// Junk/non-positive values mean full size; extremes clamp so a
+// corrupt layout can never make physics unusable.
+export const normalizeWalkScale = (value) => (
+  typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? clamp(value, MIN_WALK_SCALE, MAX_WALK_SCALE)
+    : DEFAULT_WALK_SCALE
+);
+
+// Every player dimension/rate at `scale`, proportional to the
+// full-size constants above. Gravity and jump velocity scale
+// too, so jump height scales while jump duration stays put.
+export const walkDimensions = (scale = DEFAULT_WALK_SCALE) => {
+  const playerScale = normalizeWalkScale(scale);
+  return {
+    scale: playerScale,
+    eyeHeight: WALK_EYE_HEIGHT * playerScale,
+    height: WALK_HEIGHT * playerScale,
+    radius: WALK_RADIUS * playerScale,
+    stepHeight: WALK_STEP_HEIGHT * playerScale,
+    speed: WALK_SPEED * playerScale,
+    sprintSpeed: WALK_SPRINT_SPEED * playerScale,
+    flySpeed: WALK_FLY_SPEED * playerScale,
+    gravity: WALK_GRAVITY * playerScale,
+    jumpSpeed: WALK_JUMP_SPEED * playerScale,
+    terminalFall: TERMINAL_FALL * playerScale,
+  };
+};
+
+const trimNumber = (value) => String(Number(value.toFixed(6)));
+
+// Human scale label: 0.1 -> "1/10", 0.25 -> "1/4", 2 -> "2x",
+// arbitrary values -> "0.3x".
+export const formatWalkScale = (scale) => {
+  const playerScale = normalizeWalkScale(scale);
+  if (playerScale < 1) {
+    const denominator = 1 / playerScale;
+    if (Math.abs(denominator - Math.round(denominator)) < 1e-9) {
+      return `1/${Math.round(denominator)}`;
+    }
+  }
+  return `${trimNumber(playerScale)}x`;
+};
+
+export const walkScaleLabel = (scale) => {
+  const dims = walkDimensions(scale);
+  return `Player ${formatWalkScale(dims.scale)} `
+    + `(eye ${trimNumber(dims.eyeHeight)}m)`;
+};
+
+// Next preset in `direction` (+1 larger, -1 smaller). From an
+// arbitrary scale this lands on the nearest preset that way;
+// at either end it stays.
+export const stepWalkScalePreset = (scale, direction) => {
+  const playerScale = normalizeWalkScale(scale);
+  if (direction > 0) {
+    return WALK_SCALE_PRESETS.find(
+      (preset) => preset > playerScale + 1e-12,
+    ) ?? playerScale;
+  }
+  if (direction < 0) {
+    return [...WALK_SCALE_PRESETS].reverse().find(
+      (preset) => preset < playerScale - 1e-12,
+    ) ?? playerScale;
+  }
+  return playerScale;
+};
 
 // --- collision geometry -----------------------------------------------------
 
@@ -124,20 +203,21 @@ const surfaceYAt = (triangle, x, z) => {
 // four points near the capsule rim so standing half-on an edge
 // still supports. The editor ground plane counts when the
 // player is at/above it. Returns -Infinity when nothing holds.
-export const walkSupportY = (triangles, x, z, ceilingY) => {
+export const walkSupportY = (triangles, x, z, ceilingY, scale = 1) => {
+  const { radius } = walkDimensions(scale);
   let support = ceilingY >= 0 ? 0 : -Infinity;
   const offsets = [
     [0, 0],
-    [WALK_RADIUS * 0.7, 0], [-WALK_RADIUS * 0.7, 0],
-    [0, WALK_RADIUS * 0.7], [0, -WALK_RADIUS * 0.7],
+    [radius * 0.7, 0], [-radius * 0.7, 0],
+    [0, radius * 0.7], [0, -radius * 0.7],
   ];
   for (const triangle of triangles) {
     if (triangle.normal[1] < 0.45) continue;
     if (triangle.min[1] > ceilingY) continue;
-    if (x < triangle.min[0] - WALK_RADIUS
-      || x > triangle.max[0] + WALK_RADIUS
-      || z < triangle.min[2] - WALK_RADIUS
-      || z > triangle.max[2] + WALK_RADIUS) continue;
+    if (x < triangle.min[0] - radius
+      || x > triangle.max[0] + radius
+      || z < triangle.min[2] - radius
+      || z > triangle.max[2] + radius) continue;
     for (const [dx, dz] of offsets) {
       const y = surfaceYAt(triangle, x + dx, z + dz);
       if (y !== null && y <= ceilingY + EPS && y > support) support = y;
@@ -171,15 +251,15 @@ const pointInTriangle2D = (px, pz, points) => {
 // XZ projection. Returns the corrected [x, z], or null when the
 // capsule does not touch it. A centre already inside the
 // projection exits across its nearest edge.
-const pushOutOfTriangle = (triangle, x, z, feetY) => {
+const pushOutOfTriangle = (triangle, x, z, feetY, dims) => {
   // Step-up: anything whose top is within a step of the feet is
   // climbed, not collided with. Lintels above the head pass.
-  if (triangle.max[1] <= feetY + WALK_STEP_HEIGHT) return null;
-  if (triangle.min[1] >= feetY + WALK_HEIGHT - 0.05) return null;
-  if (x < triangle.min[0] - WALK_RADIUS
-    || x > triangle.max[0] + WALK_RADIUS
-    || z < triangle.min[2] - WALK_RADIUS
-    || z > triangle.max[2] + WALK_RADIUS) return null;
+  if (triangle.max[1] <= feetY + dims.stepHeight) return null;
+  if (triangle.min[1] >= feetY + dims.height - 0.05 * dims.scale) return null;
+  if (x < triangle.min[0] - dims.radius
+    || x > triangle.max[0] + dims.radius
+    || z < triangle.min[2] - dims.radius
+    || z > triangle.max[2] + dims.radius) return null;
   const projected = triangle.points.map(([px, , pz]) => [px, pz]);
   let nearest = null;
   for (let edge = 0; edge < 3; edge += 1) {
@@ -200,21 +280,21 @@ const pushOutOfTriangle = (triangle, x, z, feetY) => {
       const length = Math.hypot(nx, nz);
       if (length < EPS) return null;
       return [
-        x + (nx / length) * WALK_RADIUS,
-        z + (nz / length) * WALK_RADIUS,
+        x + (nx / length) * dims.radius,
+        z + (nz / length) * dims.radius,
       ];
     }
-    const push = (distance + WALK_RADIUS) / distance;
+    const push = (distance + dims.radius) / distance;
     return [x + (closestX - x) * push, z + (closestZ - z) * push];
   }
-  if (distanceSq >= WALK_RADIUS * WALK_RADIUS) return null;
+  if (distanceSq >= dims.radius * dims.radius) return null;
   const distance = Math.sqrt(distanceSq);
   if (distance < EPS) return null;
-  const push = (WALK_RADIUS - distance) / distance;
+  const push = (dims.radius - distance) / distance;
   return [x + (x - closestX) * push, z + (z - closestZ) * push];
 };
 
-const resolveHorizontal = (triangles, position) => {
+const resolveHorizontal = (triangles, position, dims) => {
   let [x, feetY, z] = position;
   for (let pass = 0; pass < 3; pass += 1) {
     let moved = false;
@@ -222,7 +302,7 @@ const resolveHorizontal = (triangles, position) => {
       // Floors/ceilings are the support/ceiling solvers' job;
       // walls and steep slopes push horizontally.
       if (Math.abs(triangle.normal[1]) > 0.7) continue;
-      const corrected = pushOutOfTriangle(triangle, x, z, feetY);
+      const corrected = pushOutOfTriangle(triangle, x, z, feetY, dims);
       if (corrected) {
         [x, z] = corrected;
         moved = true;
@@ -260,12 +340,13 @@ export const walkLookDirection = (yaw, pitch) => {
 };
 export const walkEyePosition = (state) => [
   state.position[0],
-  state.position[1] + WALK_EYE_HEIGHT,
+  state.position[1] + walkDimensions(state.scale).eyeHeight,
   state.position[2],
 ];
 
 export const createWalkthrough = ({
   position = [0, 0, 0], yaw = 0, pitch = 0, fly = false,
+  scale = DEFAULT_WALK_SCALE,
 } = {}) => ({
   position: [...position],
   spawn: [...position],
@@ -274,7 +355,21 @@ export const createWalkthrough = ({
   pitch: clamp(pitch, -1.45, 1.45),
   grounded: false,
   fly: Boolean(fly),
+  scale: normalizeWalkScale(scale),
 });
+
+// Rescale mid-walk: feet stay exactly where they are, vertical
+// velocity rescales with the player so a jump/fall keeps its
+// shape. Growing inside tight geometry is left to the normal
+// push-out/support solvers on the next step (fly escapes).
+export const setWalkScale = (state, scale) => {
+  const next = normalizeWalkScale(scale);
+  if (next !== state.scale) {
+    state.velocityY *= next / normalizeWalkScale(state.scale);
+    state.scale = next;
+  }
+  return state;
+};
 
 export const applyWalkLook = (state, dxPx, dyPx, sensitivity = 0.0025) => {
   state.yaw += dxPx * sensitivity;
@@ -335,12 +430,12 @@ const pointInSolid = (triangles, point) => {
 };
 
 // Is there room for the capsule with feet at (x, feetY, z)?
-const capsuleClear = (triangles, x, feetY, z) => {
-  if (pointInSolid(triangles, [x, feetY + WALK_HEIGHT / 2, z])) {
+const capsuleClear = (triangles, x, feetY, z, dims) => {
+  if (pointInSolid(triangles, [x, feetY + dims.height / 2, z])) {
     return false;
   }
-  const [cx, , cz] = resolveHorizontal(triangles, [x, feetY, z]);
-  return Math.hypot(cx - x, cz - z) < 0.01;
+  const [cx, , cz] = resolveHorizontal(triangles, [x, feetY, z], dims);
+  return Math.hypot(cx - x, cz - z) < 0.01 * dims.scale;
 };
 
 // Pick a spawn: the perspective camera's target first (feet on
@@ -350,7 +445,9 @@ const capsuleClear = (triangles, x, feetY, z) => {
 // {min:[x,y,z], max:[x,y,z]} or null for an empty scene.
 export const chooseWalkSpawn = (triangles, {
   cameraPosition = null, cameraTarget = null, bounds = null,
+  scale = DEFAULT_WALK_SCALE,
 } = {}) => {
+  const dims = walkDimensions(scale);
   const centre = bounds
     ? bounds.min.map((value, axis) => (value + bounds.max[axis]) / 2)
     : [0, 0, 0];
@@ -364,7 +461,7 @@ export const chooseWalkSpawn = (triangles, {
     return Math.hypot(dx, dz) > EPS ? Math.atan2(dx, -dz) : 0;
   };
   const candidates = [[target[0], target[2]], [0, 0], [centre[0], centre[2]]];
-  for (const radius of [1.5, 3, 5, 8, 12]) {
+  for (const radius of [1.5, 3, 5, 8, 12].map((r) => r * dims.scale)) {
     for (let step = 0; step < 8; step += 1) {
       const angle = (step / 8) * Math.PI * 2;
       candidates.push([
@@ -378,10 +475,10 @@ export const chooseWalkSpawn = (triangles, {
     // (plus a step), so spawning over a floor lands on it
     // instead of falling — but never on a roof above the
     // target the camera was looking at.
-    const ceiling = target[1] + WALK_STEP_HEIGHT;
-    const support = walkSupportY(triangles, x, z, ceiling);
+    const ceiling = target[1] + dims.stepHeight;
+    const support = walkSupportY(triangles, x, z, ceiling, dims.scale);
     const feetY = Number.isFinite(support) ? support : 0;
-    if (capsuleClear(triangles, x, feetY, z)) {
+    if (capsuleClear(triangles, x, feetY, z, dims)) {
       return { position: [x, feetY, z], yaw: yawFor([x, feetY, z]) };
     }
   }
@@ -410,12 +507,13 @@ export const stepWalkthrough = (state, input, dtSeconds, triangles) => {
 };
 
 const stepOnce = (state, input, dt, triangles) => {
+  const dims = walkDimensions(state.scale);
   const forwardInput = clamp(finiteOr(input.forward, 0), -1, 1);
   const strafeInput = clamp(finiteOr(input.strafe, 0), -1, 1);
   const upInput = clamp(finiteOr(input.up, 0), -1, 1);
-  const speed = (state.fly ? WALK_FLY_SPEED : WALK_SPEED)
+  const speed = (state.fly ? dims.flySpeed : dims.speed)
     * (input.sprint
-      ? (state.fly ? 2 : WALK_SPRINT_SPEED / WALK_SPEED)
+      ? (state.fly ? 2 : dims.sprintSpeed / dims.speed)
       : 1);
   const [fx, , fz] = walkForward(state.yaw);
   const [rx, , rz] = walkRight(state.yaw);
@@ -449,28 +547,28 @@ const stepOnce = (state, input, dt, triangles) => {
   const previousFeetY = state.position[1];
   state.position[0] += wishX * speed * dt;
   state.position[2] += wishZ * speed * dt;
-  state.position = resolveHorizontal(triangles, state.position);
+  state.position = resolveHorizontal(triangles, state.position, dims);
 
   // Vertical: jump, gravity, then land/snap onto support.
   if (input.jump && state.grounded) {
-    state.velocityY = WALK_JUMP_SPEED;
+    state.velocityY = dims.jumpSpeed;
     state.grounded = false;
   }
   state.velocityY = Math.max(
-    state.velocityY - WALK_GRAVITY * dt, -TERMINAL_FALL,
+    state.velocityY - dims.gravity * dt, -dims.terminalFall,
   );
   state.position[1] += state.velocityY * dt;
 
   // Ceiling clamp before landing, so a jump into a lintel
   // stops at its underside instead of tunnelling into support.
   if (state.velocityY > 0) {
-    const headY = state.position[1] + WALK_HEIGHT;
+    const headY = state.position[1] + dims.height;
     const ceiling = ceilingYAt(
       triangles, state.position[0], state.position[2],
-      previousFeetY + WALK_HEIGHT,
+      previousFeetY + dims.height,
     );
     if (Number.isFinite(ceiling) && headY > ceiling) {
-      state.position[1] = ceiling - WALK_HEIGHT;
+      state.position[1] = ceiling - dims.height;
       state.velocityY = 0;
     }
   }
@@ -480,9 +578,10 @@ const stepOnce = (state, input, dt, triangles) => {
   // feet have reached count, so jumping beside a ledge does not
   // teleport onto it.
   const supportCeiling = previousFeetY
-    + (state.grounded ? WALK_STEP_HEIGHT : 0.02);
+    + (state.grounded ? dims.stepHeight : 0.02 * dims.scale);
   const support = walkSupportY(
     triangles, state.position[0], state.position[2], supportCeiling,
+    dims.scale,
   );
   if (Number.isFinite(support) && state.position[1] <= support + EPS) {
     state.position[1] = support;
@@ -490,7 +589,7 @@ const stepOnce = (state, input, dt, triangles) => {
     state.grounded = true;
   } else if (state.grounded
     && Number.isFinite(support)
-    && previousFeetY - support <= WALK_STEP_HEIGHT) {
+    && previousFeetY - support <= dims.stepHeight) {
     // Walked down a small drop: stay glued to the ground.
     state.position[1] = support;
     state.velocityY = 0;

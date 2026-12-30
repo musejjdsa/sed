@@ -340,3 +340,16 @@ the rest in the order proposed.
   0.01, face arrow hundredth-cell), Alt = cleave
   edge-intersection only (elsewhere Alt+left is navigation).
   Status hints teach it.~~
+
+## Walkthrough player scale — done in v1.58.0
+- ~~All Preferences > Walkthrough (dedicated section): player
+  scale presets (1/100, 1/20, 1/10, 1/4, 1/2, 1x, 2x, 5x, 10x)
+  plus numeric scale, readout (eye/height/step/speed).
+  Persisted with the layout; junk defaults to 1, clamped
+  0.001–100. HUD readout (`Player 1/10 (eye 0.17m)`) with −/+
+  and `[` / `]` preset stepping while walking; rescaling
+  mid-walk keeps feet planted. Eye height, capsule, step-up,
+  speeds, gravity and jump all scale proportionally in the
+  pure model (`walkDimensions`), spawn fits the scaled
+  capsule, camera near plane scales. Tests in
+  `tests/walkthrough.test.js`.~~

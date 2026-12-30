@@ -4,7 +4,8 @@
 // (grid-settings-form.js, shared with the top-bar popover) plus
 // the spotlight size/feather/opacity/colour section; General
 // holds the theme placeholder (Dark active, Light disabled)
-// and the Perspective-camera / nest-instances toggles.
+// and the Perspective-camera / nest-instances toggles;
+// Walkthrough holds the player scale (presets + numeric).
 // Everything live-applies and persists through the store/layout,
 // exactly like the popover — there is no Apply/Cancel.
 //
@@ -21,6 +22,10 @@ import {
   gridSettingsFormHtml, wireGridSettingsForm,
 } from './grid-settings-form.js';
 import { escapeHtml } from './escape-html.js';
+import {
+  MAX_WALK_SCALE, MIN_WALK_SCALE, WALK_SCALE_PRESETS,
+  formatWalkScale, walkDimensions, walkScaleLabel,
+} from '../model/walkthrough.js';
 
 const FOCUSABLE = [
   'sed-button:not([disabled])',
@@ -48,7 +53,8 @@ export class PreferencesDialog extends HTMLElement {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
       if (!['grid', 'diagnostics', 'appearance', 'perspective-camera',
-        'outliner'].includes(detail.kind) || !this._open) return;
+        'outliner', 'walkthrough'].includes(detail.kind)
+        || !this._open) return;
       // Don't clobber the control being edited (the form updates
       // its own readouts); external changes (popover/menu) sync
       // when focus is elsewhere.
@@ -155,6 +161,32 @@ export class PreferencesDialog extends HTMLElement {
         </label>
         <sed-button data-ghost-reset>Reset ghost defaults</sed-button>`;
     }
+    if (this._category === 'walkthrough') {
+      const dims = walkDimensions(store.walkScale);
+      const metres = (value) => `${Number(value.toFixed(6))}m`;
+      return `
+        <div class="grid-pop-subtitle">Player scale</div>
+        <div class="prefs-preset-row" role="group"
+          aria-label="Player scale presets">
+          ${WALK_SCALE_PRESETS.map((preset) => `
+          <sed-button toggle data-walk-scale-preset="${preset}"
+            ${preset === dims.scale ? 'pressed' : ''}
+            aria-label="Player scale ${formatWalkScale(preset)}">
+            ${formatWalkScale(preset)}</sed-button>`).join('')}
+        </div>
+        <label class="grid-pop-row"><span>Scale</span>
+          <sed-input type="number" min="${MIN_WALK_SCALE}"
+            max="${MAX_WALK_SCALE}" step="0.01"
+            data-walk-scale aria-label="Walkthrough player scale"
+            value="${dims.scale}"></sed-input>
+        </label>
+        <div class="prefs-theme-note" data-walk-scale-readout>
+          ${walkScaleLabel(dims.scale)} · height ${metres(dims.height)} ·
+          step ${metres(dims.stepHeight)} · walk ${metres(dims.speed)}/s.
+          Match it to the model: 1/10 for a 1/10-scale building.
+          [ and ] step presets while walking.
+        </div>`;
+    }
     if (this._category === 'diagnostics') {
       const cfg = store.diagnosticSettings;
       return `
@@ -230,6 +262,55 @@ export class PreferencesDialog extends HTMLElement {
       this.querySelector('[data-nest-instances]')
         ?.addEventListener('change', (event) => {
           store.setNestInstancesInOutliner(event.target.checked);
+        });
+    }
+    if (this._category === 'walkthrough') {
+      const dims = walkDimensions(store.walkScale);
+      const metres = (value) => `${Number(value.toFixed(6))}m`;
+      return `
+        <div class="grid-pop-subtitle">Player scale</div>
+        <div class="prefs-preset-row" role="group"
+          aria-label="Player scale presets">
+          ${WALK_SCALE_PRESETS.map((preset) => `
+          <sed-button toggle data-walk-scale-preset="${preset}"
+            ${preset === dims.scale ? 'pressed' : ''}
+            aria-label="Player scale ${formatWalkScale(preset)}">
+            ${formatWalkScale(preset)}</sed-button>`).join('')}
+        </div>
+        <label class="grid-pop-row"><span>Scale</span>
+          <sed-input type="number" min="${MIN_WALK_SCALE}"
+            max="${MAX_WALK_SCALE}" step="0.01"
+            data-walk-scale aria-label="Walkthrough player scale"
+            value="${dims.scale}"></sed-input>
+        </label>
+        <div class="prefs-theme-note" data-walk-scale-readout>
+          ${walkScaleLabel(dims.scale)} · height ${metres(dims.height)} ·
+          step ${metres(dims.stepHeight)} · walk ${metres(dims.speed)}/s.
+          Match it to the model: 1/10 for a 1/10-scale building.
+          [ and ] step presets while walking.
+        </div>`;
+    }
+    if (this._category === 'walkthrough') {
+      this.querySelectorAll('[data-walk-scale-preset]')
+        .forEach((button) => {
+          button.addEventListener('click', () => {
+            store.setWalkScale(
+              Number.parseFloat(button.dataset.walkScalePreset),
+            );
+            this.render();
+            this.querySelector(
+              `[data-walk-scale-preset="${store.walkScale}"]`,
+            )?.focus();
+          });
+        });
+      this.querySelector('[data-walk-scale]')
+        ?.addEventListener('change', (event) => {
+          const value = Number.parseFloat(event.target.value);
+          if (Number.isFinite(value) && value > 0) {
+            store.setWalkScale(value);
+          }
+          this.render();
+          this.querySelector('[data-walk-scale]')?.focus();
         });
     }
     if (this._category === 'diagnostics') {
