@@ -13,10 +13,13 @@ import {
   parentOf, translateNodeWorld, worldPosition, moveTargetsWorld,
   elementKindPlural, snapCandidatesForNodes, snapCandidatesForTargets,
   snapCandidatesForSelection, cleavableObjectIds, alignmentSourceCandidates,
+  edgeCandidatesForNodes, edgeCandidatesForTargets,
+  edgeCandidatesForSelection, alignmentSourceEdges,
 } from '../model/scene-model.js';
 import { edgesOf } from '../model/mesh-data.js';
 import {
-  solveDragSnap, solveAlignmentSnap, alignmentSnapStatus,
+  solveDragSnap, solveAlignmentSnap, solveEdgeAlignmentSnap,
+  alignmentSnapStatus,
 } from '../model/drag-snap.js';
 import { resolvePivotDrag } from '../model/pivot.js';
 import { normalizeRect, isMarqueeDrag } from '../view/marquee.js';
@@ -214,6 +217,7 @@ export class Controller {
       if (this.drag?.type === 'pivot') this.cancelPivotDrag();
       if (this.drag?.type === 'face-arrow') store.cancelFaceArrowDrag();
       if (this.drag?.type === 'cleave') store.setCleaveObjectDrag(null);
+      store.setGizmoAlignmentSnap(null);
       this.clearDragSnapMarker();
       this.drag = null;
       this.marqueeEl.hidden = true;
@@ -274,6 +278,7 @@ export class Controller {
       if (e.key === 'Shift') {
         this.refreshGizmoShiftSnap(false);
         this.refreshPivotShiftSnap(false);
+        this.refreshDragShiftSnap(false);
       }
     });
     // Losing focus mid-Space-drag must not leave pan stuck on.
@@ -289,6 +294,7 @@ export class Controller {
       }
       this.refreshGizmoShiftSnap(false);
       this.refreshPivotShiftSnap(false);
+      this.refreshDragShiftSnap(false);
     });
   }
 
@@ -348,6 +354,52 @@ export class Controller {
       return;
     }
     let shown = false;
+    // Edge-line alignment: guide 0 = source edge segment,
+    // guide 1 = dragged edge segment (now collinear), rings on
+    // the two midpoints.
+    if (alignments.length === 1 && alignments[0].kind === 'edge') {
+      const [alignment] = alignments;
+      const project = (point) => this.view.project(
+        new THREE.Vector3(...point),
+      );
+      const s0 = project(alignment.source.a);
+      const s1 = project(alignment.source.b);
+      const d0 = project(alignment.dragged.a);
+      const d1 = project(alignment.dragged.b);
+      const sourceMid = project(alignment.source.point);
+      const draggedMid = project(alignment.dragged.point);
+      const all = [s0, s1, d0, d1, sourceMid, draggedMid];
+      if (!all.some((pt) => pt.behind)) {
+        const occluded = alignment.source.nodeId
+          && !this.view.isPointVisible(
+            new THREE.Vector3(...alignment.source.point),
+            alignment.source.nodeId,
+          );
+        const dim = occluded ? ' alignment-occluded' : '';
+        const draw = (el, a, b) => {
+          el.style.display = '';
+          el.setAttribute('class', `alignment-guide${dim}`);
+          el.setAttribute('x1', a.x); el.setAttribute('y1', a.y);
+          el.setAttribute('x2', b.x); el.setAttribute('y2', b.y);
+        };
+        draw(this.alignmentGuideEls[0], s0, s1);
+        draw(this.alignmentGuideEls[1], d0, d1);
+        this.alignmentGuideEls[2].style.display = 'none';
+        const ring = (el, pt, cls) => {
+          el.style.display = '';
+          el.setAttribute('class', `${cls}${dim}`);
+          el.setAttribute('cx', pt.x); el.setAttribute('cy', pt.y);
+        };
+        ring(this.alignmentSourceEls[0], sourceMid, 'alignment-source');
+        ring(this.alignmentTargetEls[0], draggedMid, 'alignment-target');
+        for (let i = 1; i < 3; i += 1) {
+          this.alignmentSourceEls[i].style.display = 'none';
+          this.alignmentTargetEls[i].style.display = 'none';
+        }
+        this.alignmentEl.style.display = '';
+        return;
+      }
+    }
     alignments.forEach((alignment, i) => {
       const target = this.view.project(
         new THREE.Vector3(...alignment.dragged.point),
@@ -396,12 +448,22 @@ export class Controller {
   // live without waiting for mouse movement.
   refreshGizmoShiftSnap(shiftKey) {
     const { drag } = this;
-    if (drag?.type !== 'gizmo' || drag.mode !== 'move') return;
+    if (drag?.type !== 'gizmo') return;
     if (drag.shiftKey === shiftKey || !drag.lastPointer) return;
     drag.shiftKey = shiftKey;
     this.onGizmoDragMove(
       { ...drag.lastPointer, shiftKey }, { force: true },
     );
+  }
+
+  // Shift pressed/released during an object/element drag:
+  // re-snap at the last pointer position, like the gizmo.
+  refreshDragShiftSnap(shiftKey) {
+    const { drag } = this;
+    if (!['nodes', 'vertices'].includes(drag?.type)) return;
+    if (drag.shiftKey === shiftKey || !drag.lastPointer || !drag.moved) return;
+    drag.shiftKey = shiftKey;
+    this.onPointerMove({ ...drag.lastPointer, shiftKey });
   }
 
   // Status suffix naming the snapped point (" · Snap vertex 3
@@ -1229,6 +1291,101 @@ export class Controller {
     return sources;
   }
 
+  // Visible source edges for Shift edge-line alignment: same
+  // pickable set + occlusion rule as source vertices (an edge
+  // counts visible when its midpoint or either endpoint is
+  // directly visible; Wireframe sees through everything).
+  alignmentSourceEdgeList(draggedEdges) {
+    const { store } = this;
+    return alignmentSourceEdges(
+      store.scene,
+      this.view.pickableObjectIds(),
+      draggedEdges,
+      (edge) => [edge.a, edge.b,
+        edge.a.map((c, i) => (c + edge.b[i]) / 2),
+      ].some((point) => {
+        const v = new THREE.Vector3(...point);
+        return !this.view.project(v).behind
+          && this.view.isPointVisible(v, edge.nodeId);
+      }),
+    );
+  }
+
+  // Screen basis + scale for edge-line alignment in this pane.
+  alignmentView(focus) {
+    if (this.rig.isOrtho) {
+      return {
+        viewRight: [...this.rig.def.u],
+        viewUp: [...this.rig.def.v],
+        pixelsPerMetre: this.view.height / this.rig.frustumHeight,
+      };
+    }
+    const camera = this.rig.perspCamera;
+    const right = new THREE.Vector3()
+      .setFromMatrixColumn(camera.matrix, 0).normalize();
+    const up = new THREE.Vector3()
+      .setFromMatrixColumn(camera.matrix, 1).normalize();
+    const distance = focus
+      ? new THREE.Vector3(...focus).distanceTo(camera.position)
+      : this.rig.orbitRadius;
+    return {
+      viewRight: right.toArray(),
+      viewUp: up.toArray(),
+      pixelsPerMetre: this.view.height
+        / (2 * Math.max(distance, 0.1)
+          * Math.tan(camera.fov * Math.PI / 360)),
+    };
+  }
+
+  // Shift alignment, standardized: vertex-coordinate alignment
+  // and edge-line alignment compete on screen correction —
+  // whichever click is nearer wins (ties to the vertex, the
+  // more precise point). An edge win claims every drag axis
+  // (grid-snapping afterwards would break the line); a vertex
+  // win claims only its aligned axes, the rest grid/free.
+  solveShiftAlignment({
+    draggedCandidates, draggedEdges, sources, sourceEdges,
+    axes, correctionBasis, delta, focus,
+  }) {
+    let vertex = { delta, alignments: [] };
+    if (axes?.length) {
+      const ppm = [0, 1, 2].map((axis) => {
+        const a = this.view.project(new THREE.Vector3(...focus));
+        const b = this.view.project(new THREE.Vector3(
+          ...focus.map((c, i) => c + (i === axis ? 1 : 0)),
+        ));
+        return Math.hypot(b.x - a.x, b.y - a.y);
+      });
+      vertex = solveAlignmentSnap({
+        dragged: draggedCandidates, sources, axes, delta,
+        pixelsPerMetre: ppm,
+      });
+    }
+    const edge = solveEdgeAlignmentSnap({
+      draggedEdges,
+      sourceEdges,
+      delta,
+      ...this.alignmentView(focus),
+      correctionBasis: correctionBasis
+        ?? (axes ?? []).map((axis) => axisVector(axis)),
+    });
+    const vertexDistance = vertex.alignments.length
+      ? Math.min(...vertex.alignments.map((a) => a.distancePx))
+      : Infinity;
+    if (edge.alignment && edge.alignment.distancePx < vertexDistance - 1e-9) {
+      return {
+        delta: edge.delta,
+        alignments: [edge.alignment],
+        claimedAxes: new Set(axes ?? [0, 1, 2]),
+      };
+    }
+    return {
+      delta: vertex.delta,
+      alignments: vertex.alignments,
+      claimedAxes: new Set(vertex.alignments.map((a) => a.axis)),
+    };
+  }
+
   // Start a gizmo drag on a picked handle. Returns false when the
   // handle can't drag in this view (axis pointing at the camera).
   startGizmoDrag(event, handle) {
@@ -1263,6 +1420,10 @@ export class Controller {
       alignmentSources: store.gizmoMode === 'move'
         ? this.alignmentSourceVertices(snapCandidates)
         : [],
+      draggedEdges: store.gizmoMode === 'move'
+        ? edgeCandidatesForSelection(store.scene, store.selection)
+        : [],
+      alignmentSourceEdges: [],
       alignmentSnap: null,
       shiftKey: Boolean(event.shiftKey),
       lastPointer: null,
@@ -1280,6 +1441,11 @@ export class Controller {
       rawDegrees: 0,
       appliedFactor: 1,
     };
+    if (store.gizmoMode === 'move') {
+      drag.alignmentSourceEdges = this.alignmentSourceEdgeList(
+        drag.draggedEdges,
+      );
+    }
     if (handle.kind === 'axis') {
       drag.startParam = rayAxisParam(
         ray.origin, ray.dir, centroid, axisVector(handle.axis),
@@ -1369,23 +1535,24 @@ export class Controller {
             ? [this.rig.def.uAxis, this.rig.def.vAxis] : [0, 1, 2]);
       }
       drag.alignmentSnap = null;
+      let alignedAxes = new Set();
       if (event.shiftKey) {
-        const aligned = solveAlignmentSnap({
-          dragged: drag.snapCandidates,
+        const aligned = this.solveShiftAlignment({
+          draggedCandidates: drag.snapCandidates,
+          draggedEdges: drag.draggedEdges,
           sources: drag.alignmentSources,
+          sourceEdges: drag.alignmentSourceEdges,
           axes,
           delta,
-          pixelsPerMetre: drag.axisPixelsPerMetre,
+          focus: centroid,
         });
         delta = aligned.delta;
+        alignedAxes = aligned.claimedAxes;
         if (aligned.alignments.length) {
           drag.alignmentSnap = aligned.alignments;
         }
       }
       // Grid snap only the axes alignment didn't claim.
-      const alignedAxes = new Set(
-        (drag.alignmentSnap ?? []).map((a) => a.axis),
-      );
       const gridAxes = axes.filter((axis) => !alignedAxes.has(axis));
       if (snap && gridAxes.length) {
         const beforeGrid = delta;
@@ -1429,7 +1596,10 @@ export class Controller {
       while (degrees - drag.rawDegrees > 180) degrees -= 360;
       while (degrees - drag.rawDegrees < -180) degrees += 360;
       drag.rawDegrees = degrees;
-      if (snap) degrees = snapValue(degrees, 15);
+      // Shift = fine (1°) where alignment has no meaning;
+      // otherwise the Snap toggle's 15° increment.
+      if (event.shiftKey) degrees = snapValue(degrees, 1);
+      else if (snap) degrees = snapValue(degrees, 15);
       return { degrees };
     }
     // scale
@@ -1453,7 +1623,8 @@ export class Controller {
       factor = Math.exp((drag.startY - event.clientY) / 120);
     }
     if (factor === null) return null;
-    if (snap) factor = Math.max(0.1, snapValue(factor, 0.1));
+    if (event.shiftKey) factor = Math.max(0.01, snapValue(factor, 0.01));
+    else if (snap) factor = Math.max(0.1, snapValue(factor, 0.1));
     return { factor };
   }
 
@@ -1972,6 +2143,18 @@ export class Controller {
     dragTarget.snapCandidates = dragTarget.type === 'nodes'
       ? snapCandidatesForNodes(store.scene, dragTarget.ids)
       : snapCandidatesForTargets(store.scene, dragTarget.targets);
+    // Shift alignment snapshot (vertex + edge-line sources),
+    // stable while the dragged geometry moves through it —
+    // same rule as the Move gizmo.
+    dragTarget.draggedEdges = dragTarget.type === 'nodes'
+      ? edgeCandidatesForNodes(store.scene, dragTarget.ids)
+      : edgeCandidatesForTargets(store.scene, dragTarget.targets);
+    dragTarget.alignmentSources = this.alignmentSourceVertices(
+      dragTarget.snapCandidates,
+    );
+    dragTarget.alignmentSourceEdges = this.alignmentSourceEdgeList(
+      dragTarget.draggedEdges,
+    );
     this.drag = {
       ...dragTarget,
       cycle,
@@ -1990,6 +2173,9 @@ export class Controller {
       // Perspective dragging happens on a plane through the anchor.
       dragPlane: this.rig.isOrtho ? null : this.perspectiveDragPlane(dragTarget),
       planeStart: null,
+      shiftKey: Boolean(event.shiftKey),
+      lastPointer: null,
+      alignmentSnap: null,
     };
     if (this.drag.dragPlane) {
       this.drag.planeStart = this.rayPlanePoint(event, this.drag.dragPlane);
@@ -2033,15 +2219,45 @@ export class Controller {
       delta = point.sub(drag.planeStart);
     }
     drag.snap = null;
-    if (store.grid.snap) {
-      const axes = rig.isOrtho
-        ? [rig.def.uAxis, rig.def.vAxis]
-        : drag.type === 'nodes' ? [0, 2] : null;
-      if (axes) {
+    drag.alignmentSnap = null;
+    const axes = rig.isOrtho
+      ? [rig.def.uAxis, rig.def.vAxis]
+      : drag.type === 'nodes' ? [0, 2] : null;
+    let claimedAxes = new Set();
+    if (event.shiftKey) {
+      // Shift alignment (vertex + edge-line), same as the Move
+      // gizmo. Perspective element drags ride a camera-facing
+      // plane: no world-axis vertex alignment there, but edge
+      // lines still align within the view plane.
+      const focus = drag.anchorStart.toArray();
+      const view = this.alignmentView(focus);
+      const aligned = this.solveShiftAlignment({
+        draggedCandidates: drag.snapCandidates,
+        draggedEdges: drag.draggedEdges ?? [],
+        sources: drag.alignmentSources ?? [],
+        sourceEdges: drag.alignmentSourceEdges ?? [],
+        axes,
+        correctionBasis: axes
+          ? axes.map((axis) => axisVector(axis))
+          : [view.viewRight, view.viewUp],
+        delta: delta.toArray(),
+        focus,
+      });
+      delta = new THREE.Vector3(...aligned.delta);
+      claimedAxes = aligned.claimedAxes;
+      if (aligned.alignments.length) {
+        drag.alignmentSnap = aligned.alignments;
+      }
+      if (!rig.isOrtho && drag.type === 'nodes') delta.y = 0;
+    }
+    store.setGizmoAlignmentSnap(drag.alignmentSnap);
+    if (store.grid.snap && axes) {
+      const gridAxes = axes.filter((axis) => !claimedAxes.has(axis));
+      if (gridAxes.length) {
         const solved = solveDragSnap({
           candidates: drag.snapCandidates,
           delta: delta.toArray(),
-          axes,
+          axes: gridAxes,
           cell: store.grid.cell,
           tieDepth: this.dragSnapTieDepth(),
         });
@@ -2079,7 +2295,7 @@ export class Controller {
       if (rawDistance === null) return;
       drag.rawDistance = rawDistance;
       const distance = snapFaceArrowDistance(
-        drag.rawDistance, store.grid.cell, store.grid.snap,
+        drag.rawDistance, store.grid.cell, store.grid.snap, event.shiftKey,
       );
       if (Math.abs(distance) > 1e-9) drag.moved = true;
       store.setFaceArrowDragDistance(distance);
@@ -2234,6 +2450,8 @@ export class Controller {
     }
 
     // Editing drag (nodes or vertices).
+    drag.lastPointer = { clientX: event.clientX, clientY: event.clientY };
+    drag.shiftKey = Boolean(event.shiftKey);
     if (!drag.moved
       && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 3) return;
     const delta = this.dragDelta(event);
@@ -2256,6 +2474,7 @@ export class Controller {
         store.setStatus(
           `${store.scene.nodes[first].name}${extra} at ${fmtVec(pos)} `
           + `(Δ ${fmt(delta.x)}, ${fmt(delta.y)}, ${fmt(delta.z)})`
+          + alignmentSnapStatus(drag.alignmentSnap)
           + this.dragSnapStatus(drag.snap),
         );
       }
@@ -2274,6 +2493,7 @@ export class Controller {
       store.setStatus(
         `${what} at ${fmtVec(anchorNow.toArray())} `
         + `(Δ ${fmt(delta.x)}, ${fmt(delta.y)}, ${fmt(delta.z)})`
+        + alignmentSnapStatus(drag.alignmentSnap)
         + this.dragSnapStatus(drag.snap),
       );
     }
@@ -2439,6 +2659,7 @@ export class Controller {
     else if (drag?.moved) this.pickCycle.reset();
     if (drag?.moved) store.setStatus(MODE_HINTS[store.mode]);
     this.clearDragSnapMarker();
+    store.setGizmoAlignmentSnap(null);
     this.drag = null;
   }
 
@@ -2478,6 +2699,11 @@ export class Controller {
     }
     if (event.key === 'Shift' && this.drag?.type === 'pivot') {
       this.refreshPivotShiftSnap(true);
+      return;
+    }
+    if (event.key === 'Shift'
+      && ['nodes', 'vertices'].includes(this.drag?.type)) {
+      this.refreshDragShiftSnap(true);
       return;
     }
     // Four controllers listen on window; only the active pane's acts.

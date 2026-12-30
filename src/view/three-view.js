@@ -22,8 +22,9 @@
 import * as THREE from 'three';
 import { edgesOf, faceNormal, triangulateFace, triangulatePolygon } from '../model/mesh-data.js';
 import {
-  activeVertexObjectIds, frameBoundsWorld, isMask, masksApplyingTo,
-  sceneBoundsWorld, selectionBoundsWorld, worldMatrix,
+  activeVertexObjectIds, descendantsOf, frameBoundsWorld, isMask,
+  masksApplyingTo, sceneBoundsWorld, selectionBoundsWorld, worldMatrix,
+  worldPosition,
 } from '../model/scene-model.js';
 import {
   isReferencePickable, referenceCenter, referenceCorners,
@@ -59,7 +60,8 @@ import {
   overlayDepthSettings,
 } from './highlight.js';
 import {
-  gizmoHandles, pickGizmoHandle, pickFaceArrow as pickFaceArrowAt,
+  gizmoHandles, gizmoViewportVisibility, pickGizmoHandle,
+  pickFaceArrow as pickFaceArrowAt,
 } from './gizmo.js';
 
 const NORMAL_COLOR = '#2ee66b'; // face-normal arrows, distinct from both
@@ -929,18 +931,103 @@ export class ThreeView {
   // size (axis tip ≈88px from the centroid in ortho and
   // perspective alike), and each handle's world + screen points.
   // Null when no gizmo tool is active or nothing is selectable.
+  // Is any part of the current selection display-visible in
+  // this pane (On and not isolated out; a reference plane also
+  // honours its Show in Perspective opt-out)? The gizmo follows
+  // the object: visible exactly when the object is.
+  selectionDisplayVisible() {
+    const { scene, selection } = this.store;
+    const roots = selection.elements.length
+      ? [...new Set(selection.elements.map((el) => el.nodeId))]
+      : selection.nodes;
+    const ids = roots.flatMap((id) => [id, ...descendantsOf(scene, id)]);
+    return ids.some((id) => {
+      const node = scene.nodes[id];
+      if (!node || node.kind === 'group') return false;
+      if (this.displayVisibility(id) !== 'on') return false;
+      if (node.kind === 'reference' && !this.rig.isOrtho
+        && !node.showInPerspective && !this.store.isolation) return false;
+      return true;
+    });
+  }
+
+  // Projected points of the selection (object vertices,
+  // reference corners, group origins as fallback) for the
+  // gizmo viewport-visibility decision.
+  selectionScreenPoints() {
+    const { scene, selection } = this.store;
+    const roots = selection.elements.length
+      ? [...new Set(selection.elements.map((el) => el.nodeId))]
+      : selection.nodes;
+    const points = [];
+    for (const rootId of roots) {
+      let found = false;
+      for (const id of [rootId, ...descendantsOf(scene, rootId)]) {
+        const node = scene.nodes[id];
+        if (!node) continue;
+        const matrix = new THREE.Matrix4()
+          .fromArray(worldMatrix(scene, id));
+        if (node.kind === 'object') {
+          found = true;
+          for (const v of node.mesh.vertices) {
+            points.push(this.project(toVector3(v).applyMatrix4(matrix)));
+          }
+        } else if (node.kind === 'reference') {
+          found = true;
+          for (const corner of referenceCorners(node)) {
+            points.push(
+              this.project(toVector3(corner).applyMatrix4(matrix)),
+            );
+          }
+        }
+      }
+      if (!found && scene.nodes[rootId]) {
+        points.push(this.project(toVector3(worldPosition(scene, rootId))));
+      }
+    }
+    return points;
+  }
+
   gizmoLayout() {
+    if (this.store.walkthroughActive) return null;
     const centroid = this.store.gizmoCentroid();
     if (!centroid) return null;
-    const centre = toVector3(centroid);
+    if (!this.selectionDisplayVisible()) return null;
+    const trueCentre = toVector3(centroid);
+    const visibility = gizmoViewportVisibility({
+      centroidScreen: this.project(trueCentre),
+      selectionScreenPoints: this.selectionScreenPoints(),
+      width: this.width,
+      height: this.height,
+    });
+    if (!visibility.visible) return null;
+    // Drawn centre: the true centroid, clamped into the pane
+    // when the centroid is off-screen/behind but part of the
+    // object is in view (gizmo.js). Unproject the clamped pixel
+    // at the centroid's depth (or a visible point's depth when
+    // the centroid is behind) so handles stay screen-constant.
+    // Drag math keeps using the true centroid (layout.centroid).
+    let centre = trueCentre;
+    if (visibility.clamped) {
+      const ndc = trueCentre.clone().project(this.rig.camera);
+      const depth = ndc.z > 1 ? 0.5 : Math.max(-1, Math.min(1, ndc.z));
+      centre = new THREE.Vector3(
+        (visibility.centre.x / this.width) * 2 - 1,
+        1 - (visibility.centre.y / this.height) * 2,
+        depth,
+      ).unproject(this.rig.camera);
+    }
     const tipPx = 88;
     const size = this.rig.isOrtho
       ? this.rig.metresPerPixel(this.height) * tipPx
       : (2 * centre.distanceTo(this.rig.camera.position)
         * Math.tan(this.rig.perspCamera.fov * Math.PI / 360)
         * tipPx) / this.height;
+    if (!(size > 0) || !Number.isFinite(size)) return null;
     const toWorld = (unit) => centre.clone()
       .add(toVector3(unit).multiplyScalar(size));
+    // A handle reaching behind the camera drops out on its own;
+    // it no longer takes the whole gizmo with it.
     const handles = gizmoHandles(this.store.gizmoMode).map((handle) => {
       const worldPoints = handle.points.map(toWorld);
       const worldTip = handle.tip ? toWorld(handle.tip) : null;
@@ -951,9 +1038,13 @@ export class ThreeView {
         points: worldPoints.map((point) => this.project(point)),
         tip: worldTip ? this.project(worldTip) : null,
       };
-    });
-    if (handles.some(({ points }) => points.some((p) => p.behind))) return null;
-    return { centroid, centre, size, handles };
+    }).filter(({ points, tip }) => (
+      points.every((p) => !p.behind) && (!tip || !tip.behind)
+    ));
+    if (!handles.length) return null;
+    return {
+      centroid, centre, size, handles, clamped: visibility.clamped,
+    };
   }
 
   // Gizmo handle under a pane pixel, or null. Handles take
@@ -987,6 +1078,9 @@ export class ThreeView {
       });
       const add = (object) => {
         object.renderOrder = RENDER_ORDER.gizmo;
+        // Depth test is already off; frustum culling must not
+        // drop a handle whose bounds straddle the pane edge.
+        object.frustumCulled = false;
         this.overlayGroup.add(object);
       };
       if (handle.kind === 'plane') {

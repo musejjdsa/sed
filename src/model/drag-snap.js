@@ -231,8 +231,193 @@ export const solveAlignmentSnap = ({
 // (vertex 3 of Box B)", several axes joined with "; ".
 export const alignmentSnapStatus = (alignments) => {
   if (!alignments?.length) return '';
-  const parts = alignments.map(({ axis, value, source }) => (
-    `Snap ${'XYZ'[axis]} = ${Number(value.toFixed(6))} (${source.label})`
+  const parts = alignments.map((alignment) => (
+    alignment.kind === 'edge'
+      ? `Snap edge line (${alignment.source.label})`
+      : `Snap ${'XYZ'[alignment.axis]} = `
+        + `${Number(alignment.value.toFixed(6))} (${alignment.source.label})`
   ));
   return ` · ${parts.join('; ')}`;
+};
+
+// --- Shift edge-line alignment snapping --------------------------------------
+// The edge companion to vertex alignment above: a dragged edge
+// clicks when its LINE (in the pane's projection) becomes
+// collinear with a visible source edge's line — near-parallel
+// projected directions, small perpendicular distance — regardless
+// of where either edge's vertices sit along the line. This is
+// what vertex alignment cannot express for diagonal edges: two
+// 45° roof edges can share one line with no vertex coordinate in
+// common. The correction is the smallest move, inside the drag's
+// allowed correction subspace (one world axis for a gizmo axis
+// handle, two for a plane/ortho drag, the view plane for a
+// camera-facing Perspective element drag), that puts the dragged
+// line exactly on the source line. Moving along the line itself
+// never changes the line, so an axis handle parallel to the edge
+// cannot edge-align (the solver refuses that pairing instead of
+// producing a huge correction).
+//
+// Modifier scheme (standardized v1.57.0, README "Snapping"):
+//   no modifier  grid snap (when the Snap toggle is on)
+//   Shift        alignment snap — vertex coordinates AND edge
+//                lines, whichever correction is nearer on screen
+//   Alt          cleave only: edge-intersection snap; elsewhere
+//                Alt+left-drag is camera navigation, so a move
+//                drag cannot even start with Alt held
+// Shift at press time still adds to the selection / marquee;
+// holding it during the drag is what engages alignment, and
+// pressing/releasing it mid-drag re-snaps live.
+
+// Projected directions must agree within this angle to count as
+// the same line direction (sin of the angle between them).
+export const EDGE_ALIGNMENT_MAX_SIN = Math.sin(6 * Math.PI / 180);
+// Edges projecting shorter than this have no reliable direction.
+export const EDGE_ALIGNMENT_MIN_LENGTH_PX = 10;
+
+const usableEdge = (edge) => edge?.a?.length === 3 && edge?.b?.length === 3
+  && edge.a.every(Number.isFinite) && edge.b.every(Number.isFinite);
+
+const sameEdge = (a, b) => a.nodeId != null && a.nodeId === b.nodeId
+  && ((a.aIndex === b.aIndex && a.bIndex === b.bIndex)
+    || (a.aIndex === b.bIndex && a.bIndex === b.aIndex));
+
+// Solve Shift edge-line alignment for one move drag.
+//   draggedEdges / sourceEdges: { a, b, label, nodeId?, aIndex?,
+//     bIndex? } world segments at drag start (sources are the
+//     visible edges; the dragged edges themselves are excluded
+//     here as well as by the caller).
+//   delta: raw drag delta. The dragged edges ride at a+delta.
+//   viewRight / viewUp: world unit vectors pointing screen-right
+//     and screen-up in the dragged pane.
+//   pixelsPerMetre: screen scale at the drag (ortho exact;
+//     Perspective evaluated at the selection centroid).
+//   correctionBasis: world vectors spanning the directions the
+//     correction may move in (e.g. [[1,0,0]] axis handle,
+//     [[1,0,0],[0,1,0]] plane, viewRight/viewUp for a
+//     camera-facing drag). Defaults to the view plane.
+// Returns { delta, alignment } — alignment null when nothing is
+// in range, else { kind:'edge', correction, distancePx,
+// correctionPx, dragged:{a,b,label,nodeId}, source:{...} } with
+// dragged.a/b the edge's final world endpoints (guide spots).
+export const solveEdgeAlignmentSnap = ({
+  draggedEdges, sourceEdges, delta, viewRight, viewUp,
+  pixelsPerMetre, correctionBasis = null,
+  thresholdPx = ALIGNMENT_SNAP_THRESHOLD_PX,
+} = {}) => {
+  const none = { delta: delta ? [...delta] : delta, alignment: null };
+  if (!delta?.every(Number.isFinite) || !(pixelsPerMetre > 1)
+    || !usableEdge({ a: viewRight, b: viewUp })) return none;
+  const basis = (correctionBasis?.length ? correctionBasis : [viewRight, viewUp])
+    .filter((v) => v?.length === 3 && v.every(Number.isFinite));
+  if (!basis.length) return none;
+  // Screen projection (pixels, y down) of a world point, relative
+  // to an arbitrary origin — only differences matter here.
+  const project = (point) => ({
+    x: (point[0] * viewRight[0] + point[1] * viewRight[1]
+      + point[2] * viewRight[2]) * pixelsPerMetre,
+    y: -(point[0] * viewUp[0] + point[1] * viewUp[1]
+      + point[2] * viewUp[2]) * pixelsPerMetre,
+  });
+  // Each correction basis vector's screen direction (px per metre
+  // of travel along it).
+  const basisScreen = basis.map((v) => project(v));
+  const dragged = (draggedEdges ?? []).filter(usableEdge);
+  const sources = (sourceEdges ?? []).filter(
+    (edge) => usableEdge(edge)
+      && !dragged.some((d) => sameEdge(d, edge)),
+  );
+  let best = null;
+  for (const source of sources) {
+    const s0 = project(source.a);
+    const s1 = project(source.b);
+    const sDir = { x: s1.x - s0.x, y: s1.y - s0.y };
+    const sLen = Math.hypot(sDir.x, sDir.y);
+    if (sLen < EDGE_ALIGNMENT_MIN_LENGTH_PX) continue;
+    const sUnit = { x: sDir.x / sLen, y: sDir.y / sLen };
+    // Line normal (either sign; distance sign follows it).
+    const normal = { x: -sUnit.y, y: sUnit.x };
+    for (const edge of dragged) {
+      const d0 = project(edge.a.map((c, i) => c + delta[i]));
+      const d1 = project(edge.b.map((c, i) => c + delta[i]));
+      const dDir = { x: d1.x - d0.x, y: d1.y - d0.y };
+      const dLen = Math.hypot(dDir.x, dDir.y);
+      if (dLen < EDGE_ALIGNMENT_MIN_LENGTH_PX) continue;
+      const sin = Math.abs(
+        (dDir.x * sUnit.y - dDir.y * sUnit.x) / dLen,
+      );
+      if (sin > EDGE_ALIGNMENT_MAX_SIN) continue;
+      // Perpendicular distance from the dragged line to the
+      // source line, and the segments' overlap along the line.
+      // Segments far apart along the line (no overlap even after
+      // expanding by a quarter of the shorter segment) are
+      // unrelated line extensions, not an alignment the user is
+      // aiming at — vertex alignment covers that case.
+      const distance = (d0.x - s0.x) * normal.x + (d0.y - s0.y) * normal.y;
+      if (Math.abs(distance) > thresholdPx + EPS) continue;
+      const along = (p) => (p.x - s0.x) * sUnit.x + (p.y - s0.y) * sUnit.y;
+      const dLo = Math.min(along(d0), along(d1));
+      const dHi = Math.max(along(d0), along(d1));
+      const slack = Math.min(sLen, dLen) * 0.25;
+      if (dHi < -slack || dLo > sLen + slack) continue;
+      // Smallest correction inside the allowed subspace whose
+      // screen motion cancels `distance` along the normal:
+      // minimise |t| subject to (normal · basisScreen) · t =
+      // -distance. A subspace that only moves along the line
+      // (denominator ~0) cannot align it — refuse.
+      const weights = basisScreen.map(
+        (v) => v.x * normal.x + v.y * normal.y,
+      );
+      const denom = weights.reduce((sum, w) => sum + w * w, 0);
+      if (denom < (pixelsPerMetre * 0.2) ** 2) continue;
+      const t = weights.map((w) => (-distance * w) / denom);
+      const correction = [0, 0, 0];
+      basis.forEach((v, i) => {
+        for (let axis = 0; axis < 3; axis += 1) {
+          correction[axis] += v[axis] * t[i];
+        }
+      });
+      const correctionPx = Math.hypot(
+        ...[0, 1].map((i) => basisScreen.reduce(
+          (sum, v, j) => sum + (i === 0 ? v.x : v.y) * t[j], 0,
+        )),
+      );
+      // An oblique axis handle may need up to ~2x the line
+      // distance of travel; beyond that the click would feel
+      // like a jump, not a snap.
+      if (correctionPx > thresholdPx * 2 + EPS) continue;
+      if (!best || Math.abs(distance) < best.distancePx - EPS) {
+        best = {
+          distancePx: Math.abs(distance), correction, correctionPx,
+          dragged: edge, source,
+        };
+      }
+    }
+  }
+  if (!best) return none;
+  const corrected = delta.map((c, i) => c + best.correction[i]);
+  return {
+    delta: corrected,
+    alignment: {
+      kind: 'edge',
+      correction: best.correction,
+      distancePx: best.distancePx,
+      correctionPx: best.correctionPx,
+      dragged: {
+        label: best.dragged.label,
+        nodeId: best.dragged.nodeId ?? null,
+        a: best.dragged.a.map((c, i) => c + corrected[i]),
+        b: best.dragged.b.map((c, i) => c + corrected[i]),
+        point: best.dragged.a.map(
+          (c, i) => (c + best.dragged.b[i]) / 2 + corrected[i],
+        ),
+      },
+      source: {
+        label: best.source.label,
+        nodeId: best.source.nodeId ?? null,
+        a: [...best.source.a],
+        b: [...best.source.b],
+        point: best.source.a.map((c, i) => (c + best.source.b[i]) / 2),
+      },
+    },
+  };
 };

@@ -48,7 +48,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   operations.js             snap math, split/cleave face, edge dissolve,
                             face delete, extrude, inset, weld, pull vertices
   cleave.js                 cleave plane/ghost-edge math, polygon clip, snap
-  drag-snap.js              vertex-based drag grid snapping (tested)
+  drag-snap.js              grid + Shift alignment snapping (tested)
   csg.js                    BSP boolean difference for masks (tested)
   scene-model.js            objects/groups/masks, transforms, JSON
   align.js                  Align/Center in ortho view (tested)
@@ -349,7 +349,8 @@ bar icons). Hover highlights; click selects; drag pulls:
   objects from being grabbed by mistake.
 - Edge mode: drag edges in the view plane. Adjacent faces follow
   because vertices are shared. In Perspective, vertex/edge dragging
-  happens on a camera-facing plane (no snapping there).
+  happens on a camera-facing plane (no grid snap there; Shift
+  edge-line alignment still applies within the view plane).
 - **Create Face** (`Shift+F`, Model menu — plain `F` frames): in
   Vertex mode, select 3+ vertices of one object in any order
   (marquee works) and a surface is created between them, ordered
@@ -388,21 +389,41 @@ bar icons). Hover highlights; click selects; drag pulls:
 Transform gizmo (Transform section, or `W` Move / `R` Rotate /
 `T` Scale / `Q` Select — `E` is Edge mode, so Maya's W/E/R cluster
 can't be used verbatim): traditional axis handles at the selection
-centroid in every pane, screen-constant size, drawn on top, with
-picking precedence over elements. Move has axis arrows, plane
+centroid in every pane, screen-constant size, drawn on top
+(depth-test off, never frustum-culled), with picking precedence
+over elements. The gizmo is visible in a pane exactly when the
+selected object is: it hides for Ghost/Off/isolated-out
+selections and when no part of the selection is in view, and
+when the centroid is off-screen or behind the Perspective
+camera while part of the object is still visible, the drawn
+centre clamps into the pane so a handle stays grabbable (drag
+math still uses the true centroid; a handle reaching behind
+the camera drops out alone instead of hiding the whole gizmo). Move has axis arrows, plane
 squares and a centre free-move handle; Rotate has axis rings;
 Scale has axis cube tips, plane squares and a centre uniform
 handle (drag up/down). Applies to objects, groups, element sets
 and single elements about their combined centroid; reference
 planes move/rotate but size by Width. Grid snap on Move is
-vertex-based (below); rotate snaps 15°, scale 0.1. Holding
-**Shift** during a Move drag alignment-snaps instead: per drag
-axis (axis, plane and centre handles), any dragged vertex clicks
-into exact coordinate alignment with a visible vertex of any
-object (occlusion per pane render mode; dragged vertices
-excluded), within 18 screen pixels along the axis — e.g. drag Z
-with Shift to match another vertex's Z. A cyan guide/ring marks
-the source in every pane, the status bar names it, axes with no
+vertex-based (below); rotate snaps 15°, scale 0.1 (Shift during
+either = fine: 1° / 0.01; Shift during a face-arrow drag =
+hundredth-cell). Holding **Shift** during any move drag — Move
+gizmo (axis, plane and centre handles), object drag, or
+element drag — alignment-snaps instead. Two alignments compete
+on screen correction and the nearer click wins: *vertex
+alignment* (per drag axis, any dragged vertex clicks into exact
+coordinate alignment with a visible vertex of any object, e.g.
+drag Z with Shift to match another vertex's Z) and *edge-line
+alignment* (a dragged edge clicks when its line in the pane's
+projection becomes collinear with a visible edge's line —
+near-parallel directions, segments overlapping along the line —
+regardless of where the vertices sit, so diagonal edges align
+with no shared coordinate; Wireframe aligns through everything,
+Solids/Rendered only to directly visible edges). Both work
+within 18 screen pixels, occlusion per pane render mode,
+dragged geometry excluded as its own source. A cyan guide/ring
+marks the source in every pane (both edge segments for a line
+snap), the status bar names it (`Snap Z = 1.25 (vertex 3 of
+Box B)` / `Snap edge line (edge 6–7 of Box B)`), axes with no
 alignment in range fall back to grid/free, and pressing or
 releasing Shift mid-drag re-snaps live. Hover
 highlights the handle, the status bar reads the axis and amount
@@ -620,7 +641,20 @@ vertex/grid point and the status bar names it. This applies to
 object/element drags in ortho panes, Perspective ground-plane
 object drags, and the Move gizmo (axis handles snap the nearest
 vertex coordinate to a grid plane). Snap off = free drag; the
-grid itself never moves. Axis lines are coloured X red, Y green,
+grid itself never moves.
+
+**Snap modifiers, standardized:** no modifier = grid snap (Snap
+toggle); **Shift** held during a drag = alignment snap (vertex
+coordinates + edge lines, above; pivot drags align to vertices;
+cleave points align below vertex/midpoint). Shift at press time
+keeps its selection meaning (add to selection, marquee
+additive) — holding it through the drag is what aligns. Where
+alignment has no meaning, Shift = fine (Rotate 1°, Scale 0.01,
+face arrow hundredth-cell). **Alt** is cleave's
+edge-intersection snap and nothing else in editing: elsewhere
+Alt+left-drag is camera navigation, so a move drag cannot start
+with Alt held. (Walkthrough Shift = sprint and number-field
+Shift = coarse step are their own contexts.) Axis lines are coloured X red, Y green,
 Z blue.
 
 Objects: Add Box (`B`), Sphere (`P`), Cylinder (`Y`), Plane (`L`),

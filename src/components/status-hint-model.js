@@ -7,17 +7,21 @@
 // edit mode. Isolation appends its exit key rather than
 // replacing the tool hint — editing continues inside it.
 
+// Modifier scheme (v1.57.0): no modifier = grid snap, Shift =
+// alignment while dragging (add-to-selection at press), Alt =
+// cleave intersection / camera navigation. Shift = fine where
+// alignment has no meaning (Rotate/Scale/face arrow).
 const MODE_HINTS = {
-  object: 'Object · drag move · Shift add · C cleave',
-  vertex: 'Vertex · drag pull · Shift add · Shift+F create face',
-  edge: 'Edge · drag pull · Shift add · Shift+F create face',
-  face: 'Face · X extrude · I inset · C cleave',
+  object: 'Object · drag move · Shift add/align · C cleave',
+  vertex: 'Vertex · drag pull · Shift add/align · Shift+F face',
+  edge: 'Edge · drag pull · Shift add/align · Shift+F face',
+  face: 'Face · drag move · Shift align · X extrude · I inset',
 };
 
 const GIZMO_HINTS = {
   move: 'Move gizmo · drag handle · Shift align · Q select',
-  rotate: 'Rotate gizmo · drag ring · Q select',
-  scale: 'Scale gizmo · drag handle · Q select',
+  rotate: 'Rotate gizmo · drag ring · Shift fine · Q select',
+  scale: 'Scale gizmo · drag handle · Shift fine · Q select',
 };
 
 export const statusHintFor = ({
@@ -38,9 +42,9 @@ export const statusHintFor = ({
   } else if (cleaveArmed) {
     hint = mode === 'face'
       ? (cleavePointPlaced
-        ? 'Cleave · click second edge · Alt intersection · Esc cancel'
-        : 'Cleave · click edge point · Alt intersection · Esc cancel')
-      : 'Cleave · drag line · Alt intersection · Esc cancel';
+        ? 'Cleave · click second edge · Shift align · Alt intersect'
+        : 'Cleave · click edge · Shift align · Alt intersect · Esc')
+      : 'Cleave · drag line · Shift align · Alt intersect · Esc';
   } else if (insetArmed) {
     hint = 'Inset · drag adjust · click/Enter commit · Esc cancel';
   } else if (GIZMO_HINTS[gizmoMode]) {
