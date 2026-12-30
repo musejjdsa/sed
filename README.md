@@ -407,7 +407,12 @@ when the centroid is off-screen or behind the Perspective
 camera while part of the object is still visible, the drawn
 centre clamps into the pane so a handle stays grabbable (drag
 math still uses the true centroid; a handle reaching behind
-the camera drops out alone instead of hiding the whole gizmo). Move has axis arrows, plane
+the camera drops out alone instead of hiding the whole gizmo).
+The whole gizmo — every arrow tip included — is also fitted
+inside the pane: zoomed in near an edge, the drawn centre
+shifts the minimum amount that keeps all tips comfortably
+on-screen, and in a pane too short/narrow for the full
+screen-constant size the gizmo shrinks to fit. Move has axis arrows, plane
 squares and a centre free-move handle; Rotate has axis rings;
 Scale has axis cube tips, plane squares and a centre uniform
 handle (drag up/down). Applies to objects, groups, element sets

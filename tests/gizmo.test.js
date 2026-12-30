@@ -4,9 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  gizmoHandles, pickGizmoHandle, rayAxisParam, rayPlanePoint,
-  rotationAngleDelta, scaleFactorFromDistances, snapValue,
-  pickFaceArrow, faceArrowDragDistance,
+  fitGizmoToViewport, gizmoHandles, pickGizmoHandle, rayAxisParam,
+  rayPlanePoint, rotationAngleDelta, scaleFactorFromDistances,
+  snapValue, pickFaceArrow, faceArrowDragDistance,
+  GIZMO_FIT_PADDING_PX,
 } from '../src/view/gizmo.js';
 import { Store } from '../src/app/store.js';
 import {
@@ -220,4 +221,90 @@ test('cancel gizmo drag restores the exact pre-drag scene', () => {
   store.cancelGizmoDrag(snapshot, true);
   assert.equal(JSON.stringify(store.scene), before);
   assert.equal(store.undoStack.length, 0);
+});
+
+// Screen offsets of the Move handles in a front ortho view at
+// the standard 88px tip size: X tip right, green Y tip up,
+// Z tip toward camera (projects to centre). Zoom level does
+// not change these — the gizmo is screen-constant — so the
+// same offsets cover zoomed-in ortho and perspective alike.
+const moveOffsetsFront = () => gizmoHandles('move').flatMap((h) => (
+  [...h.points, ...(h.tip ? [h.tip] : [])]
+    .map(([x, y]) => ({ x: x * 88, y: -y * 88 }))
+));
+
+test('fit: gizmo comfortably inside pane is untouched', () => {
+  const fit = fitGizmoToViewport({
+    centre: { x: 400, y: 300 }, offsets: moveOffsetsFront(),
+    width: 800, height: 600,
+  });
+  assert.deepEqual(fit.centre, { x: 400, y: 300 });
+  assert.equal(fit.scale, 1);
+  assert.equal(fit.shifted, false);
+});
+
+test('fit: green Y tip near top edge shifts centre down, tip inside', () => {
+  // Zoomed in, centroid 60px from the top: centre clamp (56px)
+  // passes, but the Y tip at -84px would sit at y=-24, off-pane.
+  const offsets = moveOffsetsFront();
+  const fit = fitGizmoToViewport({
+    centre: { x: 400, y: 60 }, offsets, width: 800, height: 600,
+  });
+  assert.equal(fit.scale, 1);
+  assert.ok(fit.shifted);
+  for (const o of offsets) {
+    assert.ok(fit.centre.x + o.x >= GIZMO_FIT_PADDING_PX);
+    assert.ok(fit.centre.x + o.x <= 800 - GIZMO_FIT_PADDING_PX);
+    assert.ok(fit.centre.y + o.y >= GIZMO_FIT_PADDING_PX);
+    assert.ok(fit.centre.y + o.y <= 600 - GIZMO_FIT_PADDING_PX);
+  }
+  // Minimum shift: centre moves only as far as the tip needs.
+  assert.ok(close(fit.centre.y, GIZMO_FIT_PADDING_PX + 0.96 * 88, 1e-6));
+  assert.equal(fit.centre.x, 400);
+});
+
+test('fit: X tip near right edge and centre near corner both fit', () => {
+  const offsets = moveOffsetsFront();
+  for (const centre of [{ x: 770, y: 300 }, { x: 30, y: 30 }]) {
+    const fit = fitGizmoToViewport({
+      centre, offsets, width: 800, height: 600,
+    });
+    assert.equal(fit.scale, 1);
+    for (const o of offsets) {
+      assert.ok(fit.centre.x + o.x >= GIZMO_FIT_PADDING_PX - 1e-9);
+      assert.ok(fit.centre.x + o.x <= 800 - GIZMO_FIT_PADDING_PX + 1e-9);
+      assert.ok(fit.centre.y + o.y >= GIZMO_FIT_PADDING_PX - 1e-9);
+      assert.ok(fit.centre.y + o.y <= 600 - GIZMO_FIT_PADDING_PX + 1e-9);
+    }
+  }
+});
+
+test('fit: short stacked pane shrinks gizmo so tips fit', () => {
+  // Rotate rings span ±0.88*88 ≈ ±77px; a 150px-tall pane
+  // cannot hold them at full size with padding.
+  const offsets = gizmoHandles('rotate').flatMap((h) => (
+    h.points.map(([x, y]) => ({ x: x * 88, y: -y * 88 }))
+  ));
+  const fit = fitGizmoToViewport({
+    centre: { x: 200, y: 75 }, offsets, width: 400, height: 150,
+  });
+  assert.ok(fit.scale < 1);
+  for (const o of offsets) {
+    assert.ok(fit.centre.y + o.y * fit.scale
+      >= GIZMO_FIT_PADDING_PX - 1e-9);
+    assert.ok(fit.centre.y + o.y * fit.scale
+      <= 150 - GIZMO_FIT_PADDING_PX + 1e-9);
+    assert.ok(fit.centre.x + o.x * fit.scale
+      >= GIZMO_FIT_PADDING_PX - 1e-9);
+    assert.ok(fit.centre.x + o.x * fit.scale
+      <= 400 - GIZMO_FIT_PADDING_PX + 1e-9);
+  }
+});
+
+test('fit: degenerate input passes through', () => {
+  assert.deepEqual(
+    fitGizmoToViewport({ centre: { x: 1, y: 2 }, offsets: [], width: 0, height: 0 }),
+    { centre: { x: 1, y: 2 }, scale: 1, shifted: false },
+  );
+  assert.equal(fitGizmoToViewport().scale, 1);
 });

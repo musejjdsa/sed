@@ -353,3 +353,15 @@ the rest in the order proposed.
   pure model (`walkDimensions`), spawn fits the scaled
   capsule, camera near plane scales. Tests in
   `tests/walkthrough.test.js`.~~
+
+## Gizmo tips fitted in pane — done in v1.59.0
+- ~~The centre clamp (56px) let axis arrow tips (~88px out,
+  green Y especially) spill off-pane when zoomed in near an
+  edge. Pure `fitGizmoToViewport` (gizmo.js) shifts the drawn
+  centre the minimum amount that keeps every handle point —
+  tips included, padding covers the cone — inside the pane,
+  and shrinks the gizmo only when a pane is too small for its
+  full screen-constant size. Screen-space, so ortho and
+  perspective/zoom behave alike; drag math keeps the true
+  centroid, picking follows the drawn handles. Tests in
+  tests/gizmo.test.js.~~

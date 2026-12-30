@@ -60,8 +60,8 @@ import {
   overlayDepthSettings,
 } from './highlight.js';
 import {
-  gizmoHandles, gizmoViewportVisibility, pickGizmoHandle,
-  pickFaceArrow as pickFaceArrowAt,
+  fitGizmoToViewport, gizmoHandles, gizmoViewportVisibility,
+  pickGizmoHandle, pickFaceArrow as pickFaceArrowAt,
 } from './gizmo.js';
 
 const NORMAL_COLOR = '#2ee66b'; // face-normal arrows, distinct from both
@@ -1007,43 +1007,75 @@ export class ThreeView {
     // at the centroid's depth (or a visible point's depth when
     // the centroid is behind) so handles stay screen-constant.
     // Drag math keeps using the true centroid (layout.centroid).
-    let centre = trueCentre;
-    if (visibility.clamped) {
+    const unprojectPixel = (pixel) => {
       const ndc = trueCentre.clone().project(this.rig.camera);
       const depth = ndc.z > 1 ? 0.5 : Math.max(-1, Math.min(1, ndc.z));
-      centre = new THREE.Vector3(
-        (visibility.centre.x / this.width) * 2 - 1,
-        1 - (visibility.centre.y / this.height) * 2,
+      return new THREE.Vector3(
+        (pixel.x / this.width) * 2 - 1,
+        1 - (pixel.y / this.height) * 2,
         depth,
       ).unproject(this.rig.camera);
-    }
+    };
+    let centre = visibility.clamped
+      ? unprojectPixel(visibility.centre)
+      : trueCentre;
     const tipPx = 88;
-    const size = this.rig.isOrtho
+    let size = this.rig.isOrtho
       ? this.rig.metresPerPixel(this.height) * tipPx
       : (2 * centre.distanceTo(this.rig.camera.position)
         * Math.tan(this.rig.perspCamera.fov * Math.PI / 360)
         * tipPx) / this.height;
     if (!(size > 0) || !Number.isFinite(size)) return null;
-    const toWorld = (unit) => centre.clone()
-      .add(toVector3(unit).multiplyScalar(size));
-    // A handle reaching behind the camera drops out on its own;
-    // it no longer takes the whole gizmo with it.
-    const handles = gizmoHandles(this.store.gizmoMode).map((handle) => {
-      const worldPoints = handle.points.map(toWorld);
-      const worldTip = handle.tip ? toWorld(handle.tip) : null;
-      return {
-        handle,
-        worldPoints,
-        worldTip,
-        points: worldPoints.map((point) => this.project(point)),
-        tip: worldTip ? this.project(worldTip) : null,
-      };
-    }).filter(({ points, tip }) => (
-      points.every((p) => !p.behind) && (!tip || !tip.behind)
-    ));
-    if (!handles.length) return null;
+    // Build handles at the current centre/size, then fit the
+    // WHOLE gizmo — every axis tip included — inside the pane
+    // (gizmo.js fitGizmoToViewport): the centre clamp alone let
+    // arrow tips spill off-screen when zoomed in near an edge.
+    // Padding covers the cone past the tip point. Two passes
+    // settle perspective projection drift after a shift.
+    let handles = [];
+    let fitted = false;
+    for (let pass = 0; pass < 2; pass += 1) {
+      const toWorld = (unit) => centre.clone()
+        .add(toVector3(unit).multiplyScalar(size));
+      // A handle reaching behind the camera drops out on its
+      // own; it no longer takes the whole gizmo with it.
+      handles = gizmoHandles(this.store.gizmoMode).map((handle) => {
+        const worldPoints = handle.points.map(toWorld);
+        const worldTip = handle.tip ? toWorld(handle.tip) : null;
+        return {
+          handle,
+          worldPoints,
+          worldTip,
+          points: worldPoints.map((point) => this.project(point)),
+          tip: worldTip ? this.project(worldTip) : null,
+        };
+      }).filter(({ points, tip }) => (
+        points.every((p) => !p.behind) && (!tip || !tip.behind)
+      ));
+      if (!handles.length) return null;
+      const centreScreen = this.project(centre);
+      if (centreScreen.behind) break;
+      const offsets = handles.flatMap(({ points, tip }) => (
+        [...points, ...(tip ? [tip] : [])]
+          .map((p) => ({ x: p.x - centreScreen.x, y: p.y - centreScreen.y }))
+      ));
+      const fit = fitGizmoToViewport({
+        centre: centreScreen,
+        offsets,
+        width: this.width,
+        height: this.height,
+      });
+      if (!fit.shifted && fit.scale === 1) break;
+      fitted = true;
+      size *= fit.scale;
+      if (fit.shifted) centre = unprojectPixel(fit.centre);
+    }
     return {
-      centroid, centre, size, handles, clamped: visibility.clamped,
+      centroid,
+      centre,
+      size,
+      handles,
+      clamped: visibility.clamped || fitted,
     };
   }
 
