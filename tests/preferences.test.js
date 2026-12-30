@@ -22,10 +22,10 @@ import { Store } from '../src/app/store.js';
 const VIEWS = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
 const close = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 
-test('categories: General + Appearance + Grid + Diagnostics, unknown lands on Grid', () => {
+test('categories: General + Appearance + Grid + Diagnostics + Walkthrough, unknown lands on Grid', () => {
   assert.deepEqual(
     PREFERENCE_CATEGORIES.map((c) => c.id),
-    ['general', 'appearance', 'grid', 'diagnostics'],
+    ['general', 'appearance', 'grid', 'diagnostics', 'walkthrough'],
   );
   assert.equal(normalizePreferenceCategory('general'), 'general');
   assert.equal(normalizePreferenceCategory('appearance'), 'appearance');

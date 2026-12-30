@@ -28,8 +28,9 @@ import { buildGlbExport } from '../model/gltf-export.js';
 import { sceneBoundsWorld } from '../model/scene-model.js';
 import {
   applyWalkLook, chooseWalkSpawn, collectWalkTriangles,
-  createWalkthrough, setWalkFly, stepWalkthrough,
-  walkEyePosition, walkLookDirection,
+  createWalkthrough, setWalkFly, setWalkScale, stepWalkScalePreset,
+  stepWalkthrough, walkDimensions, walkEyePosition,
+  walkLookDirection, walkScaleLabel,
 } from '../model/walkthrough.js';
 import {
   recordRecentCommand,
@@ -95,7 +96,16 @@ export class ModelerApp extends HTMLElement {
               <span data-walkthrough-label>Walkthrough</span>
               <span class="walkthrough-hint" data-walkthrough-hint>
                 WASD move · mouse look · Space jump · Shift sprint ·
-                F fly · Esc exit</span>
+                F fly · [ ] player scale · Esc exit</span>
+              <span class="walkthrough-scale">
+                <sed-button data-walk-scale-down
+                  title="Smaller player ([)"
+                  aria-label="Smaller player">−</sed-button>
+                <span data-walkthrough-scale>Player 1x (eye 1.7m)</span>
+                <sed-button data-walk-scale-up
+                  title="Larger player (])"
+                  aria-label="Larger player">+</sed-button>
+              </span>
               <sed-button data-exit-walkthrough
                 title="Return to the editor (Esc)">Exit</sed-button>
             </div>
@@ -155,6 +165,7 @@ export class ModelerApp extends HTMLElement {
     this.store.ghostSettings = this.layout.ghostSettings;
     this.store.diagnosticSettings = this.layout.diagnosticSettings;
     this.store.pivot = this.layout.pivot;
+    this.store.walkScale = this.layout.walkScale;
     if (autosave.status === 'ok' && autosave.repairSummary) {
       this.store.recordDiagnostic('Autosave restore', 'success',
         `hierarchy repaired: ${autosave.repairSummary}`);
@@ -268,6 +279,10 @@ export class ModelerApp extends HTMLElement {
     this.walkSnapshot = null;
     this.querySelector('[data-exit-walkthrough]')
       .addEventListener('click', () => this.exitWalkthrough());
+    this.querySelector('[data-walk-scale-down]')
+      .addEventListener('click', () => this.stepWalkScale(-1));
+    this.querySelector('[data-walk-scale-up]')
+      .addEventListener('click', () => this.stepWalkScale(1));
     this.wireWalkthroughInput();
     this.addEventListener('menu-action', ({ detail }) => {
       this.runMenuCommand(detail.id);
@@ -560,6 +575,7 @@ export class ModelerApp extends HTMLElement {
       cameraPosition,
       cameraTarget: target,
       bounds: sceneBoundsWorld(this.store.scene),
+      scale: this.store.walkScale,
     });
     const look = target.map((value, axis) => value - cameraPosition[axis]);
     const lookLength = Math.hypot(...look) || 1;
@@ -569,7 +585,9 @@ export class ModelerApp extends HTMLElement {
     this.walkthrough = {
       paneId: pane.id,
       triangles,
-      state: createWalkthrough({ ...spawn, pitch }),
+      state: createWalkthrough({
+        ...spawn, pitch, scale: this.store.walkScale,
+      }),
       keys: new Set(),
       raf: null,
       lastTime: null,
@@ -588,17 +606,21 @@ export class ModelerApp extends HTMLElement {
     pane.view.overlayGroup.visible = false;
     pane.view.cameraOverlayGroup.visible = false;
     rig.perspCamera.fov = 70;
-    rig.perspCamera.near = 0.05;
+    rig.perspCamera.near = Math.max(
+      0.001, 0.05 * walkDimensions(this.store.walkScale).scale,
+    );
     this.querySelector('[data-walkthrough-hud]').hidden = false;
     this.updateWalkHud();
     this.store.setWalkthroughActive(true);
     this.updateWalkCamera();
     pane.view.resize();
     this.store.setStatus(
-      'Walkthrough — WASD move, mouse look, Space jump, F fly, Esc exit',
+      `Walkthrough — ${walkScaleLabel(this.store.walkScale)}; `
+      + 'WASD move, mouse look, Space jump, F fly, [ ] scale, Esc exit',
     );
     this.store.recordDiagnostic('Walkthrough', 'success',
       `entered at (${spawn.position.map((v) => v.toFixed(2)).join(', ')}), `
+      + `${walkScaleLabel(this.store.walkScale)}, `
       + `${triangles.length} collision triangle(s)`);
     this.requestWalkPointerLock();
     const loop = (time) => {
@@ -646,6 +668,18 @@ export class ModelerApp extends HTMLElement {
     }
   }
 
+  // [ / ] and the HUD −/+ step player scale through the
+  // presets (All Preferences > Walkthrough is the setting's
+  // home; this is the in-walk shortcut). Feet stay put.
+  stepWalkScale(direction) {
+    if (!this.walkthrough) return;
+    const next = stepWalkScalePreset(
+      this.walkthrough.state.scale, direction,
+    );
+    if (next === this.walkthrough.state.scale) return;
+    this.store.setWalkScale(next); // persists via onStoreChange
+  }
+
   updateWalkHud() {
     const walk = this.walkthrough;
     if (!walk) return;
@@ -653,8 +687,10 @@ export class ModelerApp extends HTMLElement {
       walk.state.fly ? 'Walkthrough · Fly' : 'Walkthrough';
     this.querySelector('[data-walkthrough-hint]').textContent =
       walk.state.fly
-        ? 'WASD fly · Space/C up/down · Shift fast · F walk · Esc exit'
-        : 'WASD move · mouse look · Space jump · Shift sprint · F fly · Esc exit';
+        ? 'WASD fly · Space/C up/down · Shift fast · F walk · [ ] scale · Esc exit'
+        : 'WASD move · mouse look · Space jump · Shift sprint · F fly · [ ] scale · Esc exit';
+    this.querySelector('[data-walkthrough-scale]').textContent =
+      walkScaleLabel(walk.state.scale);
     this.querySelector('[data-walkthrough-capture]').hidden = walk.locked;
     this.updateStatusHint();
   }
@@ -734,6 +770,11 @@ export class ModelerApp extends HTMLElement {
         this.exitWalkthrough();
         return;
       }
+      if ((event.code === 'BracketLeft'
+        || event.code === 'BracketRight') && !event.repeat) {
+        this.stepWalkScale(event.code === 'BracketRight' ? 1 : -1);
+        return;
+      }
       if (event.code === 'KeyF' && !event.repeat) {
         setWalkFly(this.walkthrough.state, !this.walkthrough.state.fly);
         this.updateWalkHud();
@@ -783,7 +824,10 @@ export class ModelerApp extends HTMLElement {
     hud.addEventListener('pointerdown', (event) => {
       const walk = this.walkthrough;
       if (!walk || walk.locked) return;
-      if (event.target.closest('[data-exit-walkthrough]')) return;
+      if (event.target.closest(
+        '[data-exit-walkthrough], [data-walk-scale-down], '
+        + '[data-walk-scale-up]',
+      )) return;
       walk.dragLook = { x: event.clientX, y: event.clientY };
       this.requestWalkPointerLock();
     });
@@ -1117,6 +1161,26 @@ export class ModelerApp extends HTMLElement {
         this.restoreIsolationView();
       }
     } else if (kind === 'walkthrough') {
+      // Player scale persists with the layout; changing it in
+      // All Preferences or via HUD/[ ] rescales a live walk
+      // in place (feet stay), near plane included.
+      if (this.layout.walkScale !== this.store.walkScale) {
+        this.layout.walkScale = this.store.walkScale;
+        this.saveLayout();
+        if (this.walkthrough) {
+          setWalkScale(this.walkthrough.state, this.store.walkScale);
+          const pane = this.panes[this.walkthrough.paneId];
+          pane.rig.perspCamera.near = Math.max(
+            0.001, 0.05 * this.store.walkScale,
+          );
+          this.updateWalkHud();
+          this.updateWalkCamera();
+          pane.view.requestRender();
+          this.store.setStatus(
+            `Walkthrough — ${walkScaleLabel(this.store.walkScale)}`,
+          );
+        }
+      }
       this.updateStatusHint();
     } else if (kind === 'status') {
       this.updateStatus(this.store.status);

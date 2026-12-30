@@ -15,10 +15,15 @@ import {
 } from '../src/model/scene-model.js';
 import {
   WALK_EYE_HEIGHT, WALK_RADIUS, applyWalkLook, chooseWalkSpawn,
-  collectWalkTriangles, createWalkthrough, setWalkFly,
-  stepWalkthrough, walkEyePosition, walkLookDirection,
-  walkSupportY,
+  collectWalkTriangles, createWalkthrough, formatWalkScale,
+  normalizeWalkScale, setWalkFly, setWalkScale, stepWalkScalePreset,
+  stepWalkthrough, walkDimensions, walkEyePosition,
+  walkLookDirection, walkScaleLabel, walkSupportY,
 } from '../src/model/walkthrough.js';
+import { normalizeLayout } from '../src/view/layout.js';
+import {
+  PREFERENCE_CATEGORIES, normalizePreferenceCategory,
+} from '../src/components/preferences-model.js';
 import { createIsolation } from '../src/model/isolation.js';
 import { Store } from '../src/app/store.js';
 import { buildMenus, menuStateFromStore } from '../src/components/menu-model.js';
@@ -267,4 +272,137 @@ test('wiring: pointer lock, keys, HUD, snapshot restore, Play button', () => {
   const css = source('../css/style.css');
   assert.match(css, /\.walkthrough-hud/);
   assert.match(css, /view-pane\.walkthrough-pane/);
+});
+
+test('player scale: dimensions scale proportionally (1/10 player)', () => {
+  const dims = walkDimensions(0.1);
+  assert.ok(near(dims.eyeHeight, 0.17));
+  assert.ok(near(dims.height, 0.18));
+  assert.ok(near(dims.radius, 0.035));
+  assert.ok(near(dims.stepHeight, 0.045));
+  assert.ok(near(dims.speed, 0.42));
+  assert.ok(near(dims.sprintSpeed, 0.75));
+  assert.ok(near(dims.flySpeed, 0.8));
+  assert.ok(near(dims.gravity, 2.2));
+  assert.ok(near(dims.jumpSpeed, 0.7));
+  const state = createWalkthrough({ position: [0, 0, 0], scale: 0.1 });
+  assert.ok(near(walkEyePosition(state)[1], 0.17));
+  // Junk/non-positive = full size; extremes clamp.
+  assert.equal(normalizeWalkScale(null), 1);
+  assert.equal(normalizeWalkScale(0), 1);
+  assert.equal(normalizeWalkScale(-2), 1);
+  assert.equal(normalizeWalkScale('0.1'), 1);
+  assert.equal(normalizeWalkScale(1e9), 100);
+  assert.equal(normalizeWalkScale(1e-9), 0.001);
+});
+
+test('player scale: labels and preset stepping', () => {
+  assert.equal(formatWalkScale(1), '1x');
+  assert.equal(formatWalkScale(0.5), '1/2');
+  assert.equal(formatWalkScale(0.1), '1/10');
+  assert.equal(formatWalkScale(0.01), '1/100');
+  assert.equal(formatWalkScale(0.3), '0.3x');
+  assert.equal(formatWalkScale(2), '2x');
+  assert.equal(walkScaleLabel(0.1), 'Player 1/10 (eye 0.17m)');
+  assert.equal(stepWalkScalePreset(1, -1), 0.5);
+  assert.equal(stepWalkScalePreset(0.5, -1), 0.25);
+  assert.equal(stepWalkScalePreset(0.1, 1), 0.25);
+  assert.equal(stepWalkScalePreset(0.3, -1), 0.25);
+  assert.equal(stepWalkScalePreset(0.3, 1), 0.5);
+  assert.equal(stepWalkScalePreset(0.01, -1), 0.01);
+  assert.equal(stepWalkScalePreset(10, 1), 10);
+});
+
+test('player scale: 1/10 physics — wall, step, jump, speed', () => {
+  // 1/10-scale wall: front face z=-0.2, stops one small radius out.
+  const scene = createScene();
+  addBox(scene, { position: [0, 0.15, -0.225], size: [0.6, 0.3, 0.05] });
+  const triangles = collectWalkTriangles(scene);
+  const state = createWalkthrough({
+    position: [0, 0, 0], yaw: 0, scale: 0.1,
+  });
+  run(state, { forward: 1 }, 2, triangles);
+  assert.ok(near(state.position[2], -0.2 + 0.035, 0.005),
+    `z ${state.position[2]}`);
+
+  // 0.04 step climbs (step height 0.045); 0.1 block blocks.
+  const stepScene = createScene();
+  addBox(stepScene, { position: [0, 0.02, -0.3], size: [0.4, 0.04, 0.4] });
+  const climber = createWalkthrough({
+    position: [0, 0, 0], yaw: 0, scale: 0.1,
+  });
+  run(climber, { forward: 1 }, 0.8, collectWalkTriangles(stepScene));
+  assert.ok(near(climber.position[1], 0.04, 0.005),
+    `feet ${climber.position[1]}`);
+
+  // Jump peak scales (~0.11m), walk speed scales (0.42m in 1s).
+  const jumper = createWalkthrough({ position: [0, 0, 0], scale: 0.1 });
+  run(jumper, {}, 0.2, []);
+  let peak = 0;
+  for (let frame = 0; frame < 90; frame += 1) {
+    stepWalkthrough(jumper, { jump: frame === 0 }, 1 / 60, []);
+    peak = Math.max(peak, jumper.position[1]);
+  }
+  assert.ok(peak > 0.08 && peak < 0.14, `peak ${peak}`);
+  const walker = createWalkthrough({
+    position: [0, 0, 0], yaw: 0, scale: 0.1,
+  });
+  run(walker, { forward: 1 }, 1, []);
+  assert.ok(near(Math.abs(walker.position[2]), 0.42, 0.02));
+});
+
+test('player scale: rescaling mid-walk keeps feet, rescales velocity', () => {
+  const state = createWalkthrough({ position: [1, 0.5, 2], scale: 1 });
+  state.velocityY = -4;
+  setWalkScale(state, 0.1);
+  assert.deepEqual(state.position, [1, 0.5, 2]);
+  assert.ok(near(state.velocityY, -0.4));
+  assert.ok(near(walkEyePosition(state)[1], 0.5 + 0.17));
+  setWalkScale(state, 1);
+  assert.ok(near(state.velocityY, -4));
+});
+
+test('player scale: spawn fits the scaled capsule', () => {
+  // Corridor 0.1 wide between blocks: full-size capsule cannot
+  // spawn at the target, 1/10 capsule (r 0.035) can.
+  const scene = createScene();
+  addBox(scene, { position: [-0.55, 0.5, 0], size: [1, 1, 4] });
+  addBox(scene, { position: [0.55, 0.5, 0], size: [1, 1, 4] });
+  const triangles = collectWalkTriangles(scene);
+  const small = chooseWalkSpawn(triangles, {
+    cameraPosition: [0, 1, 5], cameraTarget: [0, 0, 0], scale: 0.1,
+  });
+  assert.ok(near(small.position[0], 0, 0.01), `x ${small.position[0]}`);
+  assert.equal(small.position[1], 0);
+});
+
+test('player scale: store + layout persist, junk defaults to 1', () => {
+  const store = new Store();
+  assert.equal(store.walkScale, 1);
+  store.setWalkScale(0.1);
+  assert.equal(store.walkScale, 0.1);
+  store.setWalkScale(-1);
+  assert.equal(store.walkScale, 1);
+  const views = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
+  assert.equal(normalizeLayout({ walkScale: 0.1 }, views).walkScale, 0.1);
+  assert.equal(normalizeLayout({}, views).walkScale, 1);
+  assert.equal(normalizeLayout({ walkScale: 'tiny' }, views).walkScale, 1);
+});
+
+test('player scale: dedicated Walkthrough preferences section', () => {
+  assert.ok(PREFERENCE_CATEGORIES.some(
+    (category) => category.id === 'walkthrough'
+      && category.label === 'Walkthrough',
+  ));
+  assert.equal(normalizePreferenceCategory('walkthrough'), 'walkthrough');
+  const dialog = source('../src/components/preferences-dialog.js');
+  assert.match(dialog, /data-walk-scale-preset/);
+  assert.match(dialog, /data-walk-scale/);
+  assert.match(dialog, /Player scale/);
+  assert.match(dialog, /setWalkScale/);
+  const app = source('../src/components/modeler-app.js');
+  assert.match(app, /data-walkthrough-scale/);
+  assert.match(app, /BracketLeft/);
+  assert.match(app, /this\.layout\.walkScale = this\.store\.walkScale/);
+  assert.match(app, /scale: this\.store\.walkScale/);
 });

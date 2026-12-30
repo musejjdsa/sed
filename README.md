@@ -270,7 +270,15 @@ Import end it.
 `W` alone is the Move gizmo) drops you inside the scene
 first-person: the Perspective pane goes full-overlay, pointer
 lock drives mouse look (click the view to capture the mouse;
-drag-look works if pointer lock is refused), eye height 1.7m.
+drag-look works if pointer lock is refused), eye height 1.7m at
+player scale 1. **All Preferences > Walkthrough** sets the
+player scale — presets (1/100, 1/20, 1/10, 1/4, 1/2, 1x, 2x,
+5x, 10x) or any numeric scale — so a 1/10-scale building gets
+a 1/10-scale player (eye 0.17m); eye height, capsule radius/
+height, step-up, walk/sprint/fly speed, gravity and jump all
+scale in proportion. The HUD shows e.g. `Player 1/10 (eye
+0.17m)` with −/+ buttons, and `[` / `]` step presets while
+walking (feet stay put); the scale persists with the layout.
 `WASD`/arrows move, `Space` jumps, `Shift` sprints, `F` toggles
 fly mode (`Space`/`C` up/down while flying), `Esc` (or `Alt+W`,
 or the HUD Exit button) returns to the editor with every pane
@@ -285,7 +293,8 @@ and their targets collide raw (Bake Mask first for a walkable
 cut doorway), and under isolation only the isolated set
 collides. Fly mode ignores gravity and collision — the escape
 hatch for inspecting from inside geometry. Walkthrough is
-editor state only, never in scene JSON/autosave/layout.
+editor state only, never in scene JSON/autosave (player scale
+persists with the layout).
 
 Separators: drag the vertical separator to resize the left column vs
 the large pane; drag either horizontal separator to resize the two

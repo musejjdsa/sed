@@ -2,7 +2,7 @@
 // categories the modal enumerates. preferences-dialog.js renders
 // this; keeping the list here makes it unit-testable without a
 // DOM. Appearance holds ghost-visibility presentation, Grid the
-// grid form; General holds the theme
+// grid form, Walkthrough the player scale; General holds the theme
 // placeholder (Dark active, Light disabled — not implemented).
 
 export const PREFERENCE_CATEGORIES = Object.freeze([
@@ -10,6 +10,7 @@ export const PREFERENCE_CATEGORIES = Object.freeze([
   Object.freeze({ id: 'appearance', label: 'Appearance' }),
   Object.freeze({ id: 'grid', label: 'Grid' }),
   Object.freeze({ id: 'diagnostics', label: 'Diagnostics' }),
+  Object.freeze({ id: 'walkthrough', label: 'Walkthrough' }),
 ]);
 
 export const DEFAULT_PREFERENCE_CATEGORY = 'grid';
