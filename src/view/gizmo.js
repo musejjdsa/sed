@@ -333,3 +333,65 @@ export const gizmoViewportVisibility = ({
       || anchor !== centroidScreen,
   };
 };
+
+// Fit the whole gizmo inside the pane. The centre clamp above
+// only guarantees the centre handle is reachable: the axis tips
+// sit ~88px out (plus cone), so a selection zoomed in near a
+// pane edge — or a short stacked pane — left the green Y arrow
+// (and friends) spilling off-screen even though the selection
+// itself was visible. Given the drawn centre and every handle
+// point's screen offset from it (px, at the current gizmo
+// size), this returns the centre shifted the minimum amount
+// that brings all handle points inside the pane with padding,
+// and a scale (≤1) shrinking the gizmo when its extent cannot
+// fit the pane at full size. Zoom-independent: offsets are
+// screen px, so ortho and perspective behave identically, and
+// drag math (true centroid) is untouched — only the drawn
+// centre/size move, exactly like the clamp above.
+export const GIZMO_FIT_PADDING_PX = 16;
+
+export const fitGizmoToViewport = ({
+  centre = null,
+  offsets = [],
+  width = 0,
+  height = 0,
+  paddingPx = GIZMO_FIT_PADDING_PX,
+} = {}) => {
+  if (!centre || !Number.isFinite(centre.x)
+    || !Number.isFinite(centre.y)
+    || !(width > 0) || !(height > 0)) {
+    return { centre, scale: 1, shifted: false };
+  }
+  const points = (offsets ?? []).filter((p) => p
+    && Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (!points.length) return { centre, scale: 1, shifted: false };
+  const pad = Math.max(0, Math.min(paddingPx, width / 2, height / 2));
+  const minX = Math.min(...points.map((p) => p.x));
+  const maxX = Math.max(...points.map((p) => p.x));
+  const minY = Math.min(...points.map((p) => p.y));
+  const maxY = Math.max(...points.map((p) => p.y));
+  // Shrink only when the extent itself cannot fit; a gizmo
+  // that fits keeps its full screen-constant size.
+  let scale = 1;
+  if (maxX - minX > width - 2 * pad) {
+    scale = Math.min(scale, (width - 2 * pad) / (maxX - minX));
+  }
+  if (maxY - minY > height - 2 * pad) {
+    scale = Math.min(scale, (height - 2 * pad) / (maxY - minY));
+  }
+  // Minimum shift bringing every (scaled) point inside.
+  const shiftAxis = (value, min, max, extent) => {
+    const low = pad - min * scale;
+    const high = extent - pad - max * scale;
+    return Math.max(low, Math.min(high, value));
+  };
+  const fitted = {
+    x: shiftAxis(centre.x, minX, maxX, width),
+    y: shiftAxis(centre.y, minY, maxY, height),
+  };
+  return {
+    centre: fitted,
+    scale,
+    shifted: fitted.x !== centre.x || fitted.y !== centre.y,
+  };
+};
