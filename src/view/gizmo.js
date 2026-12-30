@@ -177,9 +177,14 @@ export const faceArrowSnapIncrement = (cell) => (
   cell > 0 ? cell / 10 : 0
 );
 
-export const snapFaceArrowDistance = (distance, cell, snap) => (
-  snap ? snapValue(distance, faceArrowSnapIncrement(cell)) : distance
-);
+// Shift during the drag = fine (hundredth-cell), the same
+// Shift-means-fine rule as Rotate/Scale where alignment has no
+// meaning. Shift at press time still bypasses the arrow so
+// shift-click selection works through it.
+export const snapFaceArrowDistance = (distance, cell, snap, shiftKey = false) => {
+  if (shiftKey) return snapValue(distance, faceArrowSnapIncrement(cell) / 10);
+  return snap ? snapValue(distance, faceArrowSnapIncrement(cell)) : distance;
+};
 
 // --- screen-space picking -----------------------------------------------------
 
@@ -265,4 +270,66 @@ export const pickGizmoHandle = (projected, px, py, thresholdPx = 12) => {
     }
   }
   return best?.handle ?? null;
+};
+
+// --- gizmo viewport visibility -----------------------------------------------
+// The gizmo must be visible in a pane whenever the selected
+// object itself is visible there, and only then. Drawing is
+// depth-test-off at the top render order, so occlusion by other
+// geometry was never the problem; the gizmo used to vanish when
+// (a) any single handle point fell behind the Perspective
+// camera, (b) the selection centroid sat off-screen while part
+// of the object was still in view, or (c) it kept drawing for
+// Ghost/Off/isolated-out selections whose object wasn't drawn
+// at all. This pure decision fixes the geometry half: given the
+// centroid's screen point and the selection's projected points
+// ({x, y, behind}), it says whether to draw and where the drawn
+// centre goes — the true centroid when that is comfortably
+// on-screen, else clamped into the pane (margin keeps the
+// centre handle + axis roots reachable) so a partially visible
+// object always has a grabbable gizmo. The caller additionally
+// requires the selection to be display-visible (On, not
+// isolated out) in that pane.
+export const GIZMO_VIEWPORT_MARGIN_PX = 56;
+
+export const gizmoViewportVisibility = ({
+  centroidScreen = null,
+  selectionScreenPoints = [],
+  width = 0,
+  height = 0,
+  marginPx = GIZMO_VIEWPORT_MARGIN_PX,
+} = {}) => {
+  const hidden = { visible: false, centre: null, clamped: false };
+  if (!(width > 0) || !(height > 0)) return hidden;
+  const inView = (p) => p && !p.behind
+    && Number.isFinite(p.x) && Number.isFinite(p.y)
+    && p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height;
+  const visiblePoints = (selectionScreenPoints ?? []).filter(inView);
+  const centroidInView = inView(centroidScreen);
+  if (!visiblePoints.length && !centroidInView) return hidden;
+  // Anchor: the true centroid when usable, else the centre of
+  // the visible part of the selection (centroid behind the
+  // camera projects to nonsense, so never clamp that).
+  const anchor = centroidScreen && !centroidScreen.behind
+    && Number.isFinite(centroidScreen.x)
+    && Number.isFinite(centroidScreen.y)
+    ? centroidScreen
+    : {
+      x: visiblePoints.reduce((sum, p) => sum + p.x, 0)
+        / visiblePoints.length,
+      y: visiblePoints.reduce((sum, p) => sum + p.y, 0)
+        / visiblePoints.length,
+    };
+  const marginX = Math.min(marginPx, width / 2);
+  const marginY = Math.min(marginPx, height / 2);
+  const centre = {
+    x: Math.max(marginX, Math.min(width - marginX, anchor.x)),
+    y: Math.max(marginY, Math.min(height - marginY, anchor.y)),
+  };
+  return {
+    visible: true,
+    centre,
+    clamped: centre.x !== anchor.x || centre.y !== anchor.y
+      || anchor !== centroidScreen,
+  };
 };

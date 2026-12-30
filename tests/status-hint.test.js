@@ -8,9 +8,9 @@ import { statusHintFor } from '../src/components/status-hint-model.js';
 test('hint: each edit mode names its main actions', () => {
   assert.match(statusHintFor({ mode: 'object' }), /^Object ·/);
   assert.match(statusHintFor({ mode: 'object' }), /C cleave/);
-  assert.match(statusHintFor({ mode: 'vertex' }), /Shift\+F create face/);
-  assert.match(statusHintFor({ mode: 'edge' }), /Shift\+F create face/);
-  assert.match(statusHintFor({ mode: 'face' }), /X extrude · I inset · C cleave/);
+  assert.match(statusHintFor({ mode: 'vertex' }), /Shift add\/align/);
+  assert.match(statusHintFor({ mode: 'edge' }), /Shift add\/align/);
+  assert.match(statusHintFor({ mode: 'face' }), /Shift align · X extrude · I inset/);
   assert.equal(statusHintFor(), statusHintFor({ mode: 'object' }));
   assert.equal(statusHintFor({ mode: 'junk' }), statusHintFor({ mode: 'object' }));
 });
@@ -24,7 +24,7 @@ test('hint: gizmo tools beat the mode, Q returns to select', () => {
 
 test('hint: armed cleave/inset beat gizmo and mode', () => {
   assert.match(statusHintFor({ mode: 'face', cleaveArmed: true, gizmoMode: 'move' }),
-    /^Cleave · click edge point · Alt intersection · Esc cancel$/);
+    /^Cleave · click edge · Shift align · Alt intersect · Esc$/);
   assert.match(statusHintFor({
     mode: 'face', cleaveArmed: true, cleavePointPlaced: true,
   }), /click second edge/);
@@ -39,7 +39,7 @@ test('hint: isolation appends the exit key, tool hint stays', () => {
   assert.match(hint, /^Face ·/);
   assert.match(hint, /Alt\+I exit isolation$/);
   assert.match(statusHintFor({ cleaveArmed: true, isolated: true }),
-    /Esc cancel · Alt\+I exit isolation$/);
+    /Alt\+I exit isolation$/);
 });
 
 test('hint: every line stays one short line', () => {

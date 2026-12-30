@@ -314,3 +314,29 @@ the rest in the order proposed.
   `tests/walkthrough.test.js` (gravity/land, wall block/slide,
   step vs block, jump/ceiling, sprint/diagonal, fly, spawn,
   collect rules, menu/wiring).~~
+
+## Edge-line alignment + gizmo visibility + modifier scheme — done in v1.57.0
+- ~~Shift during any move drag (Move gizmo axis/plane/centre,
+  object drag, element drag) alignment-snaps: vertex-coordinate
+  alignment and NEW edge-line alignment (dragged edge's line in
+  the pane projection clicks collinear with a visible edge's
+  line — near-parallel within 6°, segments overlapping along
+  the line, 18px threshold, correction constrained to the drag
+  subspace; Wireframe through, Solids/Rendered visible-only)
+  compete on screen correction, nearer wins, ties to vertex.
+  Cyan guides (both segments for a line snap), status names
+  the source, Shift press/release mid-drag re-snaps live.
+  Pure solver in drag-snap.js, candidates in scene-model.js,
+  tests in tests/edge-alignment.test.js.~~
+- ~~Gizmo visible in a pane exactly when the selected object
+  is: hidden for Ghost/Off/isolated-out selections and when no
+  part of the selection is in view; centroid off-screen/behind
+  with part visible clamps the drawn centre into the pane
+  (drag math keeps the true centroid); a handle behind the
+  camera drops alone; depth-test off + frustumCulled off.~~
+- ~~Modifier scheme standardized + documented (README
+  "Snap modifiers"): no modifier = grid, Shift = alignment
+  (fine where alignment has no meaning: Rotate 1°, Scale
+  0.01, face arrow hundredth-cell), Alt = cleave
+  edge-intersection only (elsewhere Alt+left is navigation).
+  Status hints teach it.~~

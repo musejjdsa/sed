@@ -41,7 +41,7 @@ import {
 } from './mat4.js';
 import {
   createBoxMesh, createSphereMesh, createCylinderMesh,
-  createPlaneMesh, createCircleMesh, cloneMesh,
+  createPlaneMesh, createCircleMesh, cloneMesh, edgesOf,
   signedVolume, flipMeshFaces, planRecalculateOutside, triangulateFace,
 } from './mesh-data.js';
 import {
@@ -1386,6 +1386,121 @@ export const alignmentSourceCandidates = (
     }
   }
   return candidates;
+};
+
+// --- Shift edge-line alignment candidates ------------------------------------
+// World-space edge segments for drag-snap.js
+// solveEdgeAlignmentSnap. A dragged edge must translate rigidly
+// with the drag, so element drags contribute only edges whose
+// BOTH endpoints are in the dragged target set (a lone vertex
+// drag deforms its incident edges — vertex alignment covers it;
+// an edge/face drag carries its boundary). Node drags contribute
+// every descendant object's edges plus reference-plane borders.
+
+const objectEdgeCandidates = (scene, nodeId, onlyIndices = null) => {
+  const node = scene.nodes[nodeId];
+  if (node?.kind !== 'object' || !node.mesh) return [];
+  const matrix = worldMatrix(scene, nodeId);
+  const world = node.mesh.vertices.map((v) => transformPoint(matrix, v));
+  return edgesOf(node.mesh)
+    .filter(([a, b]) => !onlyIndices
+      || (onlyIndices.has(a) && onlyIndices.has(b)))
+    .map(([a, b]) => ({
+      a: world[a],
+      b: world[b],
+      kind: 'edge',
+      label: `edge ${a}–${b} of ${node.name}`,
+      nodeId,
+      aIndex: a,
+      bIndex: b,
+    }));
+};
+
+const referenceEdgeCandidates = (scene, nodeId) => {
+  const node = scene.nodes[nodeId];
+  if (node?.kind !== 'reference') return [];
+  const matrix = worldMatrix(scene, nodeId);
+  const corners = referenceCorners(node)
+    .map((corner) => transformPoint(matrix, corner));
+  return corners.map((a, i) => ({
+    a,
+    b: corners[(i + 1) % corners.length],
+    kind: 'edge',
+    label: `border of ${node.name}`,
+    nodeId,
+    aIndex: null,
+    bIndex: null,
+  }));
+};
+
+export const edgeCandidatesForTargets = (scene, targets) => (
+  dedupeTargets(targets).flatMap(({ nodeId, indices }) => (
+    objectEdgeCandidates(scene, nodeId, new Set(indices))
+  ))
+);
+
+export const edgeCandidatesForNodes = (scene, ids) => {
+  const edges = [];
+  for (const id of ids ?? []) {
+    const node = scene.nodes[id];
+    if (!node) continue;
+    if (node.kind === 'object') edges.push(...objectEdgeCandidates(scene, id));
+    else if (node.kind === 'reference') {
+      edges.push(...referenceEdgeCandidates(scene, id));
+    } else if (node.kind === 'group') {
+      for (const childId of descendantsOf(scene, id)) {
+        const child = scene.nodes[childId];
+        if (child?.kind === 'object') {
+          edges.push(...objectEdgeCandidates(scene, childId));
+        } else if (child?.kind === 'reference') {
+          edges.push(...referenceEdgeCandidates(scene, childId));
+        }
+      }
+    }
+  }
+  return edges;
+};
+
+// Gizmo drag: same selection split as snapCandidatesForSelection
+// (locked reference planes don't move, so their borders aren't
+// dragged edges either).
+export const edgeCandidatesForSelection = (scene, selection) => {
+  if (selection?.elements?.length) {
+    return edgeCandidatesForTargets(
+      scene, elementTargets(scene, selection.elements),
+    );
+  }
+  const ids = (selection?.nodes ?? []).filter((id) => {
+    const node = scene.nodes[id];
+    return node && !(node.kind === 'reference' && node.locked);
+  });
+  return edgeCandidatesForNodes(scene, ids);
+};
+
+// Shift edge-line alignment sources: every edge of every object
+// in `objectIds` (the pane's pickable objects, like vertex
+// sources), minus the dragged edges themselves, minus whatever
+// `isVisible(edge)` rejects (caller applies occlusion: an edge
+// with a visible midpoint or endpoint in Solids/Rendered, every
+// edge in Wireframe). Same-object edges that aren't being
+// dragged are valid sources.
+export const alignmentSourceEdges = (
+  scene, objectIds, draggedEdges, isVisible = () => true,
+) => {
+  const draggedKeys = new Set((draggedEdges ?? [])
+    .filter((e) => e?.nodeId != null && e.aIndex != null)
+    .map((e) => `${e.nodeId}:${Math.min(e.aIndex, e.bIndex)}`
+      + `:${Math.max(e.aIndex, e.bIndex)}`));
+  const edges = [];
+  for (const nodeId of objectIds ?? []) {
+    for (const edge of objectEdgeCandidates(scene, nodeId)) {
+      const key = `${edge.nodeId}:${edge.aIndex}:${edge.bIndex}`;
+      if (draggedKeys.has(key)) continue;
+      if (!isVisible(edge)) continue;
+      edges.push(edge);
+    }
+  }
+  return edges;
 };
 
 // --- World-space bounds (Frame) ----------------------------------------------
