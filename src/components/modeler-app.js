@@ -25,6 +25,12 @@ import {
   restoreCameraRig, snapshotCameraRig,
 } from '../model/isolation.js';
 import { buildGlbExport } from '../model/gltf-export.js';
+import { sceneBoundsWorld } from '../model/scene-model.js';
+import {
+  applyWalkLook, chooseWalkSpawn, collectWalkTriangles,
+  createWalkthrough, setWalkFly, stepWalkthrough,
+  walkEyePosition, walkLookDirection,
+} from '../model/walkthrough.js';
 import {
   recordRecentCommand,
 } from './command-palette-model.js';
@@ -83,6 +89,19 @@ export class ModelerApp extends HTMLElement {
           <div class="status-bar">
             <span class="status-message" data-status></span>
             <span class="status-hint" data-status-hint></span>
+          </div>
+          <div class="walkthrough-hud" data-walkthrough-hud hidden>
+            <div class="walkthrough-bar">
+              <span data-walkthrough-label>Walkthrough</span>
+              <span class="walkthrough-hint" data-walkthrough-hint>
+                WASD move · mouse look · Space jump · Shift sprint ·
+                F fly · Esc exit</span>
+              <sed-button data-exit-walkthrough
+                title="Return to the editor (Esc)">Exit</sed-button>
+            </div>
+            <div class="walkthrough-crosshair" aria-hidden="true"></div>
+            <div class="walkthrough-capture" data-walkthrough-capture>
+              Click to capture the mouse</div>
           </div>
         </section>
         <aside>
@@ -245,6 +264,11 @@ export class ModelerApp extends HTMLElement {
     this.addEventListener('frame', () => this.activePane().controller.frame());
     this.querySelector('[data-exit-isolation]')
       .addEventListener('click', () => this.store.exitIsolation());
+    this.walkthrough = null;
+    this.walkSnapshot = null;
+    this.querySelector('[data-exit-walkthrough]')
+      .addEventListener('click', () => this.exitWalkthrough());
+    this.wireWalkthroughInput();
     this.addEventListener('menu-action', ({ detail }) => {
       this.runMenuCommand(detail.id);
     });
@@ -262,6 +286,7 @@ export class ModelerApp extends HTMLElement {
       else this.store.setGizmoMode(detail.value);
     });
     document.addEventListener('keydown', (event) => {
+      if (this.walkthrough) return; // walk keys own the keyboard
       if (!event.altKey || event.ctrlKey || event.metaKey
         || event.key.toLowerCase() !== 'q' || event.repeat) return;
       const inField = event.composedPath().some((el) => el instanceof HTMLElement
@@ -281,6 +306,7 @@ export class ModelerApp extends HTMLElement {
     // first (the palette's own key handling runs after this for
     // every other key).
     document.addEventListener('keydown', (event) => {
+      if (this.walkthrough) return; // walk keys own the keyboard
       if (!(event.ctrlKey || event.metaKey)) return;
       if (event.key === ',') {
         event.preventDefault();
@@ -383,6 +409,7 @@ export class ModelerApp extends HTMLElement {
         setView: (newView) => this.setPaneView(id, newView),
         onCameraChange: () => this.refreshPerspectiveCameraOverlays(id),
         onToggleIsolation: () => this.toggleIsolation(),
+        onToggleWalkthrough: () => this.toggleWalkthrough(),
       });
       return {
         id, element, rig, view, controller, viewType, renderMode, gridVisible,
@@ -401,7 +428,7 @@ export class ModelerApp extends HTMLElement {
   // pane is framed on the selection and other panes may be
   // orbited/panned while isolated. Other panes keep their
   // cameras on entry — only their rendering/picking isolates.
-  snapshotIsolationView() {
+  snapshotPaneView() {
     return {
       layout: JSON.parse(JSON.stringify(this.layout)),
       panes: this.panes.map((pane) => ({
@@ -413,10 +440,20 @@ export class ModelerApp extends HTMLElement {
     };
   }
 
+  // Isolation and Walkthrough share the snapshot/restore: both
+  // borrow the panes and must hand the editor back exactly.
+  snapshotIsolationView() {
+    return this.snapshotPaneView();
+  }
+
   restoreIsolationView() {
     const snapshot = this.isolationSnapshot;
-    if (!snapshot) return;
     this.isolationSnapshot = null;
+    this.restorePaneSnapshot(snapshot);
+  }
+
+  restorePaneSnapshot(snapshot) {
+    if (!snapshot) return;
     const recentCommands = this.layout.recentCommands;
     this.layout = JSON.parse(JSON.stringify(snapshot.layout));
     this.layout.recentCommands = recentCommands;
@@ -483,6 +520,276 @@ export class ModelerApp extends HTMLElement {
       this.querySelector('[data-isolation-label]').textContent =
         `Isolated: ${isolation.label} — everything else is hidden`;
     }
+  }
+
+  // --- walkthrough --------------------------------------------------------------
+  // First-person inside the scene: the chosen Perspective pane
+  // goes full-overlay, pointer lock drives mouse look, WASD +
+  // gravity/jump/collision run in the pure model
+  // (model/walkthrough.js). Exit (Esc / Alt+W / HUD button /
+  // pointer-lock loss) restores every pane camera and the
+  // layout from the pre-walk snapshot, like isolation.
+  toggleWalkthrough() {
+    if (this.walkthrough) this.exitWalkthrough();
+    else this.enterWalkthrough();
+  }
+
+  enterWalkthrough() {
+    if (this.walkthrough || !this.panes) return;
+    const pane = this.activePane().viewType === 'perspective'
+      ? this.activePane()
+      : this.panes.find((candidate) => candidate.viewType === 'perspective')
+        ?? this.panes[3];
+    this.walkSnapshot = this.snapshotPaneView();
+    // Spawn from the pane's perspective orbit (kept even when
+    // the pane currently shows an ortho view): feet at its
+    // target on whatever supports them, facing its look way.
+    const { rig } = pane;
+    const target = rig.orbitTarget.toArray();
+    const cameraPosition = [
+      target[0] + rig.orbitRadius
+        * Math.sin(rig.orbitPhi) * Math.sin(rig.orbitTheta),
+      target[1] + rig.orbitRadius * Math.cos(rig.orbitPhi),
+      target[2] + rig.orbitRadius
+        * Math.sin(rig.orbitPhi) * Math.cos(rig.orbitTheta),
+    ];
+    const triangles = collectWalkTriangles(
+      this.store.scene, this.store.isolation,
+    );
+    const spawn = chooseWalkSpawn(triangles, {
+      cameraPosition,
+      cameraTarget: target,
+      bounds: sceneBoundsWorld(this.store.scene),
+    });
+    const look = target.map((value, axis) => value - cameraPosition[axis]);
+    const lookLength = Math.hypot(...look) || 1;
+    const pitch = Math.max(
+      -0.5, Math.min(0.3, Math.asin(look[1] / lookLength)),
+    );
+    this.walkthrough = {
+      paneId: pane.id,
+      triangles,
+      state: createWalkthrough({ ...spawn, pitch }),
+      keys: new Set(),
+      raf: null,
+      lastTime: null,
+      locked: false,
+      exiting: false,
+      dragLook: null,
+    };
+    this.activatePane(pane.id, { force: true });
+    if (pane.viewType !== 'perspective') {
+      this.setPaneView(pane.id, 'perspective');
+    }
+    pane.element.classList.add('walkthrough-pane');
+    pane.element.setEmptyScene(false);
+    // Editor overlays (gizmo, selection, camera frustums) stay
+    // out of the player's view; the model itself renders as-is.
+    pane.view.overlayGroup.visible = false;
+    pane.view.cameraOverlayGroup.visible = false;
+    rig.perspCamera.fov = 70;
+    rig.perspCamera.near = 0.05;
+    this.querySelector('[data-walkthrough-hud]').hidden = false;
+    this.updateWalkHud();
+    this.store.setWalkthroughActive(true);
+    this.updateWalkCamera();
+    pane.view.resize();
+    this.store.setStatus(
+      'Walkthrough — WASD move, mouse look, Space jump, F fly, Esc exit',
+    );
+    this.store.recordDiagnostic('Walkthrough', 'success',
+      `entered at (${spawn.position.map((v) => v.toFixed(2)).join(', ')}), `
+      + `${triangles.length} collision triangle(s)`);
+    this.requestWalkPointerLock();
+    const loop = (time) => {
+      if (!this.walkthrough) return;
+      this.walkFrame(time);
+      this.walkthrough.raf = requestAnimationFrame(loop);
+    };
+    this.walkthrough.raf = requestAnimationFrame(loop);
+  }
+
+  exitWalkthrough() {
+    const walk = this.walkthrough;
+    if (!walk) return;
+    walk.exiting = true;
+    if (walk.raf) cancelAnimationFrame(walk.raf);
+    this.walkthrough = null;
+    const pane = this.panes[walk.paneId];
+    pane.element.classList.remove('walkthrough-pane');
+    pane.view.overlayGroup.visible = true;
+    pane.view.cameraOverlayGroup.visible = true;
+    pane.rig.perspCamera.fov = 45;
+    pane.rig.perspCamera.near = 0.1;
+    this.querySelector('[data-walkthrough-hud]').hidden = true;
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.store.setWalkthroughActive(false);
+    this.restorePaneSnapshot(this.walkSnapshot);
+    this.walkSnapshot = null;
+    this.updateEmptyState();
+    this.updateStatusHint();
+    this.store.setStatus('Exited walkthrough — previous view restored');
+    this.store.recordDiagnostic('Walkthrough', 'success',
+      'exited; editor cameras/layout restored');
+  }
+
+  requestWalkPointerLock() {
+    const hud = this.querySelector('[data-walkthrough-hud]');
+    try {
+      const request = hud.requestPointerLock?.();
+      // Pointer lock can be refused (iframe permissions, rapid
+      // re-lock after Esc): drag-look remains as the fallback,
+      // and the HUD capture prompt stays visible.
+      request?.catch?.(() => {});
+    } catch {
+      // Same fallback as above.
+    }
+  }
+
+  updateWalkHud() {
+    const walk = this.walkthrough;
+    if (!walk) return;
+    this.querySelector('[data-walkthrough-label]').textContent =
+      walk.state.fly ? 'Walkthrough · Fly' : 'Walkthrough';
+    this.querySelector('[data-walkthrough-hint]').textContent =
+      walk.state.fly
+        ? 'WASD fly · Space/C up/down · Shift fast · F walk · Esc exit'
+        : 'WASD move · mouse look · Space jump · Shift sprint · F fly · Esc exit';
+    this.querySelector('[data-walkthrough-capture]').hidden = walk.locked;
+    this.updateStatusHint();
+  }
+
+  // Point the pane's perspective rig from the player's eye:
+  // orbit target one metre ahead, radius 1, so the orbit math
+  // places the camera exactly at the eye.
+  updateWalkCamera() {
+    const walk = this.walkthrough;
+    if (!walk) return;
+    const pane = this.panes[walk.paneId];
+    const eye = walkEyePosition(walk.state);
+    const look = walkLookDirection(walk.state.yaw, walk.state.pitch);
+    pane.rig.view = 'perspective';
+    pane.rig.orbitTarget.set(
+      eye[0] + look[0], eye[1] + look[1], eye[2] + look[2],
+    );
+    pane.rig.orbitRadius = 1;
+    pane.rig.orbitTheta = Math.atan2(-look[0], -look[2]);
+    pane.rig.orbitPhi = Math.acos(
+      Math.max(-1, Math.min(1, -look[1])),
+    );
+    pane.rig.update();
+  }
+
+  walkFrame(time) {
+    const walk = this.walkthrough;
+    if (!walk) return;
+    const dt = walk.lastTime === null
+      ? 0
+      : Math.min((time - walk.lastTime) / 1000, 0.1);
+    walk.lastTime = time;
+    const keys = walk.keys;
+    const axis = (positive, negative) => (
+      (positive.some((code) => keys.has(code)) ? 1 : 0)
+      - (negative.some((code) => keys.has(code)) ? 1 : 0)
+    );
+    stepWalkthrough(walk.state, {
+      forward: axis(['KeyW', 'ArrowUp'], ['KeyS', 'ArrowDown']),
+      strafe: axis(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']),
+      up: axis(['Space'], ['KeyC', 'ControlLeft', 'ControlRight']),
+      jump: keys.has('Space'),
+      sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+    }, dt, walk.triangles);
+    this.updateWalkCamera();
+    const pane = this.panes[walk.paneId];
+    pane.view.rebuildGrid(); // floor grid follows the player
+    pane.view.requestRender();
+  }
+
+  // Keyboard/mouse for the walkthrough, capture-phase on the
+  // document so editor shortcuts (controllers, palette, pie)
+  // never fire underneath. Alt+W toggles from the editor too
+  // (W alone is the Move gizmo).
+  wireWalkthroughInput() {
+    document.addEventListener('keydown', (event) => {
+      if (!this.walkthrough) {
+        if (event.altKey && !event.ctrlKey && !event.metaKey
+          && event.key.toLowerCase() === 'w' && !event.repeat) {
+          const inField = event.composedPath().some(
+            (el) => el instanceof HTMLElement
+              && (el.tagName === 'SED-INPUT' || el.tagName === 'SED-SELECT'
+                || el instanceof HTMLInputElement
+                || el instanceof HTMLTextAreaElement),
+          );
+          if (inField) return;
+          event.preventDefault();
+          event.stopPropagation();
+          this.toggleWalkthrough();
+        }
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.code === 'Escape'
+        || (event.altKey && event.key.toLowerCase() === 'w')) {
+        this.exitWalkthrough();
+        return;
+      }
+      if (event.code === 'KeyF' && !event.repeat) {
+        setWalkFly(this.walkthrough.state, !this.walkthrough.state.fly);
+        this.updateWalkHud();
+        return;
+      }
+      this.walkthrough.keys.add(event.code);
+    }, true);
+    document.addEventListener('keyup', (event) => {
+      if (!this.walkthrough) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.walkthrough.keys.delete(event.code);
+    }, true);
+    window.addEventListener('blur', () => {
+      this.walkthrough?.keys.clear();
+    });
+    document.addEventListener('pointerlockchange', () => {
+      const walk = this.walkthrough;
+      if (!walk) return;
+      const hud = this.querySelector('[data-walkthrough-hud]');
+      const wasLocked = walk.locked;
+      walk.locked = document.pointerLockElement === hud;
+      this.updateWalkHud();
+      // Esc leaves pointer lock without a keydown: that is the
+      // exit gesture. (Programmatic exit sets `exiting` first
+      // and clears this.walkthrough before unlocking.)
+      if (wasLocked && !walk.locked && !walk.exiting) {
+        this.exitWalkthrough();
+      }
+    });
+    document.addEventListener('mousemove', (event) => {
+      const walk = this.walkthrough;
+      if (!walk) return;
+      if (walk.locked) {
+        applyWalkLook(walk.state, event.movementX, event.movementY);
+      } else if (walk.dragLook) {
+        applyWalkLook(
+          walk.state,
+          event.clientX - walk.dragLook.x,
+          event.clientY - walk.dragLook.y,
+          0.005,
+        );
+        walk.dragLook = { x: event.clientX, y: event.clientY };
+      }
+    });
+    const hud = this.querySelector('[data-walkthrough-hud]');
+    hud.addEventListener('pointerdown', (event) => {
+      const walk = this.walkthrough;
+      if (!walk || walk.locked) return;
+      if (event.target.closest('[data-exit-walkthrough]')) return;
+      walk.dragLook = { x: event.clientX, y: event.clientY };
+      this.requestWalkPointerLock();
+    });
+    window.addEventListener('pointerup', () => {
+      if (this.walkthrough) this.walkthrough.dragLook = null;
+    });
   }
 
   activatePane(id, { force = false } = {}) {
@@ -809,6 +1116,8 @@ export class ModelerApp extends HTMLElement {
         // restore pre-isolation cameras/layout exactly.
         this.restoreIsolationView();
       }
+    } else if (kind === 'walkthrough') {
+      this.updateStatusHint();
     } else if (kind === 'status') {
       this.updateStatus(this.store.status);
     }
@@ -840,6 +1149,8 @@ export class ModelerApp extends HTMLElement {
       cleavePointPlaced: Boolean(this.store.cleavePoint),
       insetArmed: Boolean(this.store.insetArmed),
       isolated: Boolean(this.store.isolation),
+      walkthrough: Boolean(this.walkthrough),
+      walkFly: Boolean(this.walkthrough?.state.fly),
     });
   }
 
@@ -932,6 +1243,7 @@ export class ModelerApp extends HTMLElement {
       'pie-menu': () => this.querySelector('pie-menu').open(
         window.innerWidth / 2, window.innerHeight / 2,
       ),
+      'toggle-walkthrough': () => this.toggleWalkthrough(),
       'toggle-isolation': () => this.toggleIsolation(),
       're-isolate': () => this.reIsolateSelection(),
       'toggle-normals': () => store.setShowNormals(!store.showNormals),

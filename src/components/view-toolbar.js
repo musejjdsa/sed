@@ -6,7 +6,7 @@
 // (tool-options-bar.js); export/import, undo, normals and
 // add-primitive actions live in the menus.
 
-import { MODE_ICONS, GIZMO_ICONS } from './icons.js';
+import { MODE_ICONS, GIZMO_ICONS, PLAY_ICON } from './icons.js';
 
 const MODES = [
   ['object', 'Object', 'O'],
@@ -26,7 +26,7 @@ export class ViewToolbar extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (!['mode', 'gizmo'].includes(detail.kind)) return;
+      if (!['mode', 'gizmo', 'walkthrough'].includes(detail.kind)) return;
       this.render();
     });
     this.render();
@@ -50,7 +50,14 @@ export class ViewToolbar extends HTMLElement {
     this.innerHTML = `
       <sed-menu-bar></sed-menu-bar>
       <div class="toolbar-group" role="group" aria-label="Edit mode">${modeButtons}</div>
-      <div class="toolbar-group" role="group" aria-label="Transform">${gizmoButtons}</div>`;
+      <div class="toolbar-group" role="group" aria-label="Transform">${gizmoButtons}</div>
+      <div class="toolbar-group" role="group" aria-label="Walkthrough">
+        <sed-tooltip text="Walkthrough (Alt+W)">
+          <sed-button toggle data-walkthrough
+            ${store.walkthroughActive ? 'pressed' : ''}
+            aria-label="Walkthrough (Alt+W)">${PLAY_ICON}Play</sed-button>
+        </sed-tooltip>
+      </div>`;
     // The menu bar is re-created with the toolbar; hand it the
     // store (its setter renders + subscribes).
     this.querySelector('sed-menu-bar').store = store;
@@ -62,5 +69,15 @@ export class ViewToolbar extends HTMLElement {
         store.setGizmoMode(button.dataset.gizmo || null);
       });
     });
+    // Play drops into the scene first-person; modeler-app owns
+    // the walkthrough, reached via the same menu command so
+    // recents/palette stay consistent.
+    this.querySelector('[data-walkthrough]')
+      .addEventListener('click', () => {
+        this.dispatchEvent(new CustomEvent('menu-action', {
+          bubbles: true, composed: true,
+          detail: { id: 'toggle-walkthrough' },
+        }));
+      });
   }
 }

@@ -54,6 +54,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   align.js                  Align/Center in ortho view (tested)
   materials.js              material library + assignment rules (tested)
   gltf-export.js            binary glTF (.glb) export (tested)
+  walkthrough.js            first-person walk physics/collision (tested)
   reference.js              reference image planes: defaults, orientation
   visibility.js             tri-state On/Ghost/Off visibility (tested)
 src/app/
@@ -197,7 +198,7 @@ duplicate linked/make single user/delete/
 group/Merge & Weld/Boolean Union/Cleanup/Align; Model: add primitives/reference,
 cleave/inset/extrude/split/bake/Boolean Union/Cleanup/Align, Apply Transforms,
 Pivot, Flip Faces/Recalculate Outside; View: frame,
-Isolate Selection/Re-isolate Selection,
+Isolate Selection/Re-isolate Selection, Walkthrough,
 Normals/Perspective Camera in Ortho Views/Grid/Snap toggles,
 Diagnostics, Reset Layout; Preferences: Theme — Dark, Light not yet available, Spotlight
 Grid, All Preferences… `Ctrl+,`) and edit-mode and transform-gizmo icons.
@@ -264,6 +265,27 @@ is never mutated, so exit restores it exactly. The outliner and
 inspector still reach the whole scene. Isolation is editor state
 only — never in scene JSON, autosave, or the layout; New Scene /
 Import end it.
+
+**Walkthrough** (top-bar **Play** button, View menu, or `Alt+W`;
+`W` alone is the Move gizmo) drops you inside the scene
+first-person: the Perspective pane goes full-overlay, pointer
+lock drives mouse look (click the view to capture the mouse;
+drag-look works if pointer lock is refused), eye height 1.7m.
+`WASD`/arrows move, `Space` jumps, `Shift` sprints, `F` toggles
+fly mode (`Space`/`C` up/down while flying), `Esc` (or `Alt+W`,
+or the HUD Exit button) returns to the editor with every pane
+camera and the layout restored exactly as before. You spawn at
+the perspective camera's target, feet on whatever supports them,
+facing the way the camera was looking — moved clear if that spot
+is inside geometry. Collision runs against the triangulated
+faces of effectively-On objects (step up 0.45m, ceilings clamp
+jumps, the y = 0 ground plane is solid); Ghost/Off objects and
+reference planes do not collide, mask objects do not collide
+and their targets collide raw (Bake Mask first for a walkable
+cut doorway), and under isolation only the isolated set
+collides. Fly mode ignores gravity and collision — the escape
+hatch for inspecting from inside geometry. Walkthrough is
+editor state only, never in scene JSON/autosave/layout.
 
 Separators: drag the vertical separator to resize the left column vs
 the large pane; drag either horizontal separator to resize the two

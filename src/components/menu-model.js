@@ -193,6 +193,14 @@ export const buildMenus = (state) => [
       item('re-isolate', 'Re-isolate Selection', {
         disabled: !state.isolated || !state.canIsolate,
       }),
+      // First-person walkthrough: drop into the scene at eye
+      // height (WASD/mouse, gravity, jump, collision; F fly).
+      // W alone is the Move gizmo, hence Alt+W. Esc exits and
+      // restores the editor cameras/layout.
+      item('toggle-walkthrough', 'Walkthrough', {
+        shortcut: 'Alt+W', kind: 'checkbox',
+        checked: Boolean(state.walkthrough),
+      }),
       sep(),
       item('toggle-normals', 'Normals', {
         kind: 'checkbox', checked: state.showNormals,
@@ -303,6 +311,7 @@ export const menuStateFromStore = (store) => {
     canRecalculateOutside: store.canRecalculateOutside(),
     isolated: Boolean(store.isolation),
     canIsolate: store.canIsolateSelection(),
+    walkthrough: Boolean(store.walkthroughActive),
     showNormals: store.showNormals,
     showPerspectiveCamera: Boolean(store.showPerspectiveCamera),
     nestInstancesInOutliner: store.nestInstancesInOutliner !== false,

@@ -50,6 +50,11 @@ export const GRID_ICON = svg(`
     fill="none" stroke="currentColor" stroke-width="1.5"
     stroke-linecap="round" stroke-linejoin="round"/>`);
 
+// Walkthrough Play button (top bar): play triangle in a ring.
+export const PLAY_ICON = svg(`
+  <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <path d="M10 8l6 4-6 4z" fill="currentColor"/>`);
+
 // Outliner icons: image frame (reference rows), eye / ghost-eye /
 // eye-off (tri-state visibility), padlock closed / open (locked).
 export const REFERENCE_ICON = svg(`
