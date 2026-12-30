@@ -293,3 +293,24 @@ the rest in the order proposed.
   content, ortho panes never prompt. Pure model in
   empty-state-model.js, tests in tests/empty-state.test.js.
   UX queue complete (8/8).
+
+## Walkthrough mode — done in v1.56.0
+- ~~Play button (top bar) / View > Walkthrough (`Alt+W`; `W`
+  alone is the Move gizmo): the Perspective pane goes
+  full-overlay, pointer-lock mouse look (drag-look fallback),
+  eye height 1.7m, WASD/arrows move, Space jump, Shift sprint,
+  `F` fly toggle (Space/C up/down, ignores gravity/collision),
+  HUD crosshair + hint + Exit. Spawn at the perspective
+  camera's target on its support, facing its look direction,
+  moved clear of geometry. Esc / Alt+W / Exit / pointer-lock
+  loss restores every pane camera and the layout exactly
+  (shared snapshot with isolation).~~
+- ~~Pure physics in `src/model/walkthrough.js`: capsule
+  (r = 0.35m, h = 1.8m) vs triangulated world faces of
+  effectively-On objects (isolation-aware; Ghost/Off,
+  reference planes and mask objects excluded, mask targets
+  raw), horizontal push-out, 0.45m step-up, support snap/land,
+  ceiling clamp, y = 0 ground plane solid. Tests in
+  `tests/walkthrough.test.js` (gravity/land, wall block/slide,
+  step vs block, jump/ceiling, sprint/diagonal, fly, spawn,
+  collect rules, menu/wiring).~~

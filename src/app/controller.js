@@ -2532,6 +2532,14 @@ export class Controller {
       }
       return;
     }
+    // Alt+W toggles Walkthrough (W alone is the Move gizmo).
+    // modeler-app's capture handler normally takes this first;
+    // the hook keeps standalone controllers consistent.
+    if (event.altKey && !event.ctrlKey && !event.metaKey && key === 'w') {
+      event.preventDefault();
+      this.hooks.onToggleWalkthrough?.();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && key === 'g') {
       event.preventDefault();
       if (event.shiftKey) store.ungroupSelected();

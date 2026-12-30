@@ -27,9 +27,15 @@ export const statusHintFor = ({
   cleavePointPlaced = false,
   insetArmed = false,
   isolated = false,
+  walkthrough = false,
+  walkFly = false,
 } = {}) => {
   let hint;
-  if (cleaveArmed) {
+  if (walkthrough) {
+    hint = walkFly
+      ? 'Walkthrough · WASD fly · Space/C up/down · F walk · Esc exit'
+      : 'Walkthrough · WASD move · Space jump · Shift sprint · F fly · Esc exit';
+  } else if (cleaveArmed) {
     hint = mode === 'face'
       ? (cleavePointPlaced
         ? 'Cleave · click second edge · Alt intersection · Esc cancel'
@@ -42,5 +48,5 @@ export const statusHintFor = ({
   } else {
     hint = MODE_HINTS[mode] ?? MODE_HINTS.object;
   }
-  return isolated ? `${hint} · Alt+I exit isolation` : hint;
+  return isolated && !walkthrough ? `${hint} · Alt+I exit isolation` : hint;
 };

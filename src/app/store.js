@@ -142,6 +142,12 @@ export class Store extends EventTarget {
     // the pre-isolation pane-camera/layout snapshot and restores
     // it when this returns to null.
     this.isolation = null;
+    // Walkthrough mode (View > Walkthrough, Alt+W): true while
+    // the player is inside the scene first-person. Editor state
+    // only — modeler-app owns the player, pointer lock and the
+    // pre-walk camera/layout snapshot; this flag exists so the
+    // menu checkbox, toolbar Play button and status hint agree.
+    this.walkthroughActive = false;
     // Set by modeler-app: () => [perspective-camera descriptors]
     // for every Perspective pane, so ortho panes can draw their
     // position/frustum. Null in standalone/test use.
@@ -333,6 +339,13 @@ export class Store extends EventTarget {
     if (value === this.showPerspectiveCamera) return;
     this.showPerspectiveCamera = value;
     this.emit('perspective-camera');
+  }
+
+  setWalkthroughActive(active) {
+    const value = Boolean(active);
+    if (value === this.walkthroughActive) return;
+    this.walkthroughActive = value;
+    this.emit('walkthrough');
   }
 
   setNestInstancesInOutliner(nest) {
