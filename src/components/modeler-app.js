@@ -1301,13 +1301,13 @@ export class ModelerApp extends HTMLElement {
       'bake-mask': () => {
         const [selectedId] = store.selection.nodes;
         const node = store.scene.nodes[selectedId];
-        if (node?.kind === 'object' && node.maskFor) store.bakeMask(selectedId);
+        if (node && node.kind !== 'reference' && node.maskFor) store.bakeMask(selectedId);
         else if (node) store.bakeAllMasks(selectedId);
       },
       'bake-intersection': () => {
         const [selectedId] = store.selection.nodes;
         const node = store.scene.nodes[selectedId];
-        if (node?.kind === 'object' && node.intersectFor) {
+        if (node && node.kind !== 'reference' && node.intersectFor) {
           store.bakeIntersection(selectedId);
         } else if (node) store.bakeAllIntersections(selectedId);
       },

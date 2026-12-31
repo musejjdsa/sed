@@ -31,7 +31,7 @@
 
 import { transformPoint } from './mat4.js';
 import { triangulateFace } from './mesh-data.js';
-import { worldMatrix } from './scene-model.js';
+import { isBooleanModifier, worldMatrix } from './scene-model.js';
 import { effectiveVisibility } from './visibility.js';
 import { isolationDisplayVisibility } from './isolation.js';
 import { formatLength } from './units.js';
@@ -184,10 +184,10 @@ export const collectWalkTriangles = (scene, isolation = null) => {
   const triangles = [];
   for (const node of Object.values(scene?.nodes ?? {})) {
     if (node.kind !== 'object' || !node.mesh) continue;
-    // A mask/Intersection is a modifier, not a solid; a dangling
-    // assignment is an ordinary object again.
-    if (node.maskFor && scene.nodes[node.maskFor]) continue;
-    if (node.intersectFor && scene.nodes[node.intersectFor]) continue;
+    // A mask/Intersection (or a volume object inside a modifier
+    // group) is a modifier, not a solid; a dangling assignment is
+    // an ordinary object again.
+    if (isBooleanModifier(scene, node.id)) continue;
     const display = isolationDisplayVisibility(
       scene, isolation, node.id, effectiveVisibility(scene, node.id),
     );

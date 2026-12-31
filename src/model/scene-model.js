@@ -18,15 +18,17 @@
 // materialId is its default, mesh.faceMaterials holds per-face
 // overrides (null = default), and `color` mirrors the default
 // material's colour for the outliner/legacy fallback.
-// maskFor is null, or the id of the object/group this object masks:
+// maskFor is null, or the id of the object/group this node masks:
 // in Rendered panes the target renders as target-minus-this-volume
 // and the mask itself is not drawn (see src/model/csg.js).
 // intersectFor is the anti-mask: the target renders as only the
-// part INSIDE this volume (boolean intersection), and this object
-// likewise is not drawn in Rendered panes. An object is a mask or
+// part INSIDE this volume (boolean intersection), and this node
+// likewise is not drawn in Rendered panes. A node is a mask or
 // an Intersection volume, never both (setting one clears the other).
 //   group  node = { id, kind:'group',  name, children:[id,...], position,
-//                   rotationDeg, visibility, visible }
+//                   rotationDeg, maskFor, intersectFor, visibility,
+//                   visible } — a group modifier's volume is the
+//                   union of its descendant objects
 //   reference node = { id, kind:'reference', name, position, rotationDeg,
 //                      width, aspect, image (data URL), opacity, depth,
 //                      side, showInPerspective, locked, visibility,
@@ -617,14 +619,16 @@ export const validateSceneHierarchy = (scene) => {
       if (!Array.isArray(node.children)) issues.push(`group ${id} has no children array`);
       else node.children.forEach((child) => claim(child, id, [...stack, id]));
     }
-    if (node.kind === 'object' && node.maskFor
+    if (node.kind !== 'reference' && node.maskFor
       && (!nodes[node.maskFor] || node.maskFor === id
-        || nodes[node.maskFor].kind === 'reference')) {
+        || nodes[node.maskFor].kind === 'reference'
+        || descendantsOf({ nodes }, id).includes(node.maskFor))) {
       issues.push(`dangling mask target ${id}→${node.maskFor}`);
     }
-    if (node.kind === 'object' && node.intersectFor
+    if (node.kind !== 'reference' && node.intersectFor
       && (!nodes[node.intersectFor] || node.intersectFor === id
-        || nodes[node.intersectFor].kind === 'reference')) {
+        || nodes[node.intersectFor].kind === 'reference'
+        || descendantsOf({ nodes }, id).includes(node.intersectFor))) {
       issues.push(`dangling Intersection target ${id}→${node.intersectFor}`);
     }
   };
@@ -689,16 +693,19 @@ export const repairSceneHierarchy = (scene) => {
     }
   }
   for (const node of Object.values(nodes)) {
-    if (node.kind !== 'object') continue;
-    if (node.maskFor
-      && (!nodes[node.maskFor] || node.maskFor === node.id
-        || nodes[node.maskFor].kind === 'reference')) {
+    if (node.kind === 'reference') continue;
+    // A modifier (object or group) cannot target itself, a
+    // reference plane, a missing node, or its own descendant
+    // (the target would be part of its own volume).
+    const invalidTarget = (targetId) => !nodes[targetId]
+      || targetId === node.id
+      || nodes[targetId].kind === 'reference'
+      || descendantsOf(scene, node.id).includes(targetId);
+    if (node.maskFor && invalidTarget(node.maskFor)) {
       report.danglingMasksCleared.push(node.id);
       node.maskFor = null;
     }
-    if (node.intersectFor
-      && (!nodes[node.intersectFor] || node.intersectFor === node.id
-        || nodes[node.intersectFor].kind === 'reference')) {
+    if (node.intersectFor && invalidTarget(node.intersectFor)) {
       report.danglingIntersectionsCleared.push(node.id);
       node.intersectFor = null;
     }
@@ -784,13 +791,22 @@ export const activeVertexObjectIds = (scene, selection) => {
 
 
 // --- Masks and Intersections --------------------------------------------------
-// An object with maskFor set is a mask: Rendered panes draw its target
-// minus the mask's volume and don't draw the mask itself. An object
-// with intersectFor set is an Intersection volume (the anti-mask):
-// Rendered panes draw only the part of its target inside the volume
-// and don't draw the volume itself. Either targets one object or
-// group (group = every object inside it); several may target the
-// same node, and both kinds may apply at once ((target ∩ I…) − M…).
+// A node (object OR group) with maskFor set is a mask: Rendered
+// panes draw its target minus the mask's volume and don't draw the
+// mask itself. A node with intersectFor set is an Intersection
+// volume (the anti-mask): Rendered panes draw only the part of its
+// target inside the volume and don't draw the volume itself.
+// Either targets one object or group (group target = every object
+// inside it); several may target the same node, and both kinds may
+// apply at once ((target ∩ I…) − M…).
+//
+// A GROUP modifier's volume is the union of its descendant objects
+// (nested groups included, reference planes ignored): a mask group
+// subtracts every descendant volume; an Intersection group keeps
+// the part of the target inside ANY descendant volume. The
+// assignment lives on the group, so adding/removing/moving children
+// updates the volume live. A descendant with its own assignment is
+// its own modifier and is excluded from the ancestor group's volume.
 
 export const ancestorsOf = (scene, id) => {
   const ancestors = [];
@@ -804,33 +820,105 @@ export const ancestorsOf = (scene, id) => {
   return ancestors;
 };
 
-// Mask object ids whose cut applies to object `id` (targeted directly
-// or via an ancestor group; an object never masks itself, e.g. when
-// the mask sits inside the group it targets).
-export const masksApplyingTo = (scene, id) => Object.values(scene.nodes)
-  .filter((node) => node.kind === 'object' && node.maskFor && node.id !== id
-    && (node.maskFor === id || ancestorsOf(scene, id).includes(node.maskFor)))
-  .map((node) => node.id);
-
-export const isMask = (scene, id) => {
+// A node's own boolean assignment: { kind:'mask'|'intersection',
+// targetId } or null. Reference planes never carry one; a dangling
+// target (deleted, or the node itself) is no assignment.
+export const ownBooleanAssignment = (scene, id) => {
   const node = scene.nodes[id];
-  return node?.kind === 'object' && Boolean(node.maskFor)
-    && Boolean(scene.nodes[node.maskFor]);
+  if (!node || node.kind === 'reference') return null;
+  if (node.maskFor && node.maskFor !== id && scene.nodes[node.maskFor]
+    && scene.nodes[node.maskFor].kind !== 'reference') {
+    return { kind: 'mask', targetId: node.maskFor };
+  }
+  if (node.intersectFor && node.intersectFor !== id
+    && scene.nodes[node.intersectFor]
+    && scene.nodes[node.intersectFor].kind !== 'reference') {
+    return { kind: 'intersection', targetId: node.intersectFor };
+  }
+  return null;
 };
 
-// Intersection volume ids whose keep-inside applies to object `id`
-// (targeted directly or via an ancestor group; never itself).
-export const intersectionsApplyingTo = (scene, id) => Object.values(scene.nodes)
-  .filter((node) => node.kind === 'object' && node.intersectFor && node.id !== id
-    && (node.intersectFor === id
-      || ancestorsOf(scene, id).includes(node.intersectFor)))
-  .map((node) => node.id);
-
-export const isIntersection = (scene, id) => {
-  const node = scene.nodes[id];
-  return node?.kind === 'object' && Boolean(node.intersectFor)
-    && Boolean(scene.nodes[node.intersectFor]);
+// The assignment governing node `id`: its own, else the nearest
+// ancestor group's (a child of a mask/Intersection group is part
+// of that volume). Returns { kind, targetId, modifierId } —
+// modifierId is the node carrying the assignment — or null.
+export const booleanAssignmentFor = (scene, id) => {
+  for (const candidate of [id, ...ancestorsOf(scene, id)]) {
+    const assignment = ownBooleanAssignment(scene, candidate);
+    if (assignment) return { ...assignment, modifierId: candidate };
+  }
+  return null;
 };
+
+// Object ids making up modifier node `id`'s volume: itself for an
+// object; every descendant object for a group, skipping subtrees
+// that carry their own assignment (they are separate modifiers).
+export const modifierVolumeObjectIds = (scene, id) => {
+  const node = scene.nodes[id];
+  if (!node) return [];
+  if (node.kind === 'object') return [id];
+  if (node.kind !== 'group') return [];
+  const out = [];
+  const walk = (groupId) => {
+    for (const childId of scene.nodes[groupId]?.children ?? []) {
+      const child = scene.nodes[childId];
+      if (!child || ownBooleanAssignment(scene, childId)) continue;
+      if (child.kind === 'object') out.push(childId);
+      else if (child.kind === 'group') walk(childId);
+    }
+  };
+  walk(id);
+  return out;
+};
+
+// Modifier nodes (objects or groups) of `kind` whose assignment
+// applies to object `id`: targeted directly or via an ancestor
+// group of the target. A modifier never applies to its own volume
+// objects (e.g. a mask inside the group it targets cuts its
+// siblings, not itself).
+const modifiersApplyingTo = (scene, id, kind) => {
+  const targetChain = [id, ...ancestorsOf(scene, id)];
+  return Object.values(scene.nodes).filter((node) => {
+    const assignment = ownBooleanAssignment(scene, node.id);
+    return assignment?.kind === kind
+      && targetChain.includes(assignment.targetId)
+      && !modifierVolumeObjectIds(scene, node.id).includes(id);
+  });
+};
+
+// Mask VOLUME object ids whose cut applies to object `id` (a mask
+// group expands to its descendant objects).
+export const masksApplyingTo = (scene, id) => modifiersApplyingTo(scene, id, 'mask')
+  .flatMap((node) => modifierVolumeObjectIds(scene, node.id))
+  .filter((volumeId) => volumeId !== id);
+
+// True when node `id` is a mask or part of a mask group's volume.
+export const isMask = (scene, id) => (
+  booleanAssignmentFor(scene, id)?.kind === 'mask'
+);
+
+// Intersection VOLUME object ids applying to object `id`, flattened
+// (pickability/isolation checks); intersectionSetsApplyingTo keeps
+// each modifier's volumes together — one set per modifier node,
+// because a group volume is a union while separate Intersection
+// modifiers narrow (target ∩ A ∩ B).
+export const intersectionsApplyingTo = (scene, id) => (
+  modifiersApplyingTo(scene, id, 'intersection')
+    .flatMap((node) => modifierVolumeObjectIds(scene, node.id))
+    .filter((volumeId) => volumeId !== id)
+);
+
+export const intersectionSetsApplyingTo = (scene, id) => (
+  modifiersApplyingTo(scene, id, 'intersection')
+    .map((node) => modifierVolumeObjectIds(scene, node.id)
+      .filter((volumeId) => volumeId !== id))
+    .filter((set) => set.length)
+);
+
+// True when node `id` is an Intersection volume or part of one.
+export const isIntersection = (scene, id) => (
+  booleanAssignmentFor(scene, id)?.kind === 'intersection'
+);
 
 // Either boolean modifier (mask or Intersection volume): hidden in
 // Rendered panes, ghosted in Solids/Wireframe, not a solid itself.
@@ -838,20 +926,19 @@ export const isBooleanModifier = (scene, id) => (
   isMask(scene, id) || isIntersection(scene, id)
 );
 
-// The target a boolean modifier points at, or null.
-export const booleanModifierTarget = (scene, id) => {
-  const node = scene.nodes[id];
-  if (node?.kind !== 'object') return null;
-  return node.maskFor ?? node.intersectFor ?? null;
-};
+// The target a boolean modifier points at, or null (inherited from
+// an ancestor modifier group for its volume objects).
+export const booleanModifierTarget = (scene, id) => (
+  booleanAssignmentFor(scene, id)?.targetId ?? null
+);
 
 // Clear mask/Intersection assignments pointing at any of `ids`
 // (target deleted or group dissolved): those modifiers become
-// ordinary objects again.
+// ordinary nodes again.
 export const clearMasksPointingAt = (scene, ids) => {
   const gone = new Set(ids);
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind !== 'object') continue;
+    if (node.kind === 'reference') continue;
     if (node.maskFor && gone.has(node.maskFor)) node.maskFor = null;
     if (node.intersectFor && gone.has(node.intersectFor)) {
       node.intersectFor = null;
@@ -1865,6 +1952,8 @@ export const groupNodes = (scene, ids) => {
     children: [...unique],
     position: [...centroid],
     rotationDeg: [0, 0, 0],
+    maskFor: null,
+    intersectFor: null,
     visibility: 'on',
     visible: true,
   };
@@ -1905,7 +1994,12 @@ export const groupNodes = (scene, ids) => {
 
 // Dissolve a group; its children take its place in the same parent
 // (or the root), in order, with world transforms kept. Ungrouping
-// an inner group therefore leaves the outer group intact.
+// an inner group therefore leaves the outer group intact. A mask
+// group's assignment transfers to its direct children (each keeps
+// cutting the target — same total volume); an Intersection group's
+// transfers only to a single child, since several children each
+// intersecting would narrow (∩A∩B) instead of keeping the union —
+// otherwise the assignment dissolves with the group.
 export const ungroupNode = (scene, groupId) => {
   repairSceneHierarchy(scene);
   const group = scene.nodes[groupId];
@@ -1913,7 +2007,21 @@ export const ungroupNode = (scene, groupId) => {
   const children = [...(group.children ?? [])]
     .filter((id) => scene.nodes[id]);
   const worldMatrices = new Map(children.map((id) => [id, worldMatrix(scene, id)]));
+  const assignment = ownBooleanAssignment(scene, groupId);
   clearMasksPointingAt(scene, [groupId]);
+  if (assignment && assignment.targetId !== groupId) {
+    const inheritors = assignment.kind === 'mask'
+      ? children.filter((id) => scene.nodes[id].kind !== 'reference'
+        && !ownBooleanAssignment(scene, id))
+      : (children.length === 1
+        && scene.nodes[children[0]].kind !== 'reference'
+        && !ownBooleanAssignment(scene, children[0])
+        ? children : []);
+    for (const id of inheritors) {
+      if (assignment.kind === 'mask') scene.nodes[id].maskFor = assignment.targetId;
+      else scene.nodes[id].intersectFor = assignment.targetId;
+    }
+  }
   const parentId = parentOf(scene, groupId);
   const siblings = parentId ? scene.nodes[parentId].children : scene.roots;
   const index = siblings.indexOf(groupId);
@@ -2095,7 +2203,7 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
   // target was copied too, it modifies the copy instead.
   for (const newId of copiedIds.values()) {
     const copy = scene.nodes[newId];
-    if (copy.kind !== 'object') continue;
+    if (copy.kind === 'reference') continue;
     if (copy.maskFor && copiedIds.has(copy.maskFor)) {
       copy.maskFor = copiedIds.get(copy.maskFor);
     }
@@ -2278,15 +2386,27 @@ const cleanSolidMesh = (mesh) => {
   return welded;
 };
 
-// Shared core: bake modifier `maskIds` (mode 'mask' subtracts,
-// mode 'intersection' keeps only the inside) into every object
-// under `targetId` (the object itself, or each descendant object
-// of a group; the modifiers themselves are never targets). Returns
-// a summary, or null when there is nothing valid to bake.
-const bakeMasksInto = (scene, maskIds, targetId, mode = 'mask') => {
+// Shared core: bake modifier nodes `modifierIds` (objects or
+// groups; mode 'mask' subtracts, mode 'intersection' keeps only
+// the inside) into every object under `targetId` (the object
+// itself, or each descendant object of a group; modifier volume
+// objects themselves are never targets). A group modifier expands
+// to its descendant volumes: masks subtract each, an Intersection
+// group keeps the inside of their union (one set per modifier).
+// Returns a summary, or null when there is nothing valid to bake.
+const bakeMasksInto = (scene, modifierIds, targetId, mode = 'mask') => {
   const target = scene.nodes[targetId];
-  const masks = maskIds.filter((id) => scene.nodes[id]?.kind === 'object');
-  if (!target || target.kind === 'reference' || !masks.length) return null;
+  const modifiers = (modifierIds ?? []).filter((id) => {
+    const assignment = ownBooleanAssignment(scene, id);
+    return assignment && assignment.kind === mode
+      && assignment.targetId === targetId;
+  });
+  if (!target || target.kind === 'reference' || !modifiers.length) return null;
+  const volumeSets = modifiers
+    .map((id) => modifierVolumeObjectIds(scene, id))
+    .filter((set) => set.length);
+  const masks = volumeSets.flat();
+  if (!masks.length) return null;
   const maskSet = new Set(masks);
   const targetObjectIds = (target.kind === 'object'
     ? [targetId]
@@ -2304,13 +2424,17 @@ const bakeMasksInto = (scene, maskIds, targetId, mode = 'mask') => {
       madeSingleUser.push(scene.nodes[id].name);
     }
   }
-  // Masks get the same shell cleaning as targets: a joined,
-  // self-overlapping mask volume must subtract as the solid it
-  // looks like, not as winding-parity soup.
-  const maskWorldMeshes = masks.map((id) => {
+  // Volumes get the same shell cleaning as targets: a joined,
+  // self-overlapping volume must act as the solid it looks like,
+  // not as winding-parity soup. Intersection sets stay grouped
+  // (union within a modifier, narrowing across modifiers).
+  const worldMeshOf = (id) => {
     const world = meshInWorld(scene, id);
     return cleanSolidMesh(world) ?? world;
-  });
+  };
+  const maskWorldMeshes = masks.map(worldMeshOf);
+  const intersectionWorldSets = volumeSets
+    .map((set) => set.map(worldMeshOf));
 
   // Compute every cut before mutating, so deleting a swallowed
   // target (or a mask inside the target group) can't disturb the
@@ -2328,7 +2452,7 @@ const bakeMasksInto = (scene, maskIds, targetId, mode = 'mask') => {
     const effective = cleaned ?? world;
     const originalVolume = Math.abs(signedVolume(effective));
     const result = mode === 'intersection'
-      ? intersectMeshes(effective, maskWorldMeshes)
+      ? intersectMeshes(effective, intersectionWorldSets)
       : subtractMeshes(effective, maskWorldMeshes);
     const tolerance = Math.max(1e-9, originalVolume * 1e-7);
     let outcome = 'baked';
@@ -2366,12 +2490,13 @@ const bakeMasksInto = (scene, maskIds, targetId, mode = 'mask') => {
       bakedIds.push(plan.id);
     }
   }
-  // Swallowed targets go first (this also clears mask assignments
-  // pointing at them), then the baked masks themselves.
+  // Swallowed targets go first (this also clears assignments
+  // pointing at them), then the baked modifier nodes themselves
+  // (a group modifier goes with its whole subtree).
   for (const id of swallowedIds) {
     if (scene.nodes[id]) deleteNode(scene, id);
   }
-  const removedMaskIds = masks.filter((id) => scene.nodes[id]);
+  const removedMaskIds = modifiers.filter((id) => scene.nodes[id]);
   for (const id of removedMaskIds) deleteNode(scene, id);
 
   const outcome = bakedIds.length
@@ -2394,10 +2519,15 @@ const bakeMasksInto = (scene, maskIds, targetId, mode = 'mask') => {
   };
 };
 
-// Bake one mask into its target. Null when `maskId` isn't a mask.
+// Bake one mask (object, group, or a volume object inside a mask
+// group — the governing modifier bakes) into its target. Null
+// when `maskId` isn't part of a mask.
 export const bakeMask = (scene, maskId) => {
-  if (!isMask(scene, maskId)) return null;
-  return bakeMasksInto(scene, [maskId], scene.nodes[maskId].maskFor);
+  const assignment = booleanAssignmentFor(scene, maskId);
+  if (assignment?.kind !== 'mask') return null;
+  return bakeMasksInto(
+    scene, [assignment.modifierId], assignment.targetId,
+  );
 };
 
 // Bake every mask directly targeting `targetId` (object or group)
@@ -2405,29 +2535,34 @@ export const bakeMask = (scene, maskId) => {
 // they also cut siblings outside this target. Null when none apply.
 export const bakeAllMasks = (scene, targetId) => {
   const maskIds = Object.values(scene.nodes)
-    .filter((node) => node.kind === 'object' && node.maskFor === targetId)
+    .filter((node) => node.kind !== 'reference'
+      && node.maskFor === targetId)
     .map((node) => node.id);
   if (!maskIds.length) return null;
   return bakeMasksInto(scene, maskIds, targetId);
 };
 
-// Bake one Intersection volume into its target: the target keeps
+// Bake one Intersection volume (object, group, or a volume object
+// inside an Intersection group) into its target: the target keeps
 // only the part inside the volume, permanently. Null when
-// `intersectionId` isn't an Intersection volume.
+// `intersectionId` isn't part of an Intersection volume.
 export const bakeIntersection = (scene, intersectionId) => {
-  if (!isIntersection(scene, intersectionId)) return null;
+  const assignment = booleanAssignmentFor(scene, intersectionId);
+  if (assignment?.kind !== 'intersection') return null;
   return bakeMasksInto(
-    scene, [intersectionId], scene.nodes[intersectionId].intersectFor,
+    scene, [assignment.modifierId], assignment.targetId,
     'intersection',
   );
 };
 
 // Bake every Intersection volume directly targeting `targetId` at
-// once (target ∩ A ∩ B …). Ancestor-group volumes excluded, like
-// bakeAllMasks. Null when none apply.
+// once (target ∩ A ∩ B …; a group volume keeps its union).
+// Ancestor-group volumes excluded, like bakeAllMasks. Null when
+// none apply.
 export const bakeAllIntersections = (scene, targetId) => {
   const ids = Object.values(scene.nodes)
-    .filter((node) => node.kind === 'object' && node.intersectFor === targetId)
+    .filter((node) => node.kind !== 'reference'
+      && node.intersectFor === targetId)
     .map((node) => node.id);
   if (!ids.length) return null;
   return bakeMasksInto(scene, ids, targetId, 'intersection');
@@ -2536,7 +2671,7 @@ const absorbObjects = (scene, ids, objectIds, summary) => {
   // External modifiers that pointed at absorbed geometry now point
   // at the kept object, which contains that geometry.
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind !== 'object' || node.id === keepId) continue;
+    if (node.kind === 'reference' || node.id === keepId) continue;
     if (node.maskFor && goneTargets.has(node.maskFor)) {
       node.maskFor = keepId;
       summary.retargetedMaskIds.push(node.id);
@@ -3339,10 +3474,13 @@ export const cleaveObjects = (scene, ids, plane) => {
   const clearedMaskIds = [];
   const clearedIntersectionIds = [];
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind !== 'object') continue;
+    if (node.kind === 'reference') continue;
     // A mask whose target is being cleaved can't follow both
     // halves; a cleaved mask keeps its target unless that target
     // is also being cleaved (same problem from the other side).
+    // Group modifiers follow the same rules; cleaving a volume
+    // object inside a modifier group needs no clearing — the
+    // halves stay in the group and its union volume is unchanged.
     if (node.maskFor && cleavedIds.has(node.maskFor)) {
       node.maskFor = null;
       clearedMaskIds.push(node.id);
@@ -3620,6 +3758,8 @@ const convertSpaceScene = (data) => {
     if (!entry || typeof entry !== 'object') continue;
     const id = claimId(entry.id);
     if (typeof entry.id === 'string') groupIdBySpaceId.set(entry.id, id);
+    const groupMaskTarget = entry.maskTarget ?? entry.maskFor;
+    const groupIntersectTarget = entry.intersectTarget ?? entry.intersectFor;
     scene.nodes[id] = {
       id,
       kind: 'group',
@@ -3627,6 +3767,10 @@ const convertSpaceScene = (data) => {
       children: [],
       position: vec3From(entry.position),
       rotationDeg: vec3From(entry.rotationDeg ?? entry.rotation),
+      maskFor: typeof groupMaskTarget === 'string'
+        ? groupMaskTarget : (groupMaskTarget?.id ?? null),
+      intersectFor: typeof groupIntersectTarget === 'string'
+        ? groupIntersectTarget : (groupIntersectTarget?.id ?? null),
       visibility: normalizeVisibility(entry.visibility, entry.visible),
       visible: normalizeVisibility(entry.visibility, entry.visible) !== 'off',
     };
@@ -3712,7 +3856,7 @@ const convertSpaceScene = (data) => {
 
   // Resolve modifier targets through the id maps (object or group).
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind !== 'object') continue;
+    if (node.kind === 'reference') continue;
     if (node.maskFor) {
       node.maskFor = objectIdBySpaceId.get(node.maskFor)
         ?? groupIdBySpaceId.get(node.maskFor)
@@ -3784,6 +3928,11 @@ const normalizeHierarchy = (scene) => {
     if (node.kind === 'group' && !Array.isArray(node.children)) {
       node.children = [];
     }
+    if (node.kind !== 'reference') {
+      node.maskFor = typeof node.maskFor === 'string' ? node.maskFor : null;
+      node.intersectFor = typeof node.intersectFor === 'string'
+        ? node.intersectFor : null;
+    }
     if (node.kind === 'object') {
       // A mesh-less object is a valid empty object (delete-all-faces
       // leaves one); junk mesh data normalizes to that, not a crash
@@ -3839,7 +3988,7 @@ export const deserializeSceneWithReport = (json) => {
   const repairReport = normalizeHierarchy(scene);
   for (const node of Object.values(scene.nodes)) {
     if (node.kind === 'reference') normalizeReference(node);
-    if (node.kind !== 'object') continue;
+    if (node.kind === 'reference') continue;
     // Space-export meshes can wind inward (its old wedge/pyramid/
     // cylinder primitives were inside-out), which flips lighting
     // normals and mask CSG inside/outside — reverse those to wind
@@ -3861,15 +4010,18 @@ export const deserializeSceneWithReport = (json) => {
         delete node.primitive;
       }
     }
-    // Modifiers target objects/groups only — never reference planes,
-    // and an object is never both a mask and an Intersection volume.
+    // Modifiers target objects/groups only — never reference
+    // planes or their own descendants, and a node is never both
+    // a mask and an Intersection volume.
     if (!node.maskFor || node.maskFor === node.id || !scene.nodes[node.maskFor]
-      || scene.nodes[node.maskFor].kind === 'reference') {
+      || scene.nodes[node.maskFor].kind === 'reference'
+      || descendantsOf(scene, node.id).includes(node.maskFor)) {
       node.maskFor = null;
     }
     if (!node.intersectFor || node.intersectFor === node.id
       || !scene.nodes[node.intersectFor]
       || scene.nodes[node.intersectFor].kind === 'reference'
+      || descendantsOf(scene, node.id).includes(node.intersectFor)
       || node.maskFor) {
       node.intersectFor = null;
     }

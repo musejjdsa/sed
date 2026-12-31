@@ -23,7 +23,8 @@ import * as THREE from 'three';
 import { edgesOf, faceNormal, triangulateFace, triangulatePolygon } from '../model/mesh-data.js';
 import {
   activeVertexObjectIds, booleanModifierTarget, descendantsOf,
-  frameBoundsWorld, intersectionsApplyingTo, isBooleanModifier,
+  frameBoundsWorld, intersectionSetsApplyingTo,
+  intersectionsApplyingTo, isBooleanModifier,
   isIntersection, masksApplyingTo, sceneBoundsWorld,
   selectionBoundsWorld, worldMatrix,
   worldPosition,
@@ -466,13 +467,16 @@ export class ThreeView {
   // mode changes don't recompute the CSG; moving anything changes
   // the key and recomputes live.
   buildMaskedObject(id, maskIds, selected, {
-    visibilityGhost = false, intersectionIds = [],
+    visibilityGhost = false, intersectionSets = [],
   } = {}) {
     const node = this.store.scene.nodes[id];
     const target = this.worldMesh(id);
     const masks = maskIds.map((maskId) => this.worldMesh(maskId));
-    const intersections = intersectionIds
-      .map((volumeId) => this.worldMesh(volumeId));
+    // One set per Intersection modifier: a group volume's
+    // descendant meshes form a union set, separate modifiers
+    // narrow (booleanMeshes array-entry semantics).
+    const intersections = intersectionSets
+      .map((set) => set.map((volumeId) => this.worldMesh(volumeId)));
     const key = JSON.stringify([target, intersections, masks]);
     let result = this.csgCache.get(key);
     if (!result) {
@@ -754,8 +758,11 @@ export class ThreeView {
         : effectiveVisibility(scene, id);
       const applyingMasks = masksApplyingTo(scene, id)
         .filter((maskId) => !isolated || isolated.has(maskId));
-      const applyingIntersections = intersectionsApplyingTo(scene, id)
-        .filter((volumeId) => !isolated || isolated.has(volumeId));
+      const applyingIntersections = intersectionSetsApplyingTo(scene, id)
+        .map((set) => set.filter(
+          (volumeId) => !isolated || isolated.has(volumeId),
+        ))
+        .filter((set) => set.length);
       if (node.kind === 'group') {
         node.children.forEach((child) => object.add(buildNode(child)));
       } else if (visibility === 'off') {
@@ -777,7 +784,7 @@ export class ThreeView {
           id, applyingMasks, this.store.isInSelection(id),
           {
             visibilityGhost: visibility === 'ghost',
-            intersectionIds: applyingIntersections,
+            intersectionSets: applyingIntersections,
           },
         ));
       } else if (visibility === 'on'
