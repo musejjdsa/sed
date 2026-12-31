@@ -167,13 +167,15 @@ test('layout persists unitSystem, junk defaults to metric', () => {
     'metric');
 });
 
-test('walkthrough eye label follows the system', () => {
-  assert.equal(walkScaleLabel(1), 'Player 1x (eye 1.7m)');
-  assert.equal(walkScaleLabel(0.1), 'Player 1/10 (eye 0.17m)');
+test('walkthrough height/eye label follows the system', () => {
+  assert.equal(walkScaleLabel(1),
+    'Player 1x · height 1.8m (eye 1.7m)');
+  assert.equal(walkScaleLabel(0.1),
+    'Player 1/10 · height 0.18m (eye 0.17m)');
   assert.equal(walkScaleLabel(1, 'imperial'),
-    `Player 1x (eye 5' 6 15/16")`);
+    `Player 1x · height 5' 10 7/8" (eye 5' 6 15/16")`);
   assert.equal(walkScaleLabel(0.1, 'imperial'),
-    `Player 1/10 (eye 6 11/16")`);
+    `Player 1/10 · height 7 3/32" (eye 6 11/16")`);
 });
 
 test('tool options lengths carry the system, values stay metres', () => {

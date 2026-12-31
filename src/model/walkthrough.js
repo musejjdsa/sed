@@ -47,6 +47,14 @@ export const WALK_JUMP_SPEED = 7;
 export const DEFAULT_WALK_SCALE = 1;
 export const MIN_WALK_SCALE = 0.001;
 export const MAX_WALK_SCALE = 100;
+// The standard player Reset returns to: 1.8m tall, eye at 1.7m.
+// A custom height is just another way to name the scale
+// (height / 1.8m), so presets, the numeric scale and the height
+// field can never disagree.
+export const DEFAULT_WALK_HEIGHT = WALK_HEIGHT;
+export const DEFAULT_WALK_EYE_HEIGHT = WALK_EYE_HEIGHT;
+export const MIN_WALK_HEIGHT = WALK_HEIGHT * MIN_WALK_SCALE;
+export const MAX_WALK_HEIGHT = WALK_HEIGHT * MAX_WALK_SCALE;
 // HUD/settings presets: architectural model scales plus larger
 // players for miniature scenes. [ / ] step through these.
 export const WALK_SCALE_PRESETS = Object.freeze([
@@ -68,6 +76,25 @@ export const normalizeWalkScale = (value) => (
   typeof value === 'number' && Number.isFinite(value) && value > 0
     ? clamp(value, MIN_WALK_SCALE, MAX_WALK_SCALE)
     : DEFAULT_WALK_SCALE
+);
+
+// Custom player height in metres, clamped to the same range the
+// scale allows. Junk/non-positive means the standard height.
+export const normalizeWalkHeight = (value) => (
+  typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? clamp(value, MIN_WALK_HEIGHT, MAX_WALK_HEIGHT)
+    : DEFAULT_WALK_HEIGHT
+);
+
+// Height <-> scale: the one conversion both directions use, so
+// setting a height, picking a preset and typing a scale all land
+// on the same player.
+export const walkHeightForScale = (scale) => (
+  WALK_HEIGHT * normalizeWalkScale(scale)
+);
+
+export const walkScaleForHeight = (height) => (
+  normalizeWalkHeight(height) / WALK_HEIGHT
 );
 
 // Every player dimension/rate at `scale`, proportional to the
@@ -105,14 +132,17 @@ export const formatWalkScale = (scale) => {
   return `${trimNumber(playerScale)}x`;
 };
 
-// Eye height reads in the current unit system (1.7m metric,
-// 5' 6 15/16" imperial); scale itself is unitless.
+// Height and eye height read in the current unit system
+// (1.8m / 1.7m metric, ft/in imperial); scale itself is
+// unitless. Naming the height keeps a custom height visible in
+// the HUD, not just its derived scale.
 export const walkScaleLabel = (scale, unitSystem = 'metric') => {
   const dims = walkDimensions(scale);
-  const eye = unitSystem === 'imperial'
-    ? formatLength(dims.eyeHeight, unitSystem)
-    : `${trimNumber(dims.eyeHeight)}m`;
-  return `Player ${formatWalkScale(dims.scale)} (eye ${eye})`;
+  const length = (value) => (unitSystem === 'imperial'
+    ? formatLength(value, unitSystem)
+    : `${trimNumber(value)}m`);
+  return `Player ${formatWalkScale(dims.scale)} · `
+    + `height ${length(dims.height)} (eye ${length(dims.eyeHeight)})`;
 };
 
 // Next preset in `direction` (+1 larger, -1 smaller). From an

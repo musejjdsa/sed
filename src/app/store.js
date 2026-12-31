@@ -56,7 +56,9 @@ import {
   planDistributeInView,
 } from '../model/align.js';
 import { normalizePivot } from '../model/pivot.js';
-import { normalizeWalkScale } from '../model/walkthrough.js';
+import {
+  DEFAULT_WALK_SCALE, normalizeWalkScale, walkScaleForHeight,
+} from '../model/walkthrough.js';
 import {
   addCreatedToIsolation, createIsolation, isolatedNodeIds,
 } from '../model/isolation.js';
@@ -358,6 +360,21 @@ export class Store extends EventTarget {
     if (value === this.walkScale) return;
     this.walkScale = value;
     this.emit('walkthrough');
+  }
+
+  // Custom player height (metres, already unit-converted by the
+  // caller): sets the effective scale, so presets, the numeric
+  // scale, the HUD and layout persistence all follow. Invalid
+  // heights are ignored rather than resetting the player.
+  setWalkHeight(height) {
+    if (typeof height !== 'number'
+      || !Number.isFinite(height) || height <= 0) return;
+    this.setWalkScale(walkScaleForHeight(height));
+  }
+
+  // Back to the standard player: scale 1, 1.8m tall, eye 1.7m.
+  resetWalkHeight() {
+    this.setWalkScale(DEFAULT_WALK_SCALE);
   }
 
   setUnitSystem(system) {

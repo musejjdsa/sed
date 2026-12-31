@@ -14,11 +14,14 @@ import {
   createScene, addBox, addReference, groupNodes,
 } from '../src/model/scene-model.js';
 import {
-  WALK_EYE_HEIGHT, WALK_RADIUS, applyWalkLook, chooseWalkSpawn,
-  collectWalkTriangles, createWalkthrough, formatWalkScale,
-  normalizeWalkScale, setWalkFly, setWalkScale, stepWalkScalePreset,
-  stepWalkthrough, walkDimensions, walkEyePosition,
-  walkLookDirection, walkScaleLabel, walkSupportY,
+  DEFAULT_WALK_EYE_HEIGHT, DEFAULT_WALK_HEIGHT, MAX_WALK_HEIGHT,
+  MIN_WALK_HEIGHT, WALK_EYE_HEIGHT, WALK_RADIUS, applyWalkLook,
+  chooseWalkSpawn, collectWalkTriangles, createWalkthrough,
+  formatWalkScale, normalizeWalkHeight, normalizeWalkScale,
+  setWalkFly, setWalkScale, stepWalkScalePreset, stepWalkthrough,
+  walkDimensions, walkEyePosition, walkHeightForScale,
+  walkLookDirection, walkScaleForHeight, walkScaleLabel,
+  walkSupportY,
 } from '../src/model/walkthrough.js';
 import { normalizeLayout } from '../src/view/layout.js';
 import {
@@ -303,7 +306,8 @@ test('player scale: labels and preset stepping', () => {
   assert.equal(formatWalkScale(0.01), '1/100');
   assert.equal(formatWalkScale(0.3), '0.3x');
   assert.equal(formatWalkScale(2), '2x');
-  assert.equal(walkScaleLabel(0.1), 'Player 1/10 (eye 0.17m)');
+  assert.equal(walkScaleLabel(0.1),
+    'Player 1/10 · height 0.18m (eye 0.17m)');
   assert.equal(stepWalkScalePreset(1, -1), 0.5);
   assert.equal(stepWalkScalePreset(0.5, -1), 0.25);
   assert.equal(stepWalkScalePreset(0.1, 1), 0.25);
@@ -389,6 +393,65 @@ test('player scale: store + layout persist, junk defaults to 1', () => {
   assert.equal(normalizeLayout({ walkScale: 'tiny' }, views).walkScale, 1);
 });
 
+test('player height: custom height is scale by another name', () => {
+  // Standard player: 1.8m tall, eye 1.7m, scale 1.
+  assert.equal(DEFAULT_WALK_HEIGHT, 1.8);
+  assert.equal(DEFAULT_WALK_EYE_HEIGHT, 1.7);
+  assert.equal(walkHeightForScale(1), 1.8);
+  assert.equal(walkScaleForHeight(1.8), 1);
+  // Presets name a height; a height names a scale.
+  assert.ok(near(walkHeightForScale(0.1), 0.18));
+  assert.ok(near(walkScaleForHeight(0.18), 0.1));
+  assert.ok(near(walkScaleForHeight(1.65), 1.65 / 1.8));
+  const dims = walkDimensions(walkScaleForHeight(1.65));
+  assert.ok(near(dims.height, 1.65));
+  assert.ok(near(dims.eyeHeight, 1.7 * 1.65 / 1.8));
+  // Junk/non-positive = standard height; extremes clamp to the
+  // same range the scale allows.
+  assert.equal(normalizeWalkHeight(null), 1.8);
+  assert.equal(normalizeWalkHeight(0), 1.8);
+  assert.equal(normalizeWalkHeight(-1), 1.8);
+  assert.equal(normalizeWalkHeight('1.65'), 1.8);
+  assert.equal(normalizeWalkHeight(1e9), MAX_WALK_HEIGHT);
+  assert.equal(normalizeWalkHeight(1e-9), MIN_WALK_HEIGHT);
+  assert.equal(walkScaleForHeight(1e9), 100);
+  assert.equal(walkScaleForHeight(1e-9), 0.001);
+});
+
+test('player height: store sets scale, reset restores standard', () => {
+  const store = new Store();
+  const events = [];
+  store.addEventListener('change', ({ detail }) => events.push(detail.kind));
+  store.setWalkHeight(1.65);
+  assert.ok(near(store.walkScale, 1.65 / 1.8));
+  assert.ok(near(walkDimensions(store.walkScale).height, 1.65));
+  // Invalid heights are ignored, not a silent reset.
+  store.setWalkHeight(0);
+  store.setWalkHeight(-2);
+  store.setWalkHeight(Number.NaN);
+  store.setWalkHeight('1.8');
+  assert.ok(near(store.walkScale, 1.65 / 1.8));
+  // A preset after a custom height wins, height follows.
+  store.setWalkScale(0.1);
+  assert.ok(near(walkHeightForScale(store.walkScale), 0.18));
+  store.resetWalkHeight();
+  assert.equal(store.walkScale, 1);
+  assert.equal(walkDimensions(store.walkScale).height, 1.8);
+  assert.equal(walkDimensions(store.walkScale).eyeHeight, 1.7);
+  // Reset at the default is a no-op (no extra event).
+  const count = events.length;
+  store.resetWalkHeight();
+  assert.equal(events.length, count);
+  assert.ok(events.every((kind) => kind === 'walkthrough'));
+  // Custom height persists through the layout as its scale.
+  store.setWalkHeight(0.18);
+  const views = ['front', 'right', 'rear', 'left', 'top', 'perspective'];
+  assert.ok(near(
+    normalizeLayout({ walkScale: store.walkScale }, views).walkScale,
+    0.1,
+  ));
+});
+
 test('player scale: dedicated Walkthrough preferences section', () => {
   assert.ok(PREFERENCE_CATEGORIES.some(
     (category) => category.id === 'walkthrough'
@@ -400,6 +463,15 @@ test('player scale: dedicated Walkthrough preferences section', () => {
   assert.match(dialog, /data-walk-scale/);
   assert.match(dialog, /Player scale/);
   assert.match(dialog, /setWalkScale/);
+  // Custom height: unit-aware length field + reset to default.
+  assert.match(dialog, /Player height/);
+  assert.match(dialog, /data-walk-height/);
+  assert.match(dialog, /unit="m"/);
+  assert.match(dialog, /parseLengthToMetres/);
+  assert.match(dialog, /setWalkHeight/);
+  assert.match(dialog, /data-walk-height-reset/);
+  assert.match(dialog, /Reset to Default/);
+  assert.match(dialog, /resetWalkHeight/);
   const app = source('../src/components/modeler-app.js');
   assert.match(app, /data-walkthrough-scale/);
   assert.match(app, /BracketLeft/);
