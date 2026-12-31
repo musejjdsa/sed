@@ -365,3 +365,21 @@ the rest in the order proposed.
   perspective/zoom behave alike; drag math keeps the true
   centroid, picking follows the drawn handles. Tests in
   tests/gizmo.test.js.~~
+
+## Imperial units — done in v1.60.0
+- ~~All Preferences > General > Units: Metric / Imperial,
+  persisted with the layout, switchable while designing.
+  Facade only — scene JSON/autosave/GLB stay metres, switching
+  never changes the model. Metric: bare metres, plain number =
+  metres. Imperial: ft/in display with fractions to 1/32"
+  (`5' 9 1/2"`), plain number = feet. Explicit suffixes
+  (m/cm/mm/ft/in, ft+in combos) parse identically in both.~~
+- ~~Applied across inspector position/dimensions/pivot,
+  reference width/height, grid cell (options bar + settings
+  form/popover), tool-options extrude/inset, status readouts
+  (drag deltas/positions, extrude/inset/face-arrow, union
+  volume ft³), Walkthrough HUD + preferences eye/height/step/
+  speed. Length-field arrow/wheel/scrub increments follow the
+  system (1m/1ft, 0.1m/1in, 0.01m/1/16in). Pure model in
+  units.js; tests in tests/units.test.js (round-trip within
+  1/64", fractions, plain-number interpretation).~~

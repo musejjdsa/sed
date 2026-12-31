@@ -36,6 +36,7 @@ import {
   recordRecentCommand,
 } from './command-palette-model.js';
 import { statusHintFor } from './status-hint-model.js';
+import { formatLengthVector } from '../model/units.js';
 import { isSceneEmpty } from './empty-state-model.js';
 import { RELEASE_URL, VERSION } from '../version.js';
 
@@ -166,6 +167,7 @@ export class ModelerApp extends HTMLElement {
     this.store.diagnosticSettings = this.layout.diagnosticSettings;
     this.store.pivot = this.layout.pivot;
     this.store.walkScale = this.layout.walkScale;
+    this.store.unitSystem = this.layout.unitSystem;
     if (autosave.status === 'ok' && autosave.repairSummary) {
       this.store.recordDiagnostic('Autosave restore', 'success',
         `hierarchy repaired: ${autosave.repairSummary}`);
@@ -615,12 +617,12 @@ export class ModelerApp extends HTMLElement {
     this.updateWalkCamera();
     pane.view.resize();
     this.store.setStatus(
-      `Walkthrough — ${walkScaleLabel(this.store.walkScale)}; `
+      `Walkthrough — ${walkScaleLabel(this.store.walkScale, this.store.unitSystem)}; `
       + 'WASD move, mouse look, Space jump, F fly, [ ] scale, Esc exit',
     );
     this.store.recordDiagnostic('Walkthrough', 'success',
-      `entered at (${spawn.position.map((v) => v.toFixed(2)).join(', ')}), `
-      + `${walkScaleLabel(this.store.walkScale)}, `
+      `entered at ${formatLengthVector(spawn.position, this.store.unitSystem)}, `
+      + `${walkScaleLabel(this.store.walkScale, this.store.unitSystem)}, `
       + `${triangles.length} collision triangle(s)`);
     this.requestWalkPointerLock();
     const loop = (time) => {
@@ -690,7 +692,7 @@ export class ModelerApp extends HTMLElement {
         ? 'WASD fly · Space/C up/down · Shift fast · F walk · [ ] scale · Esc exit'
         : 'WASD move · mouse look · Space jump · Shift sprint · F fly · [ ] scale · Esc exit';
     this.querySelector('[data-walkthrough-scale]').textContent =
-      walkScaleLabel(walk.state.scale);
+      walkScaleLabel(walk.state.scale, this.store.unitSystem);
     this.querySelector('[data-walkthrough-capture]').hidden = walk.locked;
     this.updateStatusHint();
   }
@@ -1177,11 +1179,20 @@ export class ModelerApp extends HTMLElement {
           this.updateWalkCamera();
           pane.view.requestRender();
           this.store.setStatus(
-            `Walkthrough — ${walkScaleLabel(this.store.walkScale)}`,
+            `Walkthrough — ${walkScaleLabel(this.store.walkScale, this.store.unitSystem)}`,
           );
         }
       }
       this.updateStatusHint();
+    } else if (kind === 'units') {
+      // Unit system persists with the layout; inspector, tool
+      // options and preferences re-render from the same event.
+      // Scene values are untouched (always metres internally).
+      if (this.layout.unitSystem !== this.store.unitSystem) {
+        this.layout.unitSystem = this.store.unitSystem;
+        this.saveLayout();
+      }
+      this.updateWalkHud();
     } else if (kind === 'status') {
       this.updateStatus(this.store.status);
     }

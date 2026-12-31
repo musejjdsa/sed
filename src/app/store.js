@@ -60,7 +60,10 @@ import { normalizeWalkScale } from '../model/walkthrough.js';
 import {
   addCreatedToIsolation, createIsolation, isolatedNodeIds,
 } from '../model/isolation.js';
-import { parseLengthToMetres, formatMetres } from '../model/units.js';
+import {
+  formatLength, formatLengthVector, formatVolume,
+  normalizeUnitSystem, parseLengthToMetres, unitSystemLabel,
+} from '../model/units.js';
 import {
   invert, transformDirection, transformPoint,
 } from '../model/mat4.js';
@@ -153,6 +156,10 @@ export class Store extends EventTarget {
     // 0.1 = 1/10-scale player for 1/10-scale buildings).
     // Persisted with the layout by modeler-app.
     this.walkScale = normalizeWalkScale(null);
+    // Length display/input system (All Preferences > General >
+    // Units): 'metric' | 'imperial'. Facade only — scene values
+    // stay metres; persisted with the layout by modeler-app.
+    this.unitSystem = normalizeUnitSystem(null);
     // Set by modeler-app: () => [perspective-camera descriptors]
     // for every Perspective pane, so ortho panes can draw their
     // position/frustum. Null in standalone/test use.
@@ -351,6 +358,22 @@ export class Store extends EventTarget {
     if (value === this.walkScale) return;
     this.walkScale = value;
     this.emit('walkthrough');
+  }
+
+  setUnitSystem(system) {
+    const value = normalizeUnitSystem(system);
+    if (value === this.unitSystem) return;
+    this.unitSystem = value;
+    this.emit('units');
+    this.setStatus(value === 'imperial'
+      ? `Units: ${unitSystemLabel(value)} — lengths in ft/in, plain numbers are feet`
+      : `Units: ${unitSystemLabel(value)} — lengths in metres`);
+  }
+
+  // Length readout in the current system, for status sentences.
+  lengthText(metres, options = {}) {
+    return formatLength(metres, this.unitSystem,
+      { withUnit: true, ...options });
   }
 
   setWalkthroughActive(active) {
@@ -781,10 +804,10 @@ export class Store extends EventTarget {
     }
     const changed = this.setPivot({ enabled: true, point: centroid });
     this.setStatus(
-      `Pivot set to selection centroid (${centroid.map((c) => c.toFixed(2)).join(', ')})`,
+      `Pivot set to selection centroid ${formatLengthVector(centroid, this.unitSystem)}`,
     );
     this.recordDiagnostic('Set pivot', 'success',
-      `pivot = selection centroid (${centroid.map((c) => c.toFixed(3)).join(', ')})`);
+      `pivot = selection centroid ${formatLengthVector(centroid, this.unitSystem)}`);
     return changed;
   }
 
@@ -854,7 +877,7 @@ export class Store extends EventTarget {
     );
     this.recordDiagnostic('Set origin to pivot', 'success',
       `re-origined ${parts.join(', ')} onto pivot `
-      + `(${this.pivot.point.map((c) => c.toFixed(3)).join(', ')}); `
+      + `${formatLengthVector(this.pivot.point, this.unitSystem)}; `
       + `${result.vertices} vertices rewritten; world unchanged`);
     return result;
   }
@@ -970,15 +993,14 @@ export class Store extends EventTarget {
       return plan;
     }
     this.mutate((scene) => applyAlignInView(scene, plan));
-    const deltaText = plan.delta
-      .map((component) => component.toFixed(3)).join(', ');
+    const deltaText = formatLengthVector(plan.delta, this.unitSystem);
     this.setStatus(
       `${label}: moved ${movingName} to ${referenceLabel} `
       + `(${viewLabel} view; references unmoved)`,
     );
     this.recordDiagnostic(label, 'success',
       `${movingName} -> ${referenceNames.join(', ')} in `
-      + `${viewLabel} view; delta (${deltaText}); depth untouched`);
+      + `${viewLabel} view; delta ${deltaText}; depth untouched`);
     return plan;
   }
 
@@ -1953,7 +1975,7 @@ export class Store extends EventTarget {
       this.recordDiagnostic('Boolean Union', 'failed', error.message);
       return null;
     }
-    const volume = (value) => `${Math.round(value * 1000) / 1000} m³`;
+    const volume = (value) => formatVolume(value, this.unitSystem);
     if (!result.changed) {
       this.setStatus(result.reason);
       this.recordDiagnostic('Boolean Union',
@@ -2355,10 +2377,10 @@ export class Store extends EventTarget {
       this.selectElements(caps);
       this.setStatus(
         `Extruded ${faces.length} face${faces.length === 1 ? '' : 's'} `
-        + `${this.extrudeDistance}m along the face normal`,
+        + `${this.lengthText(this.extrudeDistance)} along the face normal`,
       );
       this.recordDiagnostic('Extrude', 'success',
-        `${faces.length} face(s) by ${this.extrudeDistance}m`);
+        `${faces.length} face(s) by ${this.lengthText(this.extrudeDistance)}`);
     } catch (error) {
       this.setStatus(error.message);
       this.recordDiagnostic('Extrude', 'failed', error.message);
@@ -2527,7 +2549,7 @@ export class Store extends EventTarget {
     this.applyingFaceArrowPreview = false;
     this.setStatus(
       `Move face${drag.faces.length === 1 ? '' : 's'} `
-      + `${distance >= 0 ? '+' : ''}${distance.toFixed(3)}m `
+      + `${this.lengthText(distance, { signed: true })} `
       + 'along the normal — release commits, Escape cancels',
     );
     return true;
@@ -2555,10 +2577,10 @@ export class Store extends EventTarget {
     const count = drag.faces.length;
     this.setStatus(
       `Moved ${count} face${count === 1 ? '' : 's'} `
-      + `${distance >= 0 ? '+' : ''}${distance.toFixed(3)}m along the normal`,
+      + `${this.lengthText(distance, { signed: true })} along the normal`,
     );
     this.recordDiagnostic('Face arrow', 'success',
-      `translated ${count} face(s) by ${distance.toFixed(3)}m `
+      `translated ${count} face(s) by ${this.lengthText(distance)} `
       + 'along the normal (no new topology)');
     return { distance, faces: count, mode: drag.mode };
   }
@@ -2638,7 +2660,7 @@ export class Store extends EventTarget {
     this.setInsetAmount(amount);
     if (this.insetDistance >= maxAmount) {
       this.setStatus(
-        `Inset clamped to ${amount.toFixed(3)}m — face would collapse`,
+        `Inset clamped to ${this.lengthText(amount)} — face would collapse`,
       );
     }
     return true;
@@ -2673,7 +2695,7 @@ export class Store extends EventTarget {
     this.emit('inset');
     this.applyingInsetPreview = false;
     this.setStatus(
-      `Inset ${clamped.toFixed(3)}m — drag to adjust, click/Enter commits`,
+      `Inset ${this.lengthText(clamped)} — drag to adjust, click/Enter commits`,
     );
     return true;
   }
@@ -2705,10 +2727,10 @@ export class Store extends EventTarget {
       (sum, target) => sum + target.indices.length, 0,
     );
     this.setStatus(
-      `Inset ${count} face${count === 1 ? '' : 's'} by ${amount.toFixed(3)}m`,
+      `Inset ${count} face${count === 1 ? '' : 's'} by ${this.lengthText(amount)}`,
     );
     this.recordDiagnostic('Inset', 'success',
-      `${count} face(s) by ${amount.toFixed(3)}m`);
+      `${count} face(s) by ${this.lengthText(amount)}`);
     return { amount, faces: count };
   }
 
@@ -2733,7 +2755,7 @@ export class Store extends EventTarget {
       this.setInsetAmount(clamped);
       const result = this.commitInset();
       this.setStatus(
-        `Inset clamped to ${clamped.toFixed(3)}m — face would collapse`,
+        `Inset clamped to ${this.lengthText(clamped)} — face would collapse`,
       );
       return result;
     }
@@ -3136,8 +3158,10 @@ export class Store extends EventTarget {
         `${name} ${JSON.stringify(String(input))} — ${reason}`);
       return false;
     };
-    const metres = parseLengthToMetres(input);
-    if (metres === null) return refuse('not a length (try 2.5, 2.5m, 23.75ft)');
+    const metres = parseLengthToMetres(input, this.unitSystem);
+    if (metres === null) return refuse(this.unitSystem === 'imperial'
+        ? 'not a length (try 2.5, 2.5ft, 5\' 9 1/2")'
+        : 'not a length (try 2.5, 2.5m, 23.75ft)');
     if (metres <= 0) return refuse('size must be greater than zero');
     const targets = this.dimensionTargets();
     const dims = this.selectionDimensionsWorld();
@@ -3147,7 +3171,7 @@ export class Store extends EventTarget {
       return refuse(`current ${name.toLowerCase()} is 0 — nothing to scale`);
     }
     if (Math.abs(metres - current) < 1e-9) {
-      this.setStatus(`${name} already ${formatMetres(current)} m`);
+      this.setStatus(`${name} already ${this.lengthText(current)}`);
       return true;
     }
     const factor = metres / current;
@@ -3155,11 +3179,11 @@ export class Store extends EventTarget {
       scene, targets, dims.centre, axis, factor,
     ));
     const shown = typeof input === 'string' && /[a-z'"]/i.test(input)
-      ? `${formatMetres(metres)} m (${input.trim()})`
-      : `${formatMetres(metres)} m`;
+      ? `${this.lengthText(metres)} (${input.trim()})`
+      : this.lengthText(metres);
     this.setStatus(`${name} set to ${shown}`);
     this.recordDiagnostic('Set dimension', 'success',
-      `${name} ${formatMetres(current)} m -> ${shown}, `
+      `${name} ${this.lengthText(current)} -> ${shown}, `
       + 'anchored at bbox centre');
     return true;
   }
@@ -3406,7 +3430,7 @@ export class Store extends EventTarget {
     ));
     this.setStatus(`${node.name}: crop applied (outside pixels dropped)`);
     this.recordDiagnostic('Apply crop', 'success',
-      `${node.name}: width ${fields.width.toFixed(3)}m, crop cleared`);
+      `${node.name}: width ${this.lengthText(fields.width)}, crop cleared`);
     return true;
   }
 

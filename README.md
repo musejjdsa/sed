@@ -296,6 +296,24 @@ hatch for inspecting from inside geometry. Walkthrough is
 editor state only, never in scene JSON/autosave (player scale
 persists with the layout).
 
+**Units** (Preferences > All Preferences > General > Units:
+**Metric** / **Imperial**, persisted with the layout, switchable
+any time while designing) is a display/input facade — the scene
+is always metres internally, so scene JSON, autosave and GLB
+export never change and switching never alters the model. Metric
+shows bare metres and reads a plain number as metres; Imperial
+shows feet/inches with fractions (`5' 9 1/2"`, nearest 1/32") and
+reads a plain number as feet. Explicit suffixes parse the same in
+both (`2.5m`, `250cm`, `23.75ft`, `5' 9 1/2"`, `6in`). Inspector
+position/dimensions/pivot, reference size, grid cell, tool-options
+extrude/inset distances, status readouts (drag deltas, positions,
+extrude/inset/face-arrow amounts, union volume in ft³), and the
+Walkthrough HUD/preferences eye-height readout all follow the
+system. Length-field stepping follows too: arrow keys step 1m /
+1ft (Shift ×10), wheel 0.1m / 1in per notch, drag-scrub 0.01m /
+1/16in per pixel. Diagnostics details follow the system for the
+lengths they name; coordinates there are readouts, not storage.
+
 Separators: drag the vertical separator to resize the left column vs
 the large pane; drag either horizontal separator to resize the two
 stacked panes it divides. Double-click the vertical separator to reset
@@ -347,9 +365,10 @@ bar icons). Hover highlights; click selects; drag pulls:
   editing one sets that axis exactly, scaling about the bbox centre
   (other axes unchanged) — works for objects, groups (descendants
   scale with their separation) and element sets. Dimension, position
-  and reference-width fields accept units: plain numbers are metres,
-  or `2.5m`, `250cm`, `2500mm`, `23.75ft`, `23'9"`, `6in` — values
-  display back in metres. Zero/negative/invalid sizes refuse with a
+  and reference-width fields accept units: plain numbers are the
+  current unit system's base unit (see Units below), and explicit
+  suffixes always win — `2.5m`, `250cm`, `2500mm`, `23.75ft`,
+  `23'9"`, `6in`. Zero/negative/invalid sizes refuse with a
   status + diagnostics entry.
 - Vertex mode: only the active object's vertices are shown and
   selectable — click an object (or select it in the outliner) to make

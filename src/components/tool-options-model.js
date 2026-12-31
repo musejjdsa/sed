@@ -10,6 +10,10 @@
 // the right end; it moved here from the top toolbar so grid
 // controls live in exactly one place.
 
+import {
+  normalizeUnitSystem, unitSystemShortLabel,
+} from '../model/units.js';
+
 const MODE_LABELS = {
   object: 'Object mode',
   vertex: 'Vertex mode',
@@ -61,6 +65,7 @@ export const selectionSummary = (selection) => {
 // Plain snapshot of everything the bar reads, extracted from the
 // store so buildToolOptions stays testable without a Store.
 export const toolOptionsStateFromStore = (store) => ({
+  unitSystem: normalizeUnitSystem(store.unitSystem),
   mode: store.mode,
   gizmoMode: store.gizmoMode,
   view: store.view,
@@ -86,8 +91,11 @@ export const toolOptionsStateFromStore = (store) => ({
   },
 });
 
-const numberItem = (id, label, value, { min, step, title }) => ({
-  id, kind: 'number', label, value, min, step, unit: 'm', title,
+// Length item: value stays internal metres; the bar formats it
+// (and parses edits) in the current unit system.
+const numberItem = (id, label, value, { min, step, title }, unitSystem) => ({
+  id, kind: 'number', label, value, min, step,
+  unit: unitSystemShortLabel(unitSystem), unitSystem, title,
 });
 
 const buttonItem = (id, label, {
@@ -108,6 +116,8 @@ const textItem = (id, text) => ({ id, kind: 'text', text });
 // contract with tool-options-bar.js.
 export const buildToolOptions = (state) => {
   const { selection } = state;
+  const unitSystem = normalizeUnitSystem(state.unitSystem);
+  const unitLabel = unitSystemShortLabel(unitSystem);
   const summary = selectionSummary(selection);
   const grid = [
     toggleItem('grid-show', 'Grid', state.grid.show !== false,
@@ -115,8 +125,8 @@ export const buildToolOptions = (state) => {
     toggleItem('grid-snap', 'Snap', state.grid.snap,
       'Snap dragging to grid'),
     numberItem('grid-cell', 'Cell', state.grid.cell, {
-      min: 0.05, step: 0.25, title: 'Grid cell size (m)',
-    }),
+      min: 0.05, step: 0.25, title: `Grid cell size (${unitLabel})`,
+    }, unitSystem),
   ];
 
   if (state.cleaveArmed) {
@@ -147,8 +157,8 @@ export const buildToolOptions = (state) => {
       grid,
       items: [
         numberItem('inset-distance', 'Amount', state.insetArmed.amount, {
-          min: 0.001, step: 0.05, title: 'Inset amount (m)',
-        }),
+          min: 0.001, step: 0.05, title: `Inset amount (${unitLabel})`,
+        }, unitSystem),
         buttonItem('commit-inset', 'Commit', {
           shortcut: 'Enter',
           title: 'Commit inset (click in a pane or Enter)',
@@ -182,15 +192,15 @@ export const buildToolOptions = (state) => {
     items = [
       numberItem('extrude-distance', 'Extrude', state.extrudeDistance, {
         step: 0.25,
-        title: 'Extrude distance (m) — negative extrudes inward',
-      }),
+        title: `Extrude distance (${unitLabel}) — negative extrudes inward`,
+      }, unitSystem),
       buttonItem('extrude', 'Extrude', {
         disabled: !selection.hasFace, shortcut: 'X',
         title: 'Extrude selected face along its normal (X)',
       }),
       numberItem('inset-distance', 'Inset', state.insetDistance, {
-        min: 0.001, step: 0.05, title: 'Inset distance (m)',
-      }),
+        min: 0.001, step: 0.05, title: `Inset distance (${unitLabel})`,
+      }, unitSystem),
       buttonItem('inset', 'Inset', {
         disabled: !selection.faceCount, shortcut: 'I',
         title: 'Inset selected face(s) (I): drag to adjust, click/Enter commits',

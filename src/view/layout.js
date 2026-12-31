@@ -20,6 +20,9 @@ import {
   DEFAULT_WALK_SCALE, normalizeWalkScale,
 } from '../model/walkthrough.js';
 import {
+  DEFAULT_UNIT_SYSTEM, normalizeUnitSystem,
+} from '../model/units.js';
+import {
   normalizeCollapsedGroupIds, normalizeCollapsedInstanceIds,
 } from './outliner-state.js';
 import {
@@ -87,6 +90,11 @@ export const DEFAULT_LAYOUT = Object.freeze({
   // Walkthrough player scale (All Preferences > Walkthrough):
   // editor state, persists with the layout — never scene JSON.
   walkScale: DEFAULT_WALK_SCALE,
+  // Length display/input system (All Preferences > General >
+  // Units): 'metric' | 'imperial'. Display facade only — the
+  // scene is always metres; editor state, persists with the
+  // layout, never in scene JSON/autosave.
+  unitSystem: DEFAULT_UNIT_SYSTEM,
 });
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
@@ -185,6 +193,7 @@ export const normalizeLayout = (raw, validViews) => {
     recentCommands: [],
     collapsedInspectorSections: [...DEFAULT_COLLAPSED_INSPECTOR_SECTIONS],
     walkScale: DEFAULT_WALK_SCALE,
+    unitSystem: DEFAULT_UNIT_SYSTEM,
   };
   if (!raw || typeof raw !== 'object') return fallback;
 
@@ -243,5 +252,6 @@ export const normalizeLayout = (raw, validViews) => {
   fallback.collapsedInspectorSections =
     normalizeCollapsedInspectorSections(raw.collapsedInspectorSections);
   fallback.walkScale = normalizeWalkScale(raw.walkScale);
+  fallback.unitSystem = normalizeUnitSystem(raw.unitSystem);
   return fallback;
 };

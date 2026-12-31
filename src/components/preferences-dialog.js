@@ -26,6 +26,9 @@ import {
   MAX_WALK_SCALE, MIN_WALK_SCALE, WALK_SCALE_PRESETS,
   formatWalkScale, walkDimensions, walkScaleLabel,
 } from '../model/walkthrough.js';
+import {
+  UNIT_SYSTEMS, formatLength, formatSpeed, unitSystemLabel,
+} from '../model/units.js';
 
 const FOCUSABLE = [
   'sed-button:not([disabled])',
@@ -53,7 +56,7 @@ export class PreferencesDialog extends HTMLElement {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
       if (!['grid', 'diagnostics', 'appearance', 'perspective-camera',
-        'outliner', 'walkthrough'].includes(detail.kind)
+        'outliner', 'walkthrough', 'units'].includes(detail.kind)
         || !this._open) return;
       // Don't clobber the control being edited (the form updates
       // its own readouts); external changes (popover/menu) sync
@@ -114,6 +117,22 @@ export class PreferencesDialog extends HTMLElement {
   categoryHtml(store) {
     if (this._category === 'general') {
       return `
+        <div class="grid-pop-subtitle">Units</div>
+        <div class="prefs-preset-row" role="group" aria-label="Unit system">
+          ${UNIT_SYSTEMS.map((system) => `
+          <sed-button toggle data-unit-system="${system}"
+            ${system === store.unitSystem ? 'pressed' : ''}
+            aria-label="Units: ${unitSystemLabel(system)}">
+            ${unitSystemLabel(system)}</sed-button>`).join('')}
+        </div>
+        <div class="prefs-theme-note">
+          ${store.unitSystem === 'imperial'
+            ? 'Lengths show as ft/in; a plain number is feet. '
+              + 'Suffixes still work (2.5m, 250cm, 6in).'
+            : 'Lengths show in metres; a plain number is metres. '
+              + 'Suffixes still work (23.75ft, 6in, 250cm).'}
+          Switching never changes the model.
+        </div>
         <div class="grid-pop-subtitle">Views</div>
         <sed-checkbox data-show-perspective-camera
           ${store.showPerspectiveCamera ? 'checked' : ''}>
@@ -163,7 +182,9 @@ export class PreferencesDialog extends HTMLElement {
     }
     if (this._category === 'walkthrough') {
       const dims = walkDimensions(store.walkScale);
-      const metres = (value) => `${Number(value.toFixed(6))}m`;
+      const len = (value) => formatLength(
+        value, store.unitSystem, { withUnit: true },
+      );
       return `
         <div class="grid-pop-subtitle">Player scale</div>
         <div class="prefs-preset-row" role="group"
@@ -181,8 +202,9 @@ export class PreferencesDialog extends HTMLElement {
             value="${dims.scale}"></sed-input>
         </label>
         <div class="prefs-theme-note" data-walk-scale-readout>
-          ${walkScaleLabel(dims.scale)} · height ${metres(dims.height)} ·
-          step ${metres(dims.stepHeight)} · walk ${metres(dims.speed)}/s.
+          ${walkScaleLabel(dims.scale, store.unitSystem)} ·
+          height ${len(dims.height)} · step ${len(dims.stepHeight)} ·
+          walk ${formatSpeed(dims.speed, store.unitSystem)}.
           Match it to the model: 1/10 for a 1/10-scale building.
           [ and ] step presets while walking.
         </div>`;
@@ -255,6 +277,15 @@ export class PreferencesDialog extends HTMLElement {
       });
     });
     if (this._category === 'general') {
+      this.querySelectorAll('[data-unit-system]').forEach((button) => {
+        button.addEventListener('click', () => {
+          store.setUnitSystem(button.dataset.unitSystem);
+          this.render();
+          this.querySelector(
+            `[data-unit-system="${store.unitSystem}"]`,
+          )?.focus();
+        });
+      });
       this.querySelector('[data-show-perspective-camera]')
         ?.addEventListener('change', (event) => {
           store.setShowPerspectiveCamera(event.target.checked);
@@ -263,32 +294,6 @@ export class PreferencesDialog extends HTMLElement {
         ?.addEventListener('change', (event) => {
           store.setNestInstancesInOutliner(event.target.checked);
         });
-    }
-    if (this._category === 'walkthrough') {
-      const dims = walkDimensions(store.walkScale);
-      const metres = (value) => `${Number(value.toFixed(6))}m`;
-      return `
-        <div class="grid-pop-subtitle">Player scale</div>
-        <div class="prefs-preset-row" role="group"
-          aria-label="Player scale presets">
-          ${WALK_SCALE_PRESETS.map((preset) => `
-          <sed-button toggle data-walk-scale-preset="${preset}"
-            ${preset === dims.scale ? 'pressed' : ''}
-            aria-label="Player scale ${formatWalkScale(preset)}">
-            ${formatWalkScale(preset)}</sed-button>`).join('')}
-        </div>
-        <label class="grid-pop-row"><span>Scale</span>
-          <sed-input type="number" min="${MIN_WALK_SCALE}"
-            max="${MAX_WALK_SCALE}" step="0.01"
-            data-walk-scale aria-label="Walkthrough player scale"
-            value="${dims.scale}"></sed-input>
-        </label>
-        <div class="prefs-theme-note" data-walk-scale-readout>
-          ${walkScaleLabel(dims.scale)} · height ${metres(dims.height)} ·
-          step ${metres(dims.stepHeight)} · walk ${metres(dims.speed)}/s.
-          Match it to the model: 1/10 for a 1/10-scale building.
-          [ and ] step presets while walking.
-        </div>`;
     }
     if (this._category === 'walkthrough') {
       this.querySelectorAll('[data-walk-scale-preset]')

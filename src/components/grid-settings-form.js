@@ -7,6 +7,9 @@
 // (panes rebuild, layout persists on the 'grid' event).
 
 import { escapeHtml } from './escape-html.js';
+import {
+  formatLength, parseLengthToMetres, unitSystemShortLabel,
+} from '../model/units.js';
 
 const pct = (v) => `${Math.round(v * 100)}%`;
 
@@ -35,10 +38,13 @@ const opacityRow = (field, label, value) => sliderRow(
 
 export const gridSettingsFormHtml = (store, { spotlightDetails = false } = {}) => {
   const cfg = store.gridSettings;
+  const unitLabel = unitSystemShortLabel(store.unitSystem);
   return `
-    <label class="grid-pop-row"><span>Cell (m)</span>
-      <sed-input type="number" min="0.05" step="0.05" data-gs-cell
-        aria-label="Grid cell size (m)" value="${store.grid.cell}"></sed-input>
+    <label class="grid-pop-row"><span>Cell (${unitLabel})</span>
+      <sed-input type="text" unit="m" unit-system="${store.unitSystem}"
+        min="0.05" step="0.05" data-gs-cell
+        aria-label="Grid cell size (${unitLabel})"
+        value="${escapeHtml(formatLength(store.grid.cell, store.unitSystem))}"></sed-input>
     </label>
     <label class="grid-pop-row"><span>Major every</span>
       <sed-input type="number" min="1" max="50" step="1" data-gs-major-every
@@ -78,9 +84,9 @@ export const gridSettingsFormHtml = (store, { spotlightDetails = false } = {}) =
 export const wireGridSettingsForm = (root, store, { onRerender } = {}) => {
   if (!root) return;
   root.querySelector('[data-gs-cell]')?.addEventListener('change', (event) => {
-    const value = Number.parseFloat(event.target.value);
-    if (Number.isFinite(value) && value > 0) store.setGrid({ cell: value });
-    else event.target.value = store.grid.cell;
+    const value = parseLengthToMetres(event.target.value, store.unitSystem);
+    if (value !== null && value > 0) store.setGrid({ cell: value });
+    event.target.value = formatLength(store.grid.cell, store.unitSystem);
   });
   root.querySelector('[data-gs-major-every]')
     ?.addEventListener('change', (event) => {

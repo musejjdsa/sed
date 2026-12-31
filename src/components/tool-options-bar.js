@@ -16,10 +16,13 @@ import { GRID_ICON } from './icons.js';
 import {
   gridSettingsFormHtml, wireGridSettingsForm,
 } from './grid-settings-form.js';
+import {
+  formatLength, parseLengthToMetres,
+} from '../model/units.js';
 
 const RENDER_KINDS = [
   'mode', 'gizmo', 'grid', 'selection', 'scene',
-  'cleave', 'inset', 'pivot',
+  'cleave', 'inset', 'pivot', 'units',
 ];
 
 export class ToolOptionsBar extends HTMLElement {
@@ -82,9 +85,11 @@ export class ToolOptionsBar extends HTMLElement {
       return `<label class="tool-options-number"
           title="${escapeHtml(item.title ?? '')}">
         <span>${escapeHtml(item.label)}</span>
-        <sed-input type="number" data-option="${item.id}"
+        <sed-input type="text" unit="m" unit-system="${item.unitSystem}"
+          data-option="${item.id}"
           ${item.min !== undefined ? `min="${item.min}"` : ''}
-          step="${item.step}" value="${item.value}"
+          step="${item.step}"
+          value="${escapeHtml(formatLength(item.value, item.unitSystem))}"
           aria-label="${escapeHtml(item.title ?? item.label)}"></sed-input>
         <span>${escapeHtml(item.unit)}</span>
       </label>`;
@@ -192,9 +197,13 @@ export class ToolOptionsBar extends HTMLElement {
       } else if (item.kind === 'number') {
         element.addEventListener('change', (event) => {
           const spec = numbers[item.id];
-          const value = Number.parseFloat(event.target.value);
-          if (spec.valid(value)) spec.apply(value);
-          else event.target.value = spec.current();
+          const value = parseLengthToMetres(
+            event.target.value, store.unitSystem,
+          );
+          if (value !== null && spec.valid(value)) spec.apply(value);
+          event.target.value = formatLength(
+            spec.current(), store.unitSystem,
+          );
         });
       }
     }
