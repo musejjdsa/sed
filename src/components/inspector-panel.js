@@ -19,6 +19,9 @@ import {
   isParametricPrimitiveIntact, normalizePrimitiveParams,
 } from '../model/scene-model.js';
 import { selectionMaterialIds } from '../model/materials.js';
+import {
+  formatGroupCountBreakdown, groupCounts,
+} from '../model/group-counts.js';
 import { escapeHtml } from './escape-html.js';
 import {
   formatLength, parseLengthToMetres, unitSystemShortLabel,
@@ -634,6 +637,9 @@ export class InspectorPanel extends HTMLElement {
         <sed-input type="text" data-node-name data-focus-key="node-name"
           aria-label="Name" value="${escapeHtml(node.name)}"></sed-input>
       </label>
+      ${node.kind === 'group'
+        ? `<p class="hint group-count">Contains ${escapeHtml(formatGroupCountBreakdown(groupCounts(scene, node.id)))}</p>`
+        : ''}
       ${section('transform', 'Transform', `
         ${lengthFields(`Position (${unitLabel})`, node.position, 'data-position-axis')}
         ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}

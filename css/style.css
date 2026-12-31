@@ -1411,6 +1411,15 @@ view-pane.walkthrough-pane {
       letter-spacing: 0.05em;
     }
 
+    & .group-count-badge {
+      margin-left: auto;
+      font-size: 11px;
+      opacity: 0.72;
+      white-space: nowrap;
+
+      & + .instance-badge, & + .kind { margin-left: 6px; }
+    }
+
     & .instance-badge {
       margin-left: auto;
       font-size: 11px;
