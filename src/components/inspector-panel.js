@@ -235,6 +235,22 @@ export class InspectorPanel extends HTMLElement {
       this.querySelector('[data-cleanup]')
         ?.addEventListener('click', () => store.cleanupSelected());
     };
+    // Wall In (single object/group): opens the generator dialog
+    // (modeler-app owns it) for walls/ceiling/floor around the
+    // selection's world bounds.
+    const wallInButton = store.canWallInSelected() ? `
+      <div class="button-grid">
+        <sed-button data-wall-in
+          title="Generate wall, ceiling and floor boxes around this selection">Wall In…</sed-button>
+      </div>` : '';
+    const bindWallIn = () => {
+      this.querySelector('[data-wall-in]')
+        ?.addEventListener('click', () => {
+          this.dispatchEvent(new CustomEvent('wall-in-open', {
+            bubbles: true,
+          }));
+        });
+    };
     // Scale factors are relative: apply once, then reset the field
     // to 1 (the store emit doesn't re-render while the field keeps
     // focus, so reset it here). Invalid factors just reset.
@@ -643,7 +659,7 @@ export class InspectorPanel extends HTMLElement {
         + (intersectedBy.length
           ? `<p class="hint">Intersection by: ${intersectedBy.map(escapeHtml).join(', ')}</p>` : ''))}
       ${section('actions', 'Actions',
-        bakeButtons + unionButton + cleanupButton)}
+        wallInButton + bakeButtons + unionButton + cleanupButton)}
       ${section('pivot', 'Pivot', pivotFields())}`;
     const bindVector = (selector, apply) => {
       this.querySelectorAll(selector).forEach((input) => {
@@ -694,6 +710,7 @@ export class InspectorPanel extends HTMLElement {
     });
     bindUnion();
     bindCleanup();
+    bindWallIn();
     this.querySelector('[data-node-name]')?.addEventListener('change', (event) => {
       // Store trims/refuses empty; show the resulting name either
       // way (success may have trimmed, refusal reverts).

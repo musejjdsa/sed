@@ -307,6 +307,65 @@ preferences-dialog {
   }
 }
 
+/* Wall In modal (wall-in-dialog.js): backdrop + compact panel,
+   same tokens as All Preferences. */
+wall-in-dialog {
+  & .wall-in-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 0.55);
+  }
+
+  & .wall-in-modal {
+    width: min(380px, calc(100vw - 32px));
+    max-height: calc(100vh - 48px);
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 4px);
+    box-shadow: 0 18px 48px rgb(0 0 0 / 0.55);
+    overflow: hidden;
+  }
+
+  & .wall-in-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+
+    & .wall-in-title { font-size: 15px; font-weight: 600; }
+    & sed-button { width: 32px; }
+  }
+
+  & .wall-in-body {
+    display: grid;
+    gap: 10px;
+    align-content: start;
+    padding: 14px 16px;
+    overflow-y: auto;
+    font-size: 12px;
+  }
+
+  & .wall-in-preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  & .wall-in-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+  }
+}
+
 /* Menu bar (menu-bar.js) + outliner context menu
    (scene-outliner.js): dropdown panels themed from the same
    tokens. */

@@ -71,6 +71,7 @@ import {
   effectiveVisibility, normalizeNodeVisibility, normalizeVisibility,
 } from './visibility.js';
 import { nextDuplicateName } from './naming.js';
+import { planWallIn } from './wall-in.js';
 
 
 const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8', '#9a7ff2', '#f26464'];
@@ -1712,6 +1713,98 @@ const expandNodeBounds = (scene, id, bounds, visited = new Set()) => {
 export const nodeBoundsWorld = (scene, id) => finishBounds(
   expandNodeBounds(scene, id, emptyBounds()),
 );
+
+// Wall In: generate wall/ceiling/floor boxes surrounding the
+// reference node's world axis-aligned bbox (wall-in.js plans the
+// geometry; a rotated reference walls in its world bbox). The
+// boxes land in a new "<reference> Walls" group inserted beside
+// the reference (same parent), inheriting the reference's
+// default material (a group's first descendant object's).
+// Returns { groupId, childIds, specs, ... } or { error } with
+// the scene untouched.
+export const generateWallIn = (scene, referenceId, options = {}) => {
+  const reference = scene.nodes[referenceId];
+  if (!reference || reference.kind === 'reference') {
+    return { error: 'Select an object or group first' };
+  }
+  const bounds = nodeBoundsWorld(scene, referenceId);
+  const plan = planWallIn(bounds, options);
+  if (plan.error) return plan;
+
+  ensureSceneMaterials(scene);
+  const materialSource = reference.kind === 'object'
+    ? reference
+    : descendantsOf(scene, referenceId)
+      .map((id) => scene.nodes[id])
+      .find((node) => node?.kind === 'object');
+  const color = materialSource?.color ?? PALETTE[0];
+  const materialId = materialSource?.materialId
+    ?? ensureMaterialForColor(scene, color);
+
+  const existingNames = Object.values(scene.nodes)
+    .map((node) => node.name);
+  const baseName = `${reference.name} Walls`;
+  const groupName = existingNames.includes(baseName)
+    ? nextDuplicateName(baseName, existingNames) : baseName;
+  const centre = bounds.min.map(
+    (value, axis) => (value + bounds.max[axis]) / 2,
+  );
+  const groupId = allocId(scene);
+  scene.nodes[groupId] = {
+    id: groupId,
+    kind: 'group',
+    name: groupName,
+    children: [],
+    position: [...centre],
+    rotationDeg: [0, 0, 0],
+    maskFor: null,
+    intersectFor: null,
+    visibility: 'on',
+    visible: true,
+  };
+  // Beside the reference in its parent (or the root), so the
+  // outliner keeps the walls next to what they surround.
+  const parentId = parentOf(scene, referenceId);
+  const siblings = parentId ? scene.nodes[parentId].children : scene.roots;
+  const referenceIndex = siblings.indexOf(referenceId);
+  siblings.splice(
+    referenceIndex >= 0 ? referenceIndex + 1 : siblings.length,
+    0, groupId,
+  );
+  // Group origin at the reference centre with no world rotation,
+  // whatever the parent's transform; children then take their
+  // exact world placements under it.
+  setFromWorldMatrix(scene, groupId, compose(centre, [0, 0, 0]));
+
+  const childIds = [];
+  for (const spec of plan.specs) {
+    const id = allocId(scene);
+    const mesh = createBoxMesh(...spec.size);
+    const meshId = allocMeshId(scene);
+    scene.meshes[meshId] = {
+      id: meshId, mesh, materialId, color, primitive: null,
+    };
+    scene.nodes[id] = {
+      id,
+      kind: 'object',
+      name: spec.name,
+      color,
+      materialId,
+      mesh,
+      meshId,
+      position: [...spec.position],
+      rotationDeg: [0, 0, 0],
+      maskFor: null,
+      intersectFor: null,
+      visibility: 'on',
+      visible: true,
+    };
+    scene.nodes[groupId].children.push(id);
+    setFromWorldMatrix(scene, id, compose(spec.position, [0, 0, 0]));
+    childIds.push(id);
+  }
+  return { ...plan, groupId, groupName, childIds, bounds };
+};
 
 // Bounds of everything Frame should show with no selection: every
 // effectively-On object and reference plane (Ghost/Off nodes are

@@ -34,8 +34,9 @@ import {
   setOriginToPivot, setOriginToPivotWouldChange,
   recalculateSceneOutside, clearStalePrimitiveParams,
   normalizePrimitiveParams, regeneratePrimitive,
-  isParametricPrimitiveIntact,
+  isParametricPrimitiveIntact, generateWallIn, nodeBoundsWorld,
 } from '../model/scene-model.js';
+import { planWallIn } from '../model/wall-in.js';
 import {
   appliedCropFields, fitReference, normalizeCrop, normalizeReference,
   referenceRotationForView,
@@ -1503,6 +1504,66 @@ export class Store extends EventTarget {
     this.selectNodes([id]);
     this.setStatus(`Added ${this.scene.nodes[id].name}`);
     return id;
+  }
+
+  // Wall In reference: the single selected object/group and its
+  // world bbox, or null. The dialog plans against these bounds
+  // so refusals show before anything is generated.
+  wallInReference() {
+    if (this.mode !== 'object' || this.selection.nodes.length !== 1) {
+      return null;
+    }
+    const [id] = this.selection.nodes;
+    const node = this.scene.nodes[id];
+    if (!node || node.kind === 'reference') return null;
+    const bounds = nodeBoundsWorld(this.scene, id);
+    if (!bounds) return null;
+    return { id, name: node.name, bounds };
+  }
+
+  canWallInSelected() {
+    return Boolean(this.wallInReference());
+  }
+
+  // Generate the wall/ceiling/floor boxes around the selected
+  // reference (wall-in.js). Validated before mutating, so a
+  // refusal adds no history; success is one undo step and the
+  // selection lands on the new "<reference> Walls" group.
+  wallInSelected(options = {}) {
+    const reference = this.wallInReference();
+    if (!reference) {
+      this.setStatus('Select one object or group first, then Wall In');
+      this.recordDiagnostic('Wall In', 'refused',
+        'no single object/group selected');
+      return null;
+    }
+    const plan = planWallIn(reference.bounds, options);
+    if (plan.error) {
+      this.setStatus(`Wall In refused — ${plan.error}`);
+      this.recordDiagnostic('Wall In', 'refused', plan.error);
+      return null;
+    }
+    const result = this.mutate(
+      (scene) => generateWallIn(scene, reference.id, options),
+    );
+    if (!result || result.error) {
+      this.setStatus(`Wall In refused — ${result?.error ?? 'failed'}`);
+      this.recordDiagnostic('Wall In', 'refused',
+        result?.error ?? 'failed');
+      return null;
+    }
+    this.selectNodes([result.groupId]);
+    const names = result.specs.map((spec) => spec.name).join(', ');
+    this.setStatus(
+      `Walled in ${reference.name}: ${names} `
+      + `(${this.lengthText(result.thickness)} thick, `
+      + `${result.placement}) in ${result.groupName}`,
+    );
+    this.recordDiagnostic('Wall In', 'success',
+      `${result.groupName}: ${names}; `
+      + `${this.lengthText(result.thickness)} thick, `
+      + `${result.placement} the ${reference.name} bounds`);
+    return result;
   }
 
   // Inspector segment edit for a parametric Plane/Circle:

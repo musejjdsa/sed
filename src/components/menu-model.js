@@ -103,6 +103,9 @@ export const buildMenus = (state) => [
       item('add-plane', 'Add Plane', { shortcut: 'L' }),
       item('add-circle', 'Add Circle', { shortcut: 'K' }),
       item('add-reference', 'Add Reference Image…'),
+      // Wall In: generate wall/ceiling/floor boxes around the
+      // selected object/group's world bounds (wall-in-dialog).
+      item('wall-in', 'Wall In…', { disabled: !state.canWallIn }),
       sep(),
       item('cleave', 'Cleave', {
         shortcut: 'C', kind: 'checkbox',
@@ -289,6 +292,7 @@ export const menuStateFromStore = (store) => {
     canMergeWeld: store.mode === 'object' && store.mergeableObjectCount() > 0,
     canUnion: store.canUnionSelected(),
     canCleanup: store.canCleanupSelected(),
+    canWallIn: store.canWallInSelected(),
     canAlign: store.canAlignSelected(),
     canDistribute: store.canDistributeSelected(),
     canMakeSingleUser: store.canMakeSingleUser(),
