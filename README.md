@@ -55,6 +55,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   materials.js              material library + assignment rules (tested)
   gltf-export.js            binary glTF (.glb) export (tested)
   walkthrough.js            first-person walk physics/collision (tested)
+  wall-in.js                Wall In box planner (tested)
   reference.js              reference image planes: defaults, orientation
   visibility.js             tri-state On/Ghost/Off visibility (tested)
 src/app/
@@ -102,6 +103,7 @@ src/components/             custom web elements (light DOM panels)
   tool-options-model.js     pure options-bar contents (tested)
   grid-settings-form.js     shared grid form (popover + preferences modal)
   preferences-dialog.js     All Preferences modal (category sidebar)
+  wall-in-dialog.js         Wall In generator modal
   preferences-model.js      preference categories (tested)
   diagnostics-panel.js      View > Diagnostics log panel
   menu-bar.js               File/Edit/Model/View/Preferences menus
@@ -704,6 +706,22 @@ Circle (`K`) — all editable shared-vertex meshes — Duplicate
 take the first free numbered suffix (`Box (1)`, `Box (2)`, …),
 including group descendants and materials; duplicating `Box (1)`
 continues the series rather than appending another suffix.
+
+**Wall In** (Model menu or inspector Actions, single object/group
+selected): generates wall/ceiling/floor boxes surrounding the
+selection's world axis-aligned bounding box — a rotated reference
+walls in its world bbox, so generated boxes are axis-aligned. The
+dialog sets a unit-aware thickness, side checkboxes (West/East/
+North/South Wall, Ceiling, Floor; North is -Z) with Walls /
+Walls + Ceiling / All presets, and placement: **Inside** (default;
+boxes inside the reference bounds, thickness eats inward) or
+**Outside** (boxes wrap the bounds, interior keeps the reference
+size). North/South span the full width, East/West fit between them,
+and slabs span the full footprint with walls running between them,
+so nothing overlaps. Boxes land in a "<reference> Walls" group
+beside the reference, inheriting its default material; one undo
+step, selection lands on the group. Oversized inside thickness
+refuses with the reason in the dialog.
 
 Instances: **Duplicate Linked** (Edit menu, outliner context menu,
 `Alt+D`) clones the selection as instances sharing one mesh — face

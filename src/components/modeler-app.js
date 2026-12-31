@@ -128,6 +128,7 @@ export class ModelerApp extends HTMLElement {
         </aside>
       </main>
       <preferences-dialog></preferences-dialog>
+      <wall-in-dialog></wall-in-dialog>
       <command-palette></command-palette>
       <pie-menu></pie-menu>`;
 
@@ -212,7 +213,8 @@ export class ModelerApp extends HTMLElement {
 
     for (const selector of ['view-toolbar', 'tool-options-bar', 'tool-panel',
       'scene-outliner', 'inspector-panel', 'preferences-dialog',
-      'diagnostics-panel', 'command-palette', 'pie-menu']) {
+      'diagnostics-panel', 'command-palette', 'pie-menu',
+      'wall-in-dialog']) {
       this.querySelector(selector).store = this.store;
     }
     this.querySelector('command-palette').recentIds =
@@ -240,6 +242,9 @@ export class ModelerApp extends HTMLElement {
       this.saveLayout();
     });
 
+    this.addEventListener('wall-in-open', () => {
+      this.querySelector('wall-in-dialog').open();
+    });
     this.addEventListener('pane-activate', ({ detail }) => {
       this.activatePane(detail.paneId);
     });
@@ -1293,6 +1298,7 @@ export class ModelerApp extends HTMLElement {
       'add-cylinder': () => store.addCylinder(),
       'add-plane': () => store.addPlane(),
       'add-circle': () => store.addCircle(),
+      'wall-in': () => this.querySelector('wall-in-dialog').open(),
       cleave: () => store.toggleCleave(),
       inset: () => (store.insetArmed ? store.commitInset() : store.armInset()),
       extrude: () => store.extrudeSelectedFace(),

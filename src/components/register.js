@@ -14,6 +14,7 @@ import { DiagnosticsPanel } from './diagnostics-panel.js';
 import { CommandPalette } from './command-palette.js';
 import { ToolOptionsBar } from './tool-options-bar.js';
 import { PieMenu } from './pie-menu.js';
+import { WallInDialog } from './wall-in-dialog.js';
 
 // Order matters: children first. Defining <modeler-app> upgrades the
 // element in index.html immediately, and its connectedCallback assigns the
@@ -31,6 +32,7 @@ const ELEMENTS = {
   'command-palette': CommandPalette,
   'tool-options-bar': ToolOptionsBar,
   'pie-menu': PieMenu,
+  'wall-in-dialog': WallInDialog,
   'modeler-app': ModelerApp,
 };
 

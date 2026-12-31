@@ -442,3 +442,19 @@ the rest in the order proposed.
   descendant. Ungroup: mask transfers to direct children,
   Intersection only to a single child. Duplicate retargets to a
   copied target. Tests in tests/group-modifier.test.js.~~
+
+## Wall In generator — done in v1.65.0
+- ~~**Wall In…** (Model menu + inspector Actions, single
+  object/group): dialog with unit-aware thickness, side
+  checkboxes (West/East/North/South Wall, Ceiling, Floor),
+  Walls / Walls + Ceiling / All presets, and Inside (default,
+  thickness eats into the reference bounds) / Outside (boxes
+  wrap the bounds) placement. Geometry planned pure in
+  wall-in.js from the reference's world axis-aligned bbox
+  (rotated references wall in their world bbox); North/South
+  full width, East/West fit between them, slabs full footprint
+  with walls between them — no overlaps. Generated as a
+  "<reference> Walls" group beside the reference inheriting its
+  default material; one undo, selection lands on the group;
+  oversized inside thickness refuses in the dialog. Tests in
+  tests/wall-in.test.js.~~
