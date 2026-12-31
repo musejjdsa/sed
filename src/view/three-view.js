@@ -1285,9 +1285,10 @@ export class ThreeView {
 
     if (mode === 'vertex') {
       const byState = new Map();
+      const activeIds = this.activeVertexObjectIds();
       // Dots only for the active objects (element owners after a
       // marquee); hover on another object never enters this loop.
-      for (const nodeId of this.activeVertexObjectIds()) {
+      for (const nodeId of activeIds) {
         worldVerts(nodeId).forEach((point, index) => {
           // Solids/Rendered: occluded vertices get no dot — they
           // aren't pickable there either (picking.js). Wireframe
@@ -1300,6 +1301,17 @@ export class ThreeView {
       }
       for (const [state, points] of byState) {
         drawDots(points, elementStyle('vertex', state));
+      }
+      // Ctrl/Cmd drill hover can name a vertex of a non-active
+      // (grouped) object; its dot isn't in the loop above, so
+      // draw the single hover dot explicitly.
+      if (this.hover?.kind === 'vertex'
+        && !activeIds.includes(this.hover.nodeId)
+        && objectIds.includes(this.hover.nodeId)) {
+        const point = worldVerts(this.hover.nodeId)[this.hover.index];
+        if (point) {
+          drawDots([point], elementStyle('vertex', stateOf(this.hover)));
+        }
       }
     }
 
@@ -1406,6 +1418,9 @@ export class ThreeView {
     // when already selected — the same read as element hover, in
     // every mode and render mode. Depth follows the edge rule,
     // so occluded parts hide with the item in Solids/Rendered.
+    // A grouped item previews its top-level group (every
+    // descendant outlined — that is what a plain click selects);
+    // Ctrl/Cmd hover names the drilled item alone.
     if (this.hover?.kind === 'object') {
       const node = scene.nodes[this.hover.nodeId];
       const style = objectHoverStyle(this.store.isInSelection(this.hover.nodeId));
@@ -1418,26 +1433,31 @@ export class ThreeView {
         depthTest: depth.depthTest,
         depthFunc: THREE.LessEqualDepth,
       });
-      let lines = null;
-      if (node?.kind === 'object' && objectIds.includes(node.id)) {
-        const verts = worldVerts(node.id);
-        const positions = [];
-        for (const [a, b] of edgesOf(node.mesh)) {
-          positions.push(verts[a], verts[b]);
+      const itemIds = node?.kind === 'group'
+        ? descendantsOf(scene, node.id)
+        : [this.hover.nodeId];
+      const positions = [];
+      for (const itemId of itemIds) {
+        const item = scene.nodes[itemId];
+        if (item?.kind === 'object' && objectIds.includes(item.id)) {
+          const verts = worldVerts(item.id);
+          for (const [a, b] of edgesOf(item.mesh)) {
+            positions.push(verts[a], verts[b]);
+          }
+        } else if (item?.kind === 'reference') {
+          const matrix = new THREE.Matrix4()
+            .fromArray(worldMatrix(scene, item.id));
+          const corners = referenceCorners(item)
+            .map((corner) => toVector3(corner).applyMatrix4(matrix));
+          corners.forEach((corner, i) => {
+            positions.push(corner, corners[(i + 1) % corners.length]);
+          });
         }
-        lines = new THREE.LineSegments(
+      }
+      if (positions.length) {
+        const lines = new THREE.LineSegments(
           new THREE.BufferGeometry().setFromPoints(positions), material,
         );
-      } else if (node?.kind === 'reference') {
-        const matrix = new THREE.Matrix4()
-          .fromArray(worldMatrix(scene, node.id));
-        const corners = referenceCorners(node)
-          .map((corner) => toVector3(corner).applyMatrix4(matrix));
-        lines = new THREE.LineLoop(
-          new THREE.BufferGeometry().setFromPoints(corners), material,
-        );
-      }
-      if (lines) {
         lines.renderOrder = RENDER_ORDER.elementHighlight;
         this.overlayGroup.add(lines);
       }
@@ -1941,10 +1961,15 @@ export class ThreeView {
   // occluded vertices are not candidates at all — in an ortho
   // front view only the 4 front corners of a cube can be grabbed;
   // Wireframe keeps all 8 and cycling walks front -> back.
-  pickVertexCandidates(px, py, thresholdPx = 12) {
+  pickVertexCandidates(px, py, thresholdPx = 12, { allObjects = false } = {}) {
     const candidates = [];
     const cameraPos = this.rig.camera.position;
-    for (const nodeId of this.activeVertexObjectIds()) {
+    // allObjects: Ctrl/Cmd group-drill picking — every pickable
+    // object's vertices are candidates, active or not.
+    const nodeIds = allObjects
+      ? this.pickableObjectIds()
+      : this.activeVertexObjectIds();
+    for (const nodeId of nodeIds) {
       this.worldVertices(nodeId).forEach((point, index) => {
         const s = this.project(point);
         if (s.behind) return;

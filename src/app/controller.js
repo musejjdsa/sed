@@ -28,7 +28,10 @@ import {
   resolveObjectCleaveEndpoint, objectCleaveSnapStatus,
   nearestEdgeIntersection2D,
 } from '../model/cleave.js';
-import { ClickCycle, mergeHoverCandidate } from '../view/picking.js';
+import {
+  ClickCycle, hoverHitForPick, isGroupDrillModifier,
+  mergeHoverCandidate, pickTargetNodeId,
+} from '../view/picking.js';
 import { hideCleaveOverlay, showCleaveOverlay } from '../view/cleave-overlay.js';
 import {
   axisVector, rayAxisParam, rayPlanePoint, rotationAngleDelta,
@@ -69,6 +72,10 @@ export class Controller {
     // A click at that spot selects that element even if the
     // pointerdown recomputation misses it (picking.js).
     this.hoverCandidate = null;
+    // Last no-drag pointer spot in this pane, so pressing/releasing
+    // Ctrl/Cmd under a stationary cursor can refresh the hover
+    // preview between group and drilled item (v1.63.0).
+    this.hoverPointer = null;
     // Marquee rubber-band overlay (accent border, translucent fill).
     this.marqueeEl = document.createElement('div');
     this.marqueeEl.className = 'marquee-rect';
@@ -236,6 +243,7 @@ export class Controller {
       if (this.drag) return;
       store.setPivotHot(false);
       this.hoverCandidate = null;
+      this.hoverPointer = null;
       this.view.setHover(null);
       this.view.setGizmoHover(null);
       this.view.setFaceArrowHover(false);
@@ -284,6 +292,9 @@ export class Controller {
         this.refreshGizmoShiftSnap(false);
         this.refreshPivotShiftSnap(false);
         this.refreshDragShiftSnap(false);
+      }
+      if (e.key === 'Control' || e.key === 'Meta') {
+        this.refreshDrillHover(e);
       }
     });
     // Losing focus mid-Space-drag must not leave pan stuck on.
@@ -541,6 +552,24 @@ export class Controller {
   // Cursor affordance from the pure model (cursor.js): callers
   // pass only what they know (hover kind, handle, …); armed tools,
   // drag, gizmo mode and Space come from live state.
+  // Ctrl/Cmd pressed or released under a stationary cursor:
+  // re-run the hover pick at the remembered spot so the preview
+  // switches between the top-level group and the drilled item
+  // (and, in Vertex mode, between active-only and all vertices)
+  // without waiting for the mouse to move.
+  refreshDrillHover(event) {
+    if (!this.hoverPointer || this.drag
+      || this.store.cleaveArmed || this.store.insetArmed) return;
+    this.onPointerMove({
+      clientX: this.hoverPointer.clientX,
+      clientY: this.hoverPointer.clientY,
+      shiftKey: Boolean(event.shiftKey),
+      altKey: Boolean(event.altKey),
+      ctrlKey: Boolean(event.ctrlKey),
+      metaKey: Boolean(event.metaKey),
+    });
+  }
+
   applyCursor(state = {}) {
     this.el.style.cursor = cursorFor({
       dragType: this.drag?.type ?? null,
@@ -564,7 +593,12 @@ export class Controller {
     const ndc = this.view.ndcFromEvent(event);
     const { mode } = this.store;
     if (mode === 'vertex') {
-      return this.view.pickVertexCandidates(ndc.px, ndc.py).map((hit) => ({
+      // Ctrl/Cmd drills past groups AND past the active-object
+      // restriction: the vertex beneath the pointer is selectable
+      // even when its (grouped) object is not active yet.
+      return this.view.pickVertexCandidates(ndc.px, ndc.py, 12, {
+        allObjects: isGroupDrillModifier(event),
+      }).map((hit) => ({
         kind: 'vertex', nodeId: hit.nodeId, index: hit.index, point: hit.point,
       }));
     }
@@ -1885,12 +1919,17 @@ export class Controller {
       return;
     }
 
+    // Ctrl/Cmd+click drills into groups (picking.js): the press
+    // belongs to picking, so pivot/face-arrow/gizmo handles under
+    // the cursor don't intercept it.
+    const drill = isGroupDrillModifier(event);
+
     // Pivot marker: dragging it moves the custom pivot. It wins
     // over picking/face-arrow, except Move/Scale gizmo handles
     // (checked below, then the marker is the fallback) — the
     // Scale centre sits on the pivot, and uniform scale must
     // stay reachable there. Rotate rings never cover the centre.
-    if (!['move', 'scale'].includes(this.store.gizmoMode)
+    if (!drill && !['move', 'scale'].includes(this.store.gizmoMode)
       && this.tryStartPivotDrag(event)) return;
 
     // Face arrow: drag along the face normal to translate the
@@ -1899,7 +1938,7 @@ export class Controller {
     // but Shift bypasses it so shift-click/marquee selection
     // still works through the arrow. Navigation above wins first;
     // the gizmo hides the arrow while a gizmo tool is active.
-    if (!this.store.gizmoMode && !this.store.cleaveArmed
+    if (!drill && !this.store.gizmoMode && !this.store.cleaveArmed
       && !event.shiftKey) {
       const { px, py } = this.view.ndcFromEvent(event);
       const arrow = this.view.pickFaceArrow(px, py);
@@ -1943,7 +1982,7 @@ export class Controller {
     // Transform gizmo handles take precedence over element/object
     // picking; clicking elsewhere still selects normally (the
     // gizmo follows the new selection).
-    if (this.store.gizmoMode && !this.store.cleaveArmed) {
+    if (!drill && this.store.gizmoMode && !this.store.cleaveArmed) {
       const { px, py } = this.view.ndcFromEvent(event);
       const handle = this.view.pickGizmoHandle(px, py);
       if (handle && this.startGizmoDrag(event, handle)) return;
@@ -1951,7 +1990,7 @@ export class Controller {
     }
 
     // Pivot marker fallback after Move/Scale handles missed.
-    if (this.tryStartPivotDrag(event)) return;
+    if (!drill && this.tryStartPivotDrag(event)) return;
 
     // Cleave armed: clicks belong to the tool, not selection/move.
     // Face mode is two-point and works in every pane (the ghost
@@ -2065,6 +2104,7 @@ export class Controller {
         rect: normalizeRect(px, py, px, py),
         active: false,
         shiftKey: event.shiftKey,
+        drill,
         hit,
       };
       return;
@@ -2104,29 +2144,46 @@ export class Controller {
       };
     } else {
       // Object mode: work with the top-level ancestor so groups
-      // move as a unit.
-      const rootId = store.rootAncestorOf(hit.nodeId);
+      // move as a unit — unless Ctrl/Cmd drills into the group
+      // and targets the item beneath the pointer itself, however
+      // deeply nested. Ctrl+Shift is the additive form.
+      const targetId = pickTargetNodeId(hit, {
+        drill,
+        rootId: store.rootAncestorOf(hit.nodeId),
+      });
       if (event.shiftKey) {
-        if (store.selection.nodes.includes(rootId)) {
-          pendingToggleOff = rootId; // toggle only if this stays a click
-          store.addNodeToSelection(rootId);
+        if (store.selection.nodes.includes(targetId)) {
+          pendingToggleOff = targetId; // toggle only if this stays a click
+          store.addNodeToSelection(targetId);
+        } else if (store.isInSelection(targetId)) {
+          // Additive drill into a selected group: normalization
+          // can't hold group + child, so the group is replaced
+          // by the drilled item (other selections stay).
+          store.toggleNode(targetId);
         } else {
-          store.addNodeToSelection(rootId);
+          store.addNodeToSelection(targetId);
         }
         dragTarget = {
           type: 'nodes',
           ids: this.draggableIds(store.selection.nodes),
           anchor: hit.point,
         };
-      } else if (store.isInSelection(hit.nodeId)) {
+      } else if (drill
+        ? store.selection.nodes.includes(targetId)
+        : store.isInSelection(hit.nodeId)) {
+        // Press on an already-selected item keeps the set for the
+        // drag. A plain press inside a selected group drags the
+        // group; a drill press only keeps the set when the
+        // drilled item itself is selected, else it replaces the
+        // group selection with the item.
         dragTarget = {
           type: 'nodes',
           ids: this.draggableIds(store.selection.nodes),
           anchor: hit.point,
         };
       } else {
-        store.selectNodes([rootId]);
-        dragTarget = { type: 'nodes', ids: [rootId], anchor: hit.point };
+        store.selectNodes([targetId]);
+        dragTarget = { type: 'nodes', ids: [targetId], anchor: hit.point };
       }
     }
 
@@ -2277,6 +2334,11 @@ export class Controller {
 
   onPointerMove(event) {
     const { drag, store } = this;
+    if (!drag) {
+      this.hoverPointer = {
+        clientX: event.clientX, clientY: event.clientY,
+      };
+    }
     if (drag?.type === 'gizmo') {
       this.onGizmoDragMove(event);
       return;
@@ -2325,8 +2387,12 @@ export class Controller {
         );
         return;
       }
+      // Ctrl/Cmd held: hover previews the drilled item, so
+      // pivot/arrow/gizmo handles don't intercept the preview.
+      const drill = isGroupDrillModifier(event);
       // Pivot marker hover (hot in every pane, grab cursor).
-      if (store.pivot.enabled && !store.cleaveArmed && !store.insetArmed) {
+      if (!drill && store.pivot.enabled
+        && !store.cleaveArmed && !store.insetArmed) {
         const { px, py } = this.view.ndcFromEvent(event);
         const overPivot = Boolean(this.view.pickPivot(px, py));
         store.setPivotHot(overPivot);
@@ -2339,8 +2405,8 @@ export class Controller {
           return;
         }
       } else store.setPivotHot(false);
-      if (!store.gizmoMode && !store.cleaveArmed && !store.insetArmed
-        && !event.shiftKey) {
+      if (!drill && !store.gizmoMode && !store.cleaveArmed
+        && !store.insetArmed && !event.shiftKey) {
         const { px, py } = this.view.ndcFromEvent(event);
         const arrow = this.view.pickFaceArrow(px, py);
         this.view.setFaceArrowHover(Boolean(arrow));
@@ -2353,7 +2419,7 @@ export class Controller {
           return;
         }
       } else this.view.setFaceArrowHover(false);
-      if (store.gizmoMode && !store.cleaveArmed) {
+      if (!drill && store.gizmoMode && !store.cleaveArmed) {
         const { px, py } = this.view.ndcFromEvent(event);
         const handle = this.view.pickGizmoHandle(px, py);
         this.view.setGizmoHover(handle?.id ?? null);
@@ -2388,15 +2454,21 @@ export class Controller {
       // click cycle in progress.
       const { px, py } = this.view.ndcFromEvent(event);
       this.pickCycle.invalidateIfMoved(px, py);
+      if (drill) this.view.setGizmoHover(null);
       const hit = this.pickAt(event);
       this.hoverCandidate = hit && hit.kind !== 'object'
         ? {
           candidate: hit, key: elementKey(hit), x: px, y: py, mode: store.mode,
         }
         : null;
-      // Pre-highlight whatever a click would select — element or
-      // whole object/reference — in every mode.
-      this.view.setHover(hit);
+      // Pre-highlight whatever a click would select — element,
+      // whole object/reference, or (plain hover over a grouped
+      // item) its top-level group; Ctrl/Cmd previews the drilled
+      // item itself.
+      this.view.setHover(hoverHitForPick(hit, {
+        drill,
+        rootId: hit ? store.rootAncestorOf(hit.nodeId) : null,
+      }));
       this.applyCursor({ hoverKind: hit?.kind ?? null });
       return;
     }
@@ -2615,7 +2687,9 @@ export class Controller {
       this.marqueeEl.hidden = true;
       if (drag.active) {
         const result = this.view.marqueeSelect(drag.rect, store.mode);
-        if (result.nodeIds) {
+        if (result.nodeIds && !drag.drill) {
+          // Plain marquee promotes swept items to their top-level
+          // groups; a Ctrl/Cmd marquee keeps the drilled items.
           result.nodeIds = [...new Set(
             result.nodeIds.map((id) => store.rootAncestorOf(id)),
           )];
@@ -2633,11 +2707,22 @@ export class Controller {
         // Plain click on an object body in an element mode: select
         // it (makes it the active object in Vertex mode) — and say
         // so, so it never looks like an element click that
-        // silently became an object selection.
-        const rootId = store.rootAncestorOf(drag.hit.nodeId);
-        if (drag.shiftKey) store.addNodeToSelection(rootId);
-        else store.selectNodes([rootId]);
-        const name = store.scene.nodes[rootId]?.name ?? 'Object';
+        // silently became an object selection. Ctrl/Cmd selects
+        // the drilled object itself instead of its group;
+        // Ctrl+Shift adds it (drilling out of a selected group).
+        const targetId = pickTargetNodeId(drag.hit, {
+          drill: drag.drill,
+          rootId: store.rootAncestorOf(drag.hit.nodeId),
+        });
+        if (drag.shiftKey) {
+          if (store.isInSelection(targetId)
+            && !store.selection.nodes.includes(targetId)) {
+            store.toggleNode(targetId);
+          } else {
+            store.addNodeToSelection(targetId);
+          }
+        } else store.selectNodes([targetId]);
+        const name = store.scene.nodes[targetId]?.name ?? 'Object';
         store.setStatus(
           `${name} selected — click ${store.mode === 'edge' ? 'an' : 'a'} ${store.mode} to select it`,
         );
@@ -2670,6 +2755,12 @@ export class Controller {
 
   // --- keyboard -------------------------------------------------------------------
   onKeyDown(event) {
+    // Ctrl/Cmd toggles the group-drill hover preview in the
+    // HOVERED pane, which may not be the active pane.
+    if (event.key === 'Control' || event.key === 'Meta') {
+      this.refreshDrillHover(event);
+      return;
+    }
     // Shift toggles cleave snapping in the HOVERED pane, which
     // may not be the active pane (hover doesn't activate it).
     if (event.key === 'Shift' && this.cleavePointer) {

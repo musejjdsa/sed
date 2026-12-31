@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  ClickCycle, isVisibleDepth, occlusionPicking, orderPickCandidates,
+  ClickCycle, hoverHitForPick, isGroupDrillModifier, isVisibleDepth,
+  occlusionPicking, orderPickCandidates, pickTargetNodeId,
   visibleFaceHits,
 } from '../src/view/picking.js';
 
@@ -151,4 +152,70 @@ test('mergeHoverCandidate: hovered edge heads an empty click stack', async () =>
     mergeHoverCandidate([], null, { x: 100, y: 50, mode: 'edge' }),
     [],
   );
+});
+
+test('group drill: Ctrl/Cmd modifier, Shift alone is not drill', () => {
+  assert.equal(isGroupDrillModifier({ ctrlKey: true }), true);
+  assert.equal(isGroupDrillModifier({ metaKey: true }), true);
+  assert.equal(isGroupDrillModifier({ ctrlKey: true, shiftKey: true }), true);
+  assert.equal(isGroupDrillModifier({ shiftKey: true }), false);
+  assert.equal(isGroupDrillModifier({}), false);
+  assert.equal(isGroupDrillModifier(null), false);
+});
+
+test('group drill: target is the item itself, else top-level group', () => {
+  // Nested groups: hit object 'box' inside inner group inside
+  // outer group; rootId is the outer group.
+  const hit = { kind: 'object', nodeId: 'box' };
+  assert.equal(pickTargetNodeId(hit, { rootId: 'outer' }), 'outer');
+  assert.equal(pickTargetNodeId(hit, { drill: true, rootId: 'outer' }), 'box');
+  // Ungrouped item: drill and plain agree.
+  assert.equal(pickTargetNodeId(hit, { rootId: 'box' }), 'box');
+  assert.equal(pickTargetNodeId(hit, { drill: true, rootId: 'box' }), 'box');
+  assert.equal(pickTargetNodeId(hit), 'box');
+  assert.equal(pickTargetNodeId(null, { drill: true }), null);
+});
+
+test('group drill: hover previews group plain, drilled item with Ctrl', () => {
+  const hit = { kind: 'object', nodeId: 'box', point: [0, 0, 0] };
+  const plain = hoverHitForPick(hit, { rootId: 'outer' });
+  assert.equal(plain.nodeId, 'outer');
+  assert.equal(plain.groupHover, true);
+  assert.equal(plain.drilled, false);
+  const drilled = hoverHitForPick(hit, { drill: true, rootId: 'outer' });
+  assert.equal(drilled.nodeId, 'box');
+  assert.equal(drilled.groupHover, false);
+  assert.equal(drilled.drilled, true);
+  // Ungrouped: no group preview either way.
+  assert.equal(hoverHitForPick(hit, { rootId: 'box' }).groupHover, false);
+  assert.equal(
+    hoverHitForPick(hit, { drill: true, rootId: 'box' }).drilled, false,
+  );
+  // Element hits already name the drilled element; pass through.
+  for (const kind of ['vertex', 'edge', 'face']) {
+    const el = { kind, nodeId: 'box', index: 2 };
+    const hover = hoverHitForPick(el, { drill: true, rootId: 'outer' });
+    assert.equal(hover.nodeId, 'box');
+    assert.equal(hover.index, 2);
+    assert.equal(hover.groupHover, false);
+  }
+  assert.equal(hoverHitForPick(null, { drill: true }), null);
+});
+
+test('group drill wiring: controller/view/status hint', async () => {
+  const { readFileSync } = await import('node:fs');
+  const controller = readFileSync(
+    new URL('../src/app/controller.js', import.meta.url), 'utf8',
+  );
+  // Drill target + additive form + marquee/body-click paths.
+  assert.match(controller, /pickTargetNodeId\(hit, \{/);
+  assert.match(controller, /pickTargetNodeId\(drag\.hit, \{/);
+  assert.match(controller, /drag\.drill/);
+  assert.match(controller, /allObjects: isGroupDrillModifier\(event\)/);
+  assert.match(controller, /refreshDrillHover/);
+  const view = readFileSync(
+    new URL('../src/view/three-view.js', import.meta.url), 'utf8',
+  );
+  assert.match(view, /allObjects = false/);
+  assert.match(view, /descendantsOf\(scene, node\.id\)/);
 });
