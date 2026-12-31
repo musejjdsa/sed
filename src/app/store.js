@@ -24,7 +24,8 @@ import {
   elementTargets,
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
   targetsBoundsWorld,
-  bakeMask, bakeAllMasks, isMask, mergeAndWeld, activeVertexObjectIds,
+  bakeMask, bakeAllMasks, bakeIntersection, bakeAllIntersections,
+  isMask, isIntersection, mergeAndWeld, activeVertexObjectIds,
   unionObjects, unionObjectIds, cleanupObjects, cleanupObjectIds,
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
   planeCrossesObjects, worldMatrix, normalizeNodeSelection,
@@ -1540,7 +1541,10 @@ export class Store extends EventTarget {
     if (targetId && (targetId === maskId || !this.scene.nodes[targetId]
       || this.scene.nodes[targetId].kind === 'reference')) return;
     if ((mask.maskFor ?? null) === (targetId ?? null)) return;
-    this.mutate((scene) => { scene.nodes[maskId].maskFor = targetId ?? null; });
+    this.mutate((scene) => {
+      scene.nodes[maskId].maskFor = targetId ?? null;
+      if (targetId) scene.nodes[maskId].intersectFor = null;
+    });
     this.setStatus(targetId
       ? `${mask.name} is now a mask for ${this.scene.nodes[targetId].name} `
         + '(cut shown in Rendered panes)'
@@ -1610,6 +1614,91 @@ export class Store extends EventTarget {
       : result.outcome === 'swallowed' && !this.scene.nodes[targetId]
         ? `${masksLabel} swallowed ${target.name}; all removed`
         : `Baked ${masksLabel} into ${target.name}; masks removed`);
+    return result;
+  }
+
+  // Make an object an Intersection volume for a target (or clear
+  // with null): Rendered panes then draw only the part of the
+  // target inside it and hide the volume; Solids/Wireframe ghost it.
+  setIntersectFor(volumeId, targetId) {
+    const volume = this.scene.nodes[volumeId];
+    if (volume?.kind !== 'object') return;
+    if (targetId && (targetId === volumeId || !this.scene.nodes[targetId]
+      || this.scene.nodes[targetId].kind === 'reference')) return;
+    if ((volume.intersectFor ?? null) === (targetId ?? null)) return;
+    this.mutate((scene) => {
+      scene.nodes[volumeId].intersectFor = targetId ?? null;
+      if (targetId) scene.nodes[volumeId].maskFor = null;
+    });
+    this.setStatus(targetId
+      ? `${volume.name} is now an Intersection volume for `
+        + `${this.scene.nodes[targetId].name} `
+        + '(only the inside shows in Rendered panes)'
+      : `${volume.name} is no longer an Intersection volume`);
+  }
+
+  // Bake an Intersection volume permanently into its target.
+  bakeIntersection(volumeId) {
+    if (!isIntersection(this.scene, volumeId)) {
+      this.recordDiagnostic('Bake Intersection', 'refused',
+        'selection is not an Intersection volume');
+      return null;
+    }
+    const volumeName = this.scene.nodes[volumeId].name;
+    const targetId = this.scene.nodes[volumeId].intersectFor;
+    const targetName = this.scene.nodes[targetId].name;
+    const targetParent = parentOf(this.scene, targetId);
+    const result = this.mutate((scene) => bakeIntersection(scene, volumeId));
+    if (!result) {
+      this.recordDiagnostic('Bake Intersection', 'failed',
+        `${volumeName} into ${targetName}: no result`);
+      return null;
+    }
+    this.recordDiagnostic('Bake Intersection', 'success',
+      `${volumeName} into ${targetName}: ${result.outcome}`
+      + (result.madeSingleUser?.length
+        ? `; made single user: ${result.madeSingleUser.join(', ')}` : ''));
+    this.selectAfterBake(targetId, targetParent);
+    this.setStatus(result.outcome === 'contained'
+      ? `${targetName} was already inside ${volumeName}; `
+        + 'Intersection removed, target unchanged'
+      : result.outcome === 'empty' && !this.scene.nodes[targetId]
+        ? `${targetName} had nothing inside ${volumeName}; both removed`
+        : `Baked ${volumeName} into ${targetName}; Intersection removed`);
+    return result;
+  }
+
+  // Bake every Intersection volume directly targeting this node.
+  bakeAllIntersections(targetId) {
+    const target = this.scene.nodes[targetId];
+    const count = Object.values(this.scene.nodes)
+      .filter((node) => node.kind === 'object'
+        && node.intersectFor === targetId).length;
+    if (!target || !count) {
+      this.recordDiagnostic('Bake all Intersections', 'refused',
+        'no Intersection volumes target the selection');
+      return null;
+    }
+    const targetParent = parentOf(this.scene, targetId);
+    const result = this.mutate(
+      (scene) => bakeAllIntersections(scene, targetId),
+    );
+    if (!result) {
+      this.recordDiagnostic('Bake all Intersections', 'failed',
+        `${count} Intersection(s) into ${target.name}: no result`);
+      return null;
+    }
+    this.recordDiagnostic('Bake all Intersections', 'success',
+      `${count} Intersection(s) into ${target.name}: ${result.outcome}`
+      + (result.madeSingleUser?.length
+        ? `; made single user: ${result.madeSingleUser.join(', ')}` : ''));
+    this.selectAfterBake(targetId, targetParent);
+    const label = count === 1 ? '1 Intersection' : `${count} Intersections`;
+    this.setStatus(result.outcome === 'contained'
+      ? `${target.name} was already inside; ${label} removed, target unchanged`
+      : result.outcome === 'empty' && !this.scene.nodes[targetId]
+        ? `${target.name} had nothing inside; all removed`
+        : `Baked ${label} into ${target.name}; Intersections removed`);
     return result;
   }
 
@@ -1926,6 +2015,12 @@ export class Store extends EventTarget {
     if (result.retargetedMaskIds.length) {
       notes.push(`${plural(result.retargetedMaskIds.length, 'mask')} retargeted`);
     }
+    if (result.clearedIntersectionIds?.length) {
+      notes.push('Intersection assignment cleared');
+    }
+    if (result.retargetedIntersectionIds?.length) {
+      notes.push(`${plural(result.retargetedIntersectionIds.length, 'Intersection')} retargeted`);
+    }
     if (result.skippedIds.length) {
       notes.push(`${plural(result.skippedIds.length, 'reference plane')} skipped`);
     }
@@ -2013,6 +2108,12 @@ export class Store extends EventTarget {
     if (result.clearedMaskIds.length) notes.push('mask assignment cleared');
     if (result.retargetedMaskIds.length) {
       notes.push(`${plural(result.retargetedMaskIds.length, 'mask')} retargeted`);
+    }
+    if (result.clearedIntersectionIds?.length) {
+      notes.push('Intersection assignment cleared');
+    }
+    if (result.retargetedIntersectionIds?.length) {
+      notes.push(`${plural(result.retargetedIntersectionIds.length, 'Intersection')} retargeted`);
     }
     if (result.skippedIds.length) {
       notes.push(`${plural(result.skippedIds.length, 'reference plane')} skipped`);
@@ -3019,6 +3120,10 @@ export class Store extends EventTarget {
     if (result.clearedMaskIds.length) {
       notes.push(`${result.clearedMaskIds.length} mask assignment`
         + `${result.clearedMaskIds.length > 1 ? 's' : ''} cleared`);
+    }
+    if (result.clearedIntersectionIds?.length) {
+      notes.push(`${result.clearedIntersectionIds.length} Intersection assignment`
+        + `${result.clearedIntersectionIds.length > 1 ? 's' : ''} cleared`);
     }
     if (result.madeSingleUser?.length) {
       notes.push(`made single user: ${result.madeSingleUser.join(', ')}`);

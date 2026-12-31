@@ -17,7 +17,8 @@
 // from its unselected neighbours. Wireframe has no fill behind its
 // lines and the viewport is dark, so there unselected edges use a
 // subdued slate instead; visibility wins over the dark rule there.
-// Ghost masks keep their magenta tint in both cases.
+// Ghost modifiers keep their tint in both cases (mask magenta,
+// Intersection mint).
 
 export const ACCENT = '#ffb454'; // --sed-accent
 export const HOVER = '#ffe1b0'; // pale tint of the accent
@@ -26,6 +27,7 @@ export const BASE_VERTEX = '#dbe4f5';
 export const DARK_EDGE = '#14181f';
 export const WIREFRAME_EDGE = '#8fa3c8'; // medium slate, readable on dark
 export const MASK_TINT = '#ff5fd2'; // masks read magenta in Solids/Wireframe
+export const INTERSECTION_TINT = '#2ee6a8'; // Intersection volumes read mint
 
 // Draw layering for the transparent pass (three-view.js). Ordinary
 // object edges are transparent materials solely so they can sit in
@@ -154,11 +156,12 @@ export const objectHoverStyle = (selected) => ({
 // indication there); a selected element's owner and every other
 // unselected edge stay the default dark colour over fills, or
 // subdued slate in Wireframe where dark-on-dark was indiscernible.
-// Ghost masks keep magenta.
+// Ghost modifiers keep their tint.
 export const objectEdgeColor = ({
-  selected, ghost = false, mode = 'object', renderMode = 'rendered',
+  selected, ghost = false, ghostTint = MASK_TINT,
+  mode = 'object', renderMode = 'rendered',
 }) => {
   if (selected && mode === 'object') return ACCENT;
-  if (ghost) return MASK_TINT;
+  if (ghost) return ghostTint;
   return renderMode === 'wireframe' ? WIREFRAME_EDGE : DARK_EDGE;
 };

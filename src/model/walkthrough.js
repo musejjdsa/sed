@@ -11,9 +11,10 @@
 // (eye 0.17m, step 0.045m). Collision runs
 // against the triangulated world-space faces of every
 // effectively-On object (Ghost/Off pass through, reference
-// planes are editor aids and never collide, mask objects are
-// modifiers and do not collide — their targets collide raw, so
-// Bake Mask first if a cut doorway should be walkable). Under
+// planes are editor aids and never collide, mask/Intersection
+// objects are modifiers and do not collide — their targets
+// collide raw, so Bake Mask/Intersection first if the boolean
+// result should be walkable). Under
 // isolation only the isolated set collides, matching what
 // renders. The editor ground plane (y = 0) is solid too, so an
 // empty scene still has somewhere to stand.
@@ -176,16 +177,17 @@ const triangleNormal = ([a, b, c]) => {
 };
 
 // World-space collision triangles for the scene as it displays:
-// On objects only (isolation-aware), masks and reference
-// planes excluded. Each triangle carries its AABB for the
+// On objects only (isolation-aware), boolean modifiers and
+// reference planes excluded. Each triangle carries its AABB for the
 // broadphase checks in the solver.
 export const collectWalkTriangles = (scene, isolation = null) => {
   const triangles = [];
   for (const node of Object.values(scene?.nodes ?? {})) {
     if (node.kind !== 'object' || !node.mesh) continue;
-    // A mask is a modifier, not a solid; a dangling maskFor is
-    // an ordinary object again.
+    // A mask/Intersection is a modifier, not a solid; a dangling
+    // assignment is an ordinary object again.
     if (node.maskFor && scene.nodes[node.maskFor]) continue;
+    if (node.intersectFor && scene.nodes[node.intersectFor]) continue;
     const display = isolationDisplayVisibility(
       scene, isolation, node.id, effectiveVisibility(scene, node.id),
     );

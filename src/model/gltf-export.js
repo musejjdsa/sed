@@ -8,11 +8,11 @@
 //     pruning are dropped.
 //   * Reference image planes are editor aids, not model
 //     geometry, and are always excluded.
-//   * Masks export raw: a mask and its target both export as
-//     ordinary uncut objects (the boolean cut is a Rendered-pane
-//     display effect; Bake Mask first for a cut result). A mask
-//     whose own visibility is Ghost/Off is excluded like any
-//     other hidden object.
+//   * Masks and Intersection volumes export raw: modifier and
+//     target both export as ordinary unmodified objects (the
+//     boolean is a Rendered-pane display effect; Bake first for
+//     the boolean result). A modifier whose own visibility is
+//     Ghost/Off is excluded like any other hidden object.
 //   * Hierarchy, names and local transforms are preserved.
 //     Instances (shared meshId) share one glTF mesh; each
 //     instance node keeps its own transform.

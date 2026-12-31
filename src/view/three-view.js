@@ -22,8 +22,10 @@
 import * as THREE from 'three';
 import { edgesOf, faceNormal, triangulateFace, triangulatePolygon } from '../model/mesh-data.js';
 import {
-  activeVertexObjectIds, descendantsOf, frameBoundsWorld, isMask,
-  masksApplyingTo, sceneBoundsWorld, selectionBoundsWorld, worldMatrix,
+  activeVertexObjectIds, booleanModifierTarget, descendantsOf,
+  frameBoundsWorld, intersectionsApplyingTo, isBooleanModifier,
+  isIntersection, masksApplyingTo, sceneBoundsWorld,
+  selectionBoundsWorld, worldMatrix,
   worldPosition,
 } from '../model/scene-model.js';
 import {
@@ -39,7 +41,7 @@ import { isEdgeOn, pickEdgeOnFaces } from './face-picking.js';
 import {
   occlusionPicking, occlusionEpsilon, orderPickCandidates, visibleFaceHits,
 } from './picking.js';
-import { subtractMeshes } from '../model/csg.js';
+import { booleanMeshes } from '../model/csg.js';
 import { buildFloorGrid, buildGrid, disposeObject } from './grid.js';
 import { floorGridSpec } from './floor-grid.js';
 import {
@@ -55,7 +57,8 @@ import { nearestEdgePoint2D } from '../model/cleave.js';
 import { elementKey } from '../app/store.js';
 import { faceMaterial } from '../model/materials.js';
 import {
-  ACCENT, MASK_TINT, RENDER_ORDER, edgeOnHoverStyle, elementStyle,
+  ACCENT, INTERSECTION_TINT, MASK_TINT, RENDER_ORDER,
+  edgeOnHoverStyle, elementStyle,
   elementVisualState, objectEdgeColor, objectHoverStyle,
   overlayDepthSettings,
 } from './highlight.js';
@@ -204,7 +207,8 @@ export class ThreeView {
   // faces use an invisible material — the mesh stays in pickMeshes,
   // so face/vertex/edge picking and dragging are unaffected.
   materialsFor(node, selected, {
-    ghost = false, visibilityGhost = false, materialIds = [null],
+    ghost = false, ghostTint = MASK_TINT,
+    visibilityGhost = false, materialIds = [null],
   } = {}) {
     // Ghost visibility (outliner eye): faint fill + outline in
     // the Appearance ghost colour, depth-tested so On solids
@@ -239,7 +243,8 @@ export class ThreeView {
     }
     const edge = (extra = {}) => new THREE.LineBasicMaterial({
       color: objectEdgeColor({
-        selected, ghost, mode: this.store.mode, renderMode: this.renderMode,
+        selected, ghost, ghostTint,
+        mode: this.store.mode, renderMode: this.renderMode,
       }),
       // Transparent even when not a ghost, purely so the
       // renderOrder layering above the grid applies.
@@ -265,7 +270,7 @@ export class ThreeView {
       const color = material?.color ?? node.color;
       if (this.renderMode === 'solids') {
         const fill = new THREE.Color(color);
-        if (ghost) fill.lerp(new THREE.Color(MASK_TINT), 0.45);
+        if (ghost) fill.lerp(new THREE.Color(ghostTint), 0.45);
         if (selected) fill.lerp(new THREE.Color('#ffffff'), 0.22);
         const opacity = ghost ? 0.38 : (material?.opacity ?? 1);
         return new THREE.MeshBasicMaterial({
@@ -454,24 +459,29 @@ export class ThreeView {
     };
   }
 
-  // Rendered-mode cut result for a masked target: target minus every
-  // mask volume, built in world space (added at the model root, not
-  // under the node's own transform). Cached on the exact world
-  // geometry so selection/mode changes don't recompute the CSG;
-  // moving anything changes the key and recomputes live.
-  buildMaskedObject(id, maskIds, selected, { visibilityGhost = false } = {}) {
+  // Rendered-mode boolean result for a modified target:
+  // (target ∩ Intersection volumes) − mask volumes, built in world
+  // space (added at the model root, not under the node's own
+  // transform). Cached on the exact world geometry so selection/
+  // mode changes don't recompute the CSG; moving anything changes
+  // the key and recomputes live.
+  buildMaskedObject(id, maskIds, selected, {
+    visibilityGhost = false, intersectionIds = [],
+  } = {}) {
     const node = this.store.scene.nodes[id];
     const target = this.worldMesh(id);
     const masks = maskIds.map((maskId) => this.worldMesh(maskId));
-    const key = JSON.stringify([target, masks]);
+    const intersections = intersectionIds
+      .map((volumeId) => this.worldMesh(volumeId));
+    const key = JSON.stringify([target, intersections, masks]);
     let result = this.csgCache.get(key);
     if (!result) {
-      result = subtractMeshes(target, masks);
+      result = booleanMeshes(target, { intersections, masks });
       if (this.csgCache.size > 40) this.csgCache.clear();
       this.csgCache.set(key, result);
     }
     const group = new THREE.Group();
-    if (!result.triangles.length) return group; // fully masked away
+    if (!result.triangles.length) return group; // nothing remains
     // Group cut triangles by material like ordinary objects;
     // cavity surface (materialId null, faceIndex -1) renders as
     // the target's default material.
@@ -565,10 +575,12 @@ export class ThreeView {
       this.displayVisibility(id) === 'on'
       && !(
         this.renderMode === 'rendered'
-        && isMask(scene, id)
+        && isBooleanModifier(scene, id)
         && !masksApplyingTo(scene, id)
           .filter((maskId) => !isolated || isolated.has(maskId)).length
-        && !(isolated && !isolated.has(scene.nodes[id].maskFor))
+        && !intersectionsApplyingTo(scene, id)
+          .filter((volumeId) => !isolated || isolated.has(volumeId)).length
+        && !(isolated && !isolated.has(booleanModifierTarget(scene, id)))
       )
     ));
   }
@@ -742,6 +754,8 @@ export class ThreeView {
         : effectiveVisibility(scene, id);
       const applyingMasks = masksApplyingTo(scene, id)
         .filter((maskId) => !isolated || isolated.has(maskId));
+      const applyingIntersections = intersectionsApplyingTo(scene, id)
+        .filter((volumeId) => !isolated || isolated.has(volumeId));
       if (node.kind === 'group') {
         node.children.forEach((child) => object.add(buildNode(child)));
       } else if (visibility === 'off') {
@@ -756,25 +770,32 @@ export class ThreeView {
             { visibilityGhost: visibility === 'ghost' },
           ));
         }
-      } else if (this.renderMode === 'rendered' && applyingMasks.length) {
-        // Masked target: draw the cut result (world space, root level).
+      } else if (this.renderMode === 'rendered'
+        && (applyingMasks.length || applyingIntersections.length)) {
+        // Modified target: draw the boolean result (world, root).
         maskedObjects.push(this.buildMaskedObject(
           id, applyingMasks, this.store.isInSelection(id),
-          { visibilityGhost: visibility === 'ghost' },
+          {
+            visibilityGhost: visibility === 'ghost',
+            intersectionIds: applyingIntersections,
+          },
         ));
       } else if (visibility === 'on'
-        && this.renderMode === 'rendered' && isMask(scene, id)
-        && !(isolated && !isolated.has(node.maskFor))) {
-        // Pure mask: not drawn (and not pickable) in Rendered panes.
-        // A Ghost mask falls through and draws its faint outline.
+        && this.renderMode === 'rendered' && isBooleanModifier(scene, id)
+        && !(isolated && !isolated.has(booleanModifierTarget(scene, id)))) {
+        // Pure modifier: not drawn (nor pickable) in Rendered panes.
+        // A Ghost modifier falls through and draws its faint outline.
       } else {
         const selected = this.store.isInSelection(id);
         const visibilityGhost = visibility === 'ghost';
-        const ghost = !visibilityGhost && isMask(scene, id)
-          && !(isolated && !isolated.has(node.maskFor));
+        const ghost = !visibilityGhost && isBooleanModifier(scene, id)
+          && !(isolated && !isolated.has(booleanModifierTarget(scene, id)));
+        const ghostTint = isIntersection(scene, id)
+          ? INTERSECTION_TINT : MASK_TINT;
         const geometry = buildFaceGeometry(scene, node);
         const materials = this.materialsFor(node, selected, {
-          ghost, visibilityGhost, materialIds: geometry.userData.materialIds,
+          ghost, ghostTint, visibilityGhost,
+          materialIds: geometry.userData.materialIds,
         });
         const mesh = new THREE.Mesh(geometry, materials.face);
         mesh.userData.nodeId = id;
@@ -1655,7 +1676,8 @@ export class ThreeView {
   // occludes anything else. (Wireframe masks are plain edges —
   // no occlusion there anyway; Rendered masks aren't drawn.)
   isGhostMask(nodeId) {
-    return this.renderMode === 'solids' && isMask(this.store.scene, nodeId);
+    return this.renderMode === 'solids'
+      && isBooleanModifier(this.store.scene, nodeId);
   }
 
   // Raycast every pick mesh, both triangle sides: the back face of
@@ -1761,7 +1783,7 @@ export class ThreeView {
   pickFace(ndc) {
     const hits = this.surfaceHits(ndc);
     const hit = (this.renderMode !== 'rendered'
-      && hits.find((h) => isMask(this.store.scene, h.nodeId)))
+      && hits.find((h) => isBooleanModifier(this.store.scene, h.nodeId)))
       || hits[0];
     if (!hit) return null;
     return { nodeId: hit.nodeId, faceIndex: hit.faceIndex, point: hit.point };

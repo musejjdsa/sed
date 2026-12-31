@@ -428,18 +428,29 @@ export class InspectorPanel extends HTMLElement {
       return;
     }
     const node = scene.nodes[selection.nodes[0]];
-    // Mask assignment (objects only): this object cuts its target in
-    // Rendered panes. Targets may be objects or groups.
+    // Mask / Intersection assignment (objects only): a mask cuts
+    // its target in Rendered panes; an Intersection volume keeps
+    // only the part of its target inside it. Targets may be objects
+    // or groups; setting one clears the other.
+    const targetOptions = Object.values(scene.nodes)
+      .filter((n) => n.id !== node.id && n.kind !== 'reference')
+      .map((n) => `<sed-option value="${escapeHtml(n.id)}">`
+        + `${escapeHtml(n.name)} (${escapeHtml(n.kind)})</sed-option>`).join('');
     const maskField = node.kind === 'object' ? `
       <label class="field">
         <span>Mask for (cut in Rendered panes)</span>
         <sed-select data-mask-for aria-label="Mask for"
           value="${escapeHtml(node.maskFor ?? '')}">
           <sed-option value="">None — not a mask</sed-option>
-          ${Object.values(scene.nodes)
-            .filter((n) => n.id !== node.id && n.kind !== 'reference')
-            .map((n) => `<sed-option value="${escapeHtml(n.id)}">`
-              + `${escapeHtml(n.name)} (${escapeHtml(n.kind)})</sed-option>`).join('')}
+          ${targetOptions}
+        </sed-select>
+      </label>
+      <label class="field">
+        <span>Intersection for (only inside shows)</span>
+        <sed-select data-intersect-for aria-label="Intersection for"
+          value="${escapeHtml(node.intersectFor ?? '')}">
+          <sed-option value="">None — not an Intersection</sed-option>
+          ${targetOptions}
         </sed-select>
       </label>`
       : '';
@@ -473,17 +484,29 @@ export class InspectorPanel extends HTMLElement {
     const maskedBy = Object.values(scene.nodes)
       .filter((n) => n.kind === 'object' && n.maskFor === node.id)
       .map((n) => n.name);
+    const intersectedBy = Object.values(scene.nodes)
+      .filter((n) => n.kind === 'object' && n.intersectFor === node.id)
+      .map((n) => n.name);
     // Baking makes a mask permanent: target mesh replaced by the
     // cut result, mask removed (one undo step). Offered on the mask
     // itself, and as bake-all on a masked object/group.
-    const bakeButtons = (node.kind === 'object' && node.maskFor
-      && scene.nodes[node.maskFor]) || maskedBy.length ? `
+    const bakeButtons = (node.kind === 'object'
+      && ((node.maskFor && scene.nodes[node.maskFor])
+        || (node.intersectFor && scene.nodes[node.intersectFor])))
+      || maskedBy.length || intersectedBy.length ? `
       <div class="button-grid">
         ${node.kind === 'object' && node.maskFor && scene.nodes[node.maskFor]
           ? '<sed-button data-bake-mask title="Apply this mask to its target permanently and remove the mask">Bake Mask</sed-button>'
           : ''}
         ${maskedBy.length
           ? '<sed-button data-bake-all-masks title="Apply every mask on this target permanently and remove the masks">Bake All Masks</sed-button>'
+          : ''}
+        ${node.kind === 'object' && node.intersectFor
+          && scene.nodes[node.intersectFor]
+          ? '<sed-button data-bake-intersection title="Apply this Intersection to its target permanently and remove the volume">Bake Intersection</sed-button>'
+          : ''}
+        ${intersectedBy.length
+          ? '<sed-button data-bake-all-intersections title="Apply every Intersection on this target permanently and remove the volumes">Bake All Intersections</sed-button>'
           : ''}
       </div>` : '';
     // Reference plane settings. Height is derived (width / aspect).
@@ -600,9 +623,11 @@ export class InspectorPanel extends HTMLElement {
       ${section('visibility', 'Visibility', visibilityField)}
       ${section('segments', 'Segments', primitiveField)}
       ${section('reference', 'Reference', referenceField)}
-      ${section('mask', 'Mask', maskField
+      ${section('mask', 'Mask / Intersection', maskField
         + (maskedBy.length
-          ? `<p class="hint">Masked by: ${maskedBy.map(escapeHtml).join(', ')}</p>` : ''))}
+          ? `<p class="hint">Masked by: ${maskedBy.map(escapeHtml).join(', ')}</p>` : '')
+        + (intersectedBy.length
+          ? `<p class="hint">Intersection by: ${intersectedBy.map(escapeHtml).join(', ')}</p>` : ''))}
       ${section('actions', 'Actions',
         bakeButtons + unionButton + cleanupButton)}
       ${section('pivot', 'Pivot', pivotFields())}`;
@@ -642,6 +667,16 @@ export class InspectorPanel extends HTMLElement {
     });
     this.querySelector('[data-bake-all-masks]')?.addEventListener('click', () => {
       store.bakeAllMasks(node.id);
+    });
+    this.querySelector('[data-intersect-for]')?.addEventListener('change', (event) => {
+      store.setIntersectFor(node.id, event.target.value || null);
+      event.target.blur();
+    });
+    this.querySelector('[data-bake-intersection]')?.addEventListener('click', () => {
+      store.bakeIntersection(node.id);
+    });
+    this.querySelector('[data-bake-all-intersections]')?.addEventListener('click', () => {
+      store.bakeAllIntersections(node.id);
     });
     bindUnion();
     bindCleanup();

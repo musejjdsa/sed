@@ -862,6 +862,28 @@ leaves the outer surface intact (the cavity is enclosed); the mask
 must reach a surface to open it. A mask that is itself masked renders
 cut by its own mask; mutual masks cut each other.
 
+Intersections (the anti-mask): select an object and set
+**Intersection for** in the inspector to another object or group.
+In Rendered panes only the part of the target *inside* the
+Intersection volume is drawn (boolean intersection, live from the
+transforms); the volume itself is not drawn or pickable there, and
+ghosts translucent mint in Solids / mint edges in Wireframe for
+positioning. Several Intersection volumes narrow the result
+(target ∩ A ∩ B), and masks and Intersections compose as
+(target ∩ I…) − M…. An object is a mask or an Intersection volume,
+never both — setting one clears the other. **Bake Intersection** /
+**Bake All Intersections** (inspector, Model menu) make it
+permanent like Bake Mask: a volume that already contains the whole
+target is simply removed; one that misses it entirely removes
+both. Assignments are undoable, saved in Export/Import JSON, and
+labelled in the outliner as "Box 1 — Intersection → Cube".
+Walkthrough collision and GLB export treat Intersections like
+masks: the volume does not collide/export as a boolean, the target
+collides/exports raw — Bake first for the boolean result.
+Cleaving an Intersection volume (or its target) clears the
+assignment, since both halves applying would keep only the cleave
+plane.
+
 Reference image planes: **Add Reference Image…** (Objects section)
 loads a JPEG/PNG as a flat plane in the scene, facing the active
 pane's view, fitted to 90% of its visible height and centered on

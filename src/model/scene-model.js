@@ -2,13 +2,15 @@
 //   scene = { nodes: { [id]: node }, roots: [id, ...], nextId: number,
 //             materials: { [id]: material }, nextMaterialId: number }
 //   object node = { id, kind:'object', name, color, materialId, mesh,
-//                   meshId, position, rotationDeg, maskFor, visibility,
+//                   meshId, position, rotationDeg, maskFor, intersectFor,
+//                   visibility,
 //                   visible, primitive? } — meshId names the shared
 //                   mesh data (scene.meshes library): nodes with the
 //                   same meshId are instances of one another and
 //                   share mesh + face materials + default material +
 //                   primitive params, while transform/name/visibility/
-//                   maskFor stay per-node. primitive holds parametric segment
+//                   maskFor/intersectFor stay per-node. primitive holds
+//                   parametric segment
 //                   counts for Plane/Circle while the mesh is still
 //                   the untouched generated grid/disc; any vertex/
 //                   element edit clears it (plain mesh from then on)
@@ -19,6 +21,10 @@
 // maskFor is null, or the id of the object/group this object masks:
 // in Rendered panes the target renders as target-minus-this-volume
 // and the mask itself is not drawn (see src/model/csg.js).
+// intersectFor is the anti-mask: the target renders as only the
+// part INSIDE this volume (boolean intersection), and this object
+// likewise is not drawn in Rendered panes. An object is a mask or
+// an Intersection volume, never both (setting one clears the other).
 //   group  node = { id, kind:'group',  name, children:[id,...], position,
 //                   rotationDeg, visibility, visible }
 //   reference node = { id, kind:'reference', name, position, rotationDeg,
@@ -49,7 +55,9 @@ import {
   normalizeReference, referenceCorners,
   referencePlaneMatrix, referenceRotationForView,
 } from './reference.js';
-import { subtractMeshes, unionMeshes, meshFromTriangles } from './csg.js';
+import {
+  subtractMeshes, intersectMeshes, unionMeshes, meshFromTriangles,
+} from './csg.js';
 import {
   cleaveFace, cleaveFaceBetween, weldMesh, WELD_EPSILON, cleanupMesh,
 } from './operations.js';
@@ -256,6 +264,7 @@ const addPrimitive = (scene, {
     position: [...position],
     rotationDeg: [0, 0, 0],
     maskFor: null,
+    intersectFor: null,
     visibility: 'on',
     visible: true,
     ...(primitive ? { primitive: { ...primitive } } : {}),
@@ -563,6 +572,7 @@ const emptyHierarchyReport = () => ({
   orphansRecovered: [],
   emptyGroupsRemoved: [],
   danglingMasksCleared: [],
+  danglingIntersectionsCleared: [],
   nextIdAdvanced: false,
 });
 
@@ -581,6 +591,8 @@ export const hierarchyRepairSummary = (report) => {
   add(report.emptyGroupsRemoved.length,
     `repair-emptied group(s) removed (${report.emptyGroupsRemoved.join(', ')})`);
   add(report.danglingMasksCleared.length, 'dangling mask target(s) cleared');
+  add(report.danglingIntersectionsCleared.length,
+    'dangling Intersection target(s) cleared');
   if (report.nextIdAdvanced) parts.push('nextId advanced past live ids');
   return parts.length ? parts.join('; ') : null;
 };
@@ -609,6 +621,11 @@ export const validateSceneHierarchy = (scene) => {
       && (!nodes[node.maskFor] || node.maskFor === id
         || nodes[node.maskFor].kind === 'reference')) {
       issues.push(`dangling mask target ${id}→${node.maskFor}`);
+    }
+    if (node.kind === 'object' && node.intersectFor
+      && (!nodes[node.intersectFor] || node.intersectFor === id
+        || nodes[node.intersectFor].kind === 'reference')) {
+      issues.push(`dangling Intersection target ${id}→${node.intersectFor}`);
     }
   };
   if (!Array.isArray(scene?.roots)) issues.push('roots is not an array');
@@ -672,12 +689,21 @@ export const repairSceneHierarchy = (scene) => {
     }
   }
   for (const node of Object.values(nodes)) {
-    if (node.kind === 'object' && node.maskFor
+    if (node.kind !== 'object') continue;
+    if (node.maskFor
       && (!nodes[node.maskFor] || node.maskFor === node.id
         || nodes[node.maskFor].kind === 'reference')) {
       report.danglingMasksCleared.push(node.id);
       node.maskFor = null;
     }
+    if (node.intersectFor
+      && (!nodes[node.intersectFor] || node.intersectFor === node.id
+        || nodes[node.intersectFor].kind === 'reference')) {
+      report.danglingIntersectionsCleared.push(node.id);
+      node.intersectFor = null;
+    }
+    // Never both: a hand-edited scene claiming both keeps the mask.
+    if (node.maskFor && node.intersectFor) node.intersectFor = null;
   }
   const beforeNextId = scene.nextId;
   if (!Number.isInteger(scene.nextId) || scene.nextId < 1) scene.nextId = 1;
@@ -757,11 +783,14 @@ export const activeVertexObjectIds = (scene, selection) => {
 };
 
 
-// --- Masks --------------------------------------------------------------------
+// --- Masks and Intersections --------------------------------------------------
 // An object with maskFor set is a mask: Rendered panes draw its target
-// minus the mask's volume and don't draw the mask itself. A mask
-// targets one object or group (group = every object inside it);
-// several masks may target the same node.
+// minus the mask's volume and don't draw the mask itself. An object
+// with intersectFor set is an Intersection volume (the anti-mask):
+// Rendered panes draw only the part of its target inside the volume
+// and don't draw the volume itself. Either targets one object or
+// group (group = every object inside it); several may target the
+// same node, and both kinds may apply at once ((target ∩ I…) − M…).
 
 export const ancestorsOf = (scene, id) => {
   const ancestors = [];
@@ -789,16 +818,48 @@ export const isMask = (scene, id) => {
     && Boolean(scene.nodes[node.maskFor]);
 };
 
-// Clear mask assignments pointing at any of `ids` (target deleted or
-// group dissolved): those masks become ordinary objects again.
+// Intersection volume ids whose keep-inside applies to object `id`
+// (targeted directly or via an ancestor group; never itself).
+export const intersectionsApplyingTo = (scene, id) => Object.values(scene.nodes)
+  .filter((node) => node.kind === 'object' && node.intersectFor && node.id !== id
+    && (node.intersectFor === id
+      || ancestorsOf(scene, id).includes(node.intersectFor)))
+  .map((node) => node.id);
+
+export const isIntersection = (scene, id) => {
+  const node = scene.nodes[id];
+  return node?.kind === 'object' && Boolean(node.intersectFor)
+    && Boolean(scene.nodes[node.intersectFor]);
+};
+
+// Either boolean modifier (mask or Intersection volume): hidden in
+// Rendered panes, ghosted in Solids/Wireframe, not a solid itself.
+export const isBooleanModifier = (scene, id) => (
+  isMask(scene, id) || isIntersection(scene, id)
+);
+
+// The target a boolean modifier points at, or null.
+export const booleanModifierTarget = (scene, id) => {
+  const node = scene.nodes[id];
+  if (node?.kind !== 'object') return null;
+  return node.maskFor ?? node.intersectFor ?? null;
+};
+
+// Clear mask/Intersection assignments pointing at any of `ids`
+// (target deleted or group dissolved): those modifiers become
+// ordinary objects again.
 export const clearMasksPointingAt = (scene, ids) => {
   const gone = new Set(ids);
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind === 'object' && node.maskFor && gone.has(node.maskFor)) {
-      node.maskFor = null;
+    if (node.kind !== 'object') continue;
+    if (node.maskFor && gone.has(node.maskFor)) node.maskFor = null;
+    if (node.intersectFor && gone.has(node.intersectFor)) {
+      node.intersectFor = null;
     }
   }
 };
+
+export const clearIntersectionsPointingAt = clearMasksPointingAt;
 
 // Local matrix of a node; world matrix walks up through parent groups.
 export const localMatrix = (node) => compose(node.position, node.rotationDeg);
@@ -2030,12 +2091,16 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
   };
   const parentId = parentOf(scene, id);
   const copyId = copySubtree(id);
-  // A copied mask keeps masking its target; if the target was copied
-  // too, it masks the copy instead of the original.
+  // A copied mask/Intersection keeps modifying its target; if the
+  // target was copied too, it modifies the copy instead.
   for (const newId of copiedIds.values()) {
     const copy = scene.nodes[newId];
-    if (copy.kind === 'object' && copy.maskFor && copiedIds.has(copy.maskFor)) {
+    if (copy.kind !== 'object') continue;
+    if (copy.maskFor && copiedIds.has(copy.maskFor)) {
       copy.maskFor = copiedIds.get(copy.maskFor);
+    }
+    if (copy.intersectFor && copiedIds.has(copy.intersectFor)) {
+      copy.intersectFor = copiedIds.get(copy.intersectFor);
     }
   }
   if (parentId) scene.nodes[parentId].children.push(copyId);
@@ -2061,16 +2126,19 @@ export const deleteNode = (scene, id) => {
   syncSharedMeshes(scene);
 };
 
-// --- Baking masks -------------------------------------------------------------
-// Baking makes a mask permanent: each target object's mesh is
-// replaced in place by target-minus-mask (computed in world space,
-// welded back into shared-vertex topology, transformed back into the
-// target's local space so id/name/color/transform/group survive),
-// then the mask node is removed. Other masks on the same target stay
-// live. A mask that cuts nothing just goes away with the target
-// untouched (no needless triangulation); a mask that swallows a
-// target entirely removes that target too — the resulting object is
-// gone, which is the logical bake, and undo restores everything.
+// --- Baking masks and Intersections -------------------------------------------
+// Baking makes a modifier permanent: each target object's mesh is
+// replaced in place by the boolean result (target-minus-mask, or
+// target-inside-Intersection; computed in world space, welded back
+// into shared-vertex topology, transformed back into the target's
+// local space so id/name/color/transform/group survive), then the
+// modifier node is removed. Other modifiers on the same target stay
+// live. A mask that cuts nothing (or an Intersection volume that
+// already contains the whole target) just goes away with the target
+// untouched (no needless triangulation); a result with no volume
+// left (mask swallowed it, or Intersection missed it entirely)
+// removes that target too — the resulting object is gone, which is
+// the logical bake, and undo restores everything.
 
 export const meshInWorld = (scene, id) => {
   const node = scene.nodes[id];
@@ -2210,11 +2278,12 @@ const cleanSolidMesh = (mesh) => {
   return welded;
 };
 
-// Shared core: bake `maskIds` into every object under `targetId`
-// (the object itself, or each descendant object of a group; the
-// masks themselves are never targets). Returns a summary, or null
-// when there is nothing valid to bake. Mutates the scene.
-const bakeMasksInto = (scene, maskIds, targetId) => {
+// Shared core: bake modifier `maskIds` (mode 'mask' subtracts,
+// mode 'intersection' keeps only the inside) into every object
+// under `targetId` (the object itself, or each descendant object
+// of a group; the modifiers themselves are never targets). Returns
+// a summary, or null when there is nothing valid to bake.
+const bakeMasksInto = (scene, maskIds, targetId, mode = 'mask') => {
   const target = scene.nodes[targetId];
   const masks = maskIds.filter((id) => scene.nodes[id]?.kind === 'object');
   if (!target || target.kind === 'reference' || !masks.length) return null;
@@ -2258,13 +2327,16 @@ const bakeMasksInto = (scene, maskIds, targetId) => {
     if (cleaned) cleanedIds.push(id);
     const effective = cleaned ?? world;
     const originalVolume = Math.abs(signedVolume(effective));
-    const result = subtractMeshes(effective, maskWorldMeshes);
+    const result = mode === 'intersection'
+      ? intersectMeshes(effective, maskWorldMeshes)
+      : subtractMeshes(effective, maskWorldMeshes);
     const tolerance = Math.max(1e-9, originalVolume * 1e-7);
     let outcome = 'baked';
     if (!result.triangles.length || result.volume <= tolerance) {
-      outcome = 'swallowed';
+      outcome = 'swallowed'; // nothing of the target remains
     } else if (result.volume >= originalVolume - tolerance) {
-      outcome = 'untouched'; // no intersection (or a mere touch)
+      // Mask missed/touched, or Intersection already contains all.
+      outcome = 'untouched';
     }
     return { id, outcome, result };
   });
@@ -2305,11 +2377,14 @@ const bakeMasksInto = (scene, maskIds, targetId) => {
   const outcome = bakedIds.length
     ? 'baked'
     : swallowedIds.length
-      ? 'swallowed'
-      : 'no-intersection';
+      ? (mode === 'intersection' ? 'empty' : 'swallowed')
+      : (mode === 'intersection' ? 'contained' : 'no-intersection');
   return {
     targetId,
+    mode,
     maskIds: removedMaskIds,
+    modifierIds: removedMaskIds,
+    intersectionIds: mode === 'intersection' ? removedMaskIds : [],
     bakedIds,
     swallowedIds,
     untouchedIds,
@@ -2334,6 +2409,28 @@ export const bakeAllMasks = (scene, targetId) => {
     .map((node) => node.id);
   if (!maskIds.length) return null;
   return bakeMasksInto(scene, maskIds, targetId);
+};
+
+// Bake one Intersection volume into its target: the target keeps
+// only the part inside the volume, permanently. Null when
+// `intersectionId` isn't an Intersection volume.
+export const bakeIntersection = (scene, intersectionId) => {
+  if (!isIntersection(scene, intersectionId)) return null;
+  return bakeMasksInto(
+    scene, [intersectionId], scene.nodes[intersectionId].intersectFor,
+    'intersection',
+  );
+};
+
+// Bake every Intersection volume directly targeting `targetId` at
+// once (target ∩ A ∩ B …). Ancestor-group volumes excluded, like
+// bakeAllMasks. Null when none apply.
+export const bakeAllIntersections = (scene, targetId) => {
+  const ids = Object.values(scene.nodes)
+    .filter((node) => node.kind === 'object' && node.intersectFor === targetId)
+    .map((node) => node.id);
+  if (!ids.length) return null;
+  return bakeMasksInto(scene, ids, targetId, 'intersection');
 };
 
 // --- Merge & weld -------------------------------------------------------------
@@ -2365,11 +2462,19 @@ export const bakeAllMasks = (scene, targetId) => {
 const absorbObjects = (scene, ids, objectIds, summary) => {
   const [keepId, ...otherIds] = objectIds;
   const keep = scene.nodes[keepId];
-  // Mask assignment of the absorbed set, decided before removal:
-  // preserved only when unanimous on one external target.
+  // Mask/Intersection assignment of the absorbed set, decided
+  // before removal: preserved only when unanimous on one external
+  // target (the merged/unioned volume is then that modifier).
   const ownTargets = new Set(objectIds.map((id) => scene.nodes[id].maskFor));
   const unanimousTarget = ownTargets.size === 1
     ? [...ownTargets][0] : undefined;
+  const ownIntersectTargets = new Set(
+    objectIds.map((id) => scene.nodes[id].intersectFor ?? null),
+  );
+  const unanimousIntersectTarget = ownIntersectTargets.size === 1
+    ? [...ownIntersectTargets][0] : undefined;
+  summary.clearedIntersectionIds ??= [];
+  summary.retargetedIntersectionIds ??= [];
   const removedSet = new Set(otherIds);
   // Remove absorbed nodes by hand rather than deleteNode: its
   // mask clearing would lose assignments this absorb retargets.
@@ -2409,25 +2514,40 @@ const absorbObjects = (scene, ids, objectIds, summary) => {
     ...removedSet, ...summary.removedGroupIds,
   ]);
 
-  // The kept object's own mask assignment.
+  // The kept object's own mask/Intersection assignment (never both).
   if (unanimousTarget && !goneTargets.has(unanimousTarget)
     && unanimousTarget !== keepId && scene.nodes[unanimousTarget]) {
     keep.maskFor = unanimousTarget;
+    keep.intersectFor = null;
+  } else if (unanimousIntersectTarget
+    && !goneTargets.has(unanimousIntersectTarget)
+    && unanimousIntersectTarget !== keepId
+    && scene.nodes[unanimousIntersectTarget]) {
+    keep.maskFor = null;
+    keep.intersectFor = unanimousIntersectTarget;
   } else {
     if ([...ownTargets].some(Boolean)) summary.clearedMaskIds.push(keepId);
+    if ([...ownIntersectTargets].some(Boolean)) {
+      summary.clearedIntersectionIds.push(keepId);
+    }
     keep.maskFor = null;
+    keep.intersectFor = null;
   }
-  // External masks that pointed at absorbed geometry now point
+  // External modifiers that pointed at absorbed geometry now point
   // at the kept object, which contains that geometry.
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind !== 'object' || node.id === keepId || !node.maskFor) {
-      continue;
-    }
-    if (goneTargets.has(node.maskFor)) {
+    if (node.kind !== 'object' || node.id === keepId) continue;
+    if (node.maskFor && goneTargets.has(node.maskFor)) {
       node.maskFor = keepId;
       summary.retargetedMaskIds.push(node.id);
-    } else if (!scene.nodes[node.maskFor]) {
+    } else if (node.maskFor && !scene.nodes[node.maskFor]) {
       node.maskFor = null;
+    }
+    if (node.intersectFor && goneTargets.has(node.intersectFor)) {
+      node.intersectFor = keepId;
+      summary.retargetedIntersectionIds.push(node.id);
+    } else if (node.intersectFor && !scene.nodes[node.intersectFor]) {
+      node.intersectFor = null;
     }
   }
   // Absorbed instances leave their sets; prune the mesh library.
@@ -2485,6 +2605,8 @@ export const mergeAndWeld = (scene, ids, epsilon = WELD_EPSILON) => {
     removedGroupIds: [],
     clearedMaskIds: [],
     retargetedMaskIds: [],
+    clearedIntersectionIds: [],
+    retargetedIntersectionIds: [],
     changed,
     weldedVertices: welded.weldedVertices,
     removedFaces: welded.removedFaces,
@@ -2766,6 +2888,8 @@ export const unionObjects = (scene, ids) => {
     removedGroupIds: [],
     clearedMaskIds: [],
     retargetedMaskIds: [],
+    clearedIntersectionIds: [],
+    retargetedIntersectionIds: [],
     madeSingleUser: [],
     volumeBefore: 0,
     volumeAfter: 0,
@@ -3128,7 +3252,10 @@ export const planeCrossesObjects = (scene, ids, plane) => {
 // mask keep masking its target (their union is the original mask
 // volume), unless the target is itself being cleaved; masks
 // pointing AT a cleaved object are cleared (one maskFor cannot
-// name both halves) and counted in `clearedMaskIds`.
+// name both halves) and counted in `clearedMaskIds`. Intersection
+// volumes are cleared when either they or their target is cleaved
+// (both halves applying would keep only the cleave plane), counted
+// in `clearedIntersectionIds`.
 // Returns { cleaved: [{ id, newId, name }], untouchedIds,
 // clearedMaskIds, resultIds } or null when nothing was cut
 // (scene untouched).
@@ -3210,14 +3337,20 @@ export const cleaveObjects = (scene, ids, plane) => {
 
   const cleavedIds = new Set(plans.map((plan) => plan.id));
   const clearedMaskIds = [];
+  const clearedIntersectionIds = [];
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind !== 'object' || !node.maskFor) continue;
+    if (node.kind !== 'object') continue;
     // A mask whose target is being cleaved can't follow both
     // halves; a cleaved mask keeps its target unless that target
     // is also being cleaved (same problem from the other side).
-    if (cleavedIds.has(node.maskFor)) {
+    if (node.maskFor && cleavedIds.has(node.maskFor)) {
       node.maskFor = null;
       clearedMaskIds.push(node.id);
+    }
+    if (node.intersectFor
+      && (cleavedIds.has(node.intersectFor) || cleavedIds.has(node.id))) {
+      node.intersectFor = null;
+      clearedIntersectionIds.push(node.id);
     }
   }
 
@@ -3241,8 +3374,10 @@ export const cleaveObjects = (scene, ids, plane) => {
       position: [...node.position],
       rotationDeg: [...node.rotationDeg],
       // Both halves of a mask keep masking the target (cleared
-      // above when the target itself was cleaved).
+      // above when the target itself was cleaved). Intersection
+      // assignment was cleared above for cleaved volumes.
       maskFor: node.maskFor,
+      intersectFor: null,
     };
     delete sibling.primitive;
     delete node.primitive;
@@ -3261,6 +3396,7 @@ export const cleaveObjects = (scene, ids, plane) => {
     cleaved,
     untouchedIds,
     clearedMaskIds,
+    clearedIntersectionIds,
     madeSingleUser,
     // The cleaved-off (positive-side) halves, for selection.
     resultIds: cleaved.map((entry) => entry.newId),
@@ -3547,6 +3683,7 @@ const convertSpaceScene = (data) => {
         .map((face) => [...face]);
       if (!vertices.length || !faces.length) continue;
       const maskTarget = entry.maskTarget ?? entry.maskFor;
+      const intersectTarget = entry.intersectTarget ?? entry.intersectFor;
       node = {
         kind: 'object',
         name: nameOr(entry.name, `Object ${objectCount + 1}`),
@@ -3558,6 +3695,8 @@ const convertSpaceScene = (data) => {
         // Resolved to a converted id below, once all nodes exist.
         maskFor: typeof maskTarget === 'string'
           ? maskTarget : (maskTarget?.id ?? null),
+        intersectFor: typeof intersectTarget === 'string'
+          ? intersectTarget : (intersectTarget?.id ?? null),
         visibility: normalizeVisibility(entry.visibility, entry.visible),
         visible: normalizeVisibility(entry.visibility, entry.visible) !== 'off',
       };
@@ -3571,12 +3710,19 @@ const convertSpaceScene = (data) => {
     if (typeof entry.groupId === 'string') parentWanted.set(node.id, entry.groupId);
   }
 
-  // Resolve mask targets through the id maps (object or group).
+  // Resolve modifier targets through the id maps (object or group).
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind !== 'object' || !node.maskFor) continue;
-    node.maskFor = objectIdBySpaceId.get(node.maskFor)
-      ?? groupIdBySpaceId.get(node.maskFor)
-      ?? (scene.nodes[node.maskFor] ? node.maskFor : null);
+    if (node.kind !== 'object') continue;
+    if (node.maskFor) {
+      node.maskFor = objectIdBySpaceId.get(node.maskFor)
+        ?? groupIdBySpaceId.get(node.maskFor)
+        ?? (scene.nodes[node.maskFor] ? node.maskFor : null);
+    }
+    if (node.intersectFor) {
+      node.intersectFor = objectIdBySpaceId.get(node.intersectFor)
+        ?? groupIdBySpaceId.get(node.intersectFor)
+        ?? (scene.nodes[node.intersectFor] ? node.intersectFor : null);
+    }
   }
 
   // Membership: group member lists and objects' groupId, first
@@ -3715,10 +3861,17 @@ export const deserializeSceneWithReport = (json) => {
         delete node.primitive;
       }
     }
-    // Masks target objects/groups only — never reference planes.
+    // Modifiers target objects/groups only — never reference planes,
+    // and an object is never both a mask and an Intersection volume.
     if (!node.maskFor || node.maskFor === node.id || !scene.nodes[node.maskFor]
       || scene.nodes[node.maskFor].kind === 'reference') {
       node.maskFor = null;
+    }
+    if (!node.intersectFor || node.intersectFor === node.id
+      || !scene.nodes[node.intersectFor]
+      || scene.nodes[node.intersectFor].kind === 'reference'
+      || node.maskFor) {
+      node.intersectFor = null;
     }
   }
   // Legacy scenes (pre-1.1) stored screen-space reference images per

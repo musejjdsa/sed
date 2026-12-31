@@ -1304,6 +1304,13 @@ export class ModelerApp extends HTMLElement {
         if (node?.kind === 'object' && node.maskFor) store.bakeMask(selectedId);
         else if (node) store.bakeAllMasks(selectedId);
       },
+      'bake-intersection': () => {
+        const [selectedId] = store.selection.nodes;
+        const node = store.scene.nodes[selectedId];
+        if (node?.kind === 'object' && node.intersectFor) {
+          store.bakeIntersection(selectedId);
+        } else if (node) store.bakeAllIntersections(selectedId);
+      },
       'apply-rotation': () => store.applyTransformsSelected('rotation'),
       'apply-position': () => store.applyTransformsSelected('position'),
       'apply-all': () => store.applyTransformsSelected('all'),
