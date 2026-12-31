@@ -175,7 +175,9 @@ edge still stands out. The hovered element is the element a
 click at that spot selects. Whole items pre-highlight the same
 way: hovering an object or reference plane (Object mode, or an
 object body in an element mode) redraws its edges/border pale,
-brightened when already selected. The cursor names the next
+brightened when already selected — for a grouped item the whole
+top-level group outlines, narrowing to the item itself while
+Ctrl/Cmd is held (group drill, below). The cursor names the next
 action: crosshair for cleave/marquee, ew-resize for inset,
 grab over anything hovered, the pivot, the face arrow, gizmo
 handles (nwse-resize for Scale) and while Space arms pan,
@@ -751,6 +753,18 @@ children in place with world transforms preserved — ungrouping an
 inner group leaves the outer group intact.
 Clicking a grouped object in the viewport selects its top-level
 group; the outliner can select a child or inner group inside it.
+`Ctrl+Click` (`Cmd+Click` on macOS) ignores groups and selects the
+first item beneath the pointer itself — the object/reference in
+Object mode, the face/edge/vertex in the element modes (Vertex
+mode included, even when the grouped object is not active yet) —
+however deeply nested. `Ctrl+Shift+Click` adds that item to the
+selection (drilling out of a selected group when needed), and
+`Ctrl+drag` moves the drilled item without its group; a
+`Ctrl+marquee` likewise sweeps items, not groups. Hover previews
+the click: plain hover outlines the whole top-level group, holding
+Ctrl/Cmd narrows the outline to the drilled item (pressing or
+releasing it under a stationary cursor updates the preview live).
+The outliner is unaffected.
 Drag an outliner row to move it into a group (drop on the
 group's middle), between siblings (drop on a row's top/bottom
 edge — reorder, or reparent when that row lives elsewhere), or

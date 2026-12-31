@@ -11,11 +11,14 @@
 // alignment while dragging (add-to-selection at press), Alt =
 // cleave intersection / camera navigation. Shift = fine where
 // alignment has no meaning (Rotate/Scale/face arrow).
+// Ctrl/Cmd+click (v1.63.0) drills into groups: it selects the
+// item beneath the pointer instead of its top-level group, and
+// Ctrl+Shift+click adds that item.
 const MODE_HINTS = {
-  object: 'Object · drag move · Shift add/align · C cleave',
-  vertex: 'Vertex · drag pull · Shift add/align · Shift+F face',
-  edge: 'Edge · drag pull · Shift add/align · Shift+F face',
-  face: 'Face · drag move · Shift align · X extrude · I inset',
+  object: 'Object · drag · Shift add/align · Ctrl drill · C cleave',
+  vertex: 'Vertex · drag pull · Shift add/align · Ctrl drill',
+  edge: 'Edge · drag pull · Shift add/align · Ctrl drill',
+  face: 'Face · Shift align · Ctrl drill · X extrude · I inset',
 };
 
 const GIZMO_HINTS = {

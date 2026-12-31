@@ -10,7 +10,11 @@ test('hint: each edit mode names its main actions', () => {
   assert.match(statusHintFor({ mode: 'object' }), /C cleave/);
   assert.match(statusHintFor({ mode: 'vertex' }), /Shift add\/align/);
   assert.match(statusHintFor({ mode: 'edge' }), /Shift add\/align/);
-  assert.match(statusHintFor({ mode: 'face' }), /Shift align · X extrude · I inset/);
+  assert.match(statusHintFor({ mode: 'face' }), /Shift align · Ctrl drill · X extrude · I inset/);
+  // Ctrl/Cmd group drill is named in every edit mode.
+  for (const mode of ['object', 'vertex', 'edge', 'face']) {
+    assert.match(statusHintFor({ mode }), /Ctrl drill/, mode);
+  }
   assert.equal(statusHintFor(), statusHintFor({ mode: 'object' }));
   assert.equal(statusHintFor({ mode: 'junk' }), statusHintFor({ mode: 'object' }));
 });

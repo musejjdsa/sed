@@ -58,8 +58,8 @@ test('wiring: controller pre-highlights whole items, one cursor site', () => {
     new URL('../src/app/controller.js', import.meta.url), 'utf8',
   );
   // Hover is published for object/reference hits too, not just
-  // elements.
-  assert.match(controller, /this\.view\.setHover\(hit\);/);
+  // elements (group preview plain, drilled item with Ctrl).
+  assert.match(controller, /this\.view\.setHover\(hoverHitForPick\(hit, \{/);
   assert.doesNotMatch(
     controller, /setHover\(hit && hit\.kind !== 'object'/,
   );

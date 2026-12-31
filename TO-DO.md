@@ -409,3 +409,19 @@ the rest in the order proposed.
   Walkthrough/GLB follow mask conventions (raw unless baked).
   Cleave clears the assignment; merge/union retarget/preserve
   unanimous assignments like masks.~~
+
+## Ctrl+Click group drill — done in v1.63.0
+- ~~`Ctrl+Click` (`Cmd+Click` macOS) ignores groups: selects the
+  first item beneath the pointer per mode (Object = object/reference
+  itself, Face/Edge/Vertex = that element), even nested groups;
+  Vertex mode drills past the active-object restriction too.
+  `Ctrl+Shift+Click` adds the drilled item (replacing a selected
+  ancestor group when normalization requires), `Ctrl+drag` moves
+  the item without its group, `Ctrl+marquee` sweeps items not
+  groups. Plain hover outlines the top-level group; Ctrl held
+  previews the drilled item, updating live on press/release under
+  a stationary cursor. Pivot/face-arrow/gizmo handles don't
+  intercept a drill press/hover. Status hints name `Ctrl drill`
+  in every mode. Outliner unaffected. Pure model in picking.js
+  (`isGroupDrillModifier`/`pickTargetNodeId`/`hoverHitForPick`);
+  tests in tests/picking.test.js + tests/status-hint.test.js.~~

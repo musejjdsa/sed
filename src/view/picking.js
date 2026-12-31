@@ -123,6 +123,41 @@ export class ClickCycle {
 // through a Wireframe stack still walks front -> back.
 export const HOVER_CLICK_TOLERANCE_PX = 12;
 
+// Ctrl+Click (Cmd+Click on macOS) ignores groups: it selects the
+// first item beneath the pointer itself — the object/reference in
+// Object mode, the element's owner object in element modes —
+// however deeply nested, instead of promoting the hit to its
+// top-level group. Ctrl+Shift+Click is the additive form (the
+// controller mirrors Shift add/toggle semantics on the drilled
+// item). The outliner is unaffected; it already selects any node.
+export const isGroupDrillModifier = (event) => Boolean(
+  event?.ctrlKey || event?.metaKey,
+);
+
+// Node a viewport click on `hit` selects: the hit node itself
+// when drilling, else its top-level ancestor (`rootId`, computed
+// by the caller from the scene hierarchy; defaults to the hit).
+export const pickTargetNodeId = (hit, { drill = false, rootId = null } = {}) => {
+  if (!hit?.nodeId) return null;
+  return drill ? hit.nodeId : (rootId ?? hit.nodeId);
+};
+
+// Hover preview for a pick: what a click there would select.
+// Element hits already name the drilled element, so they pass
+// through. A whole-item hit (Object mode, or an object body in an
+// element mode) previews the top-level group normally and the
+// drilled item itself while Ctrl/Cmd is held — `groupHover`
+// tells the view to outline every descendant of the group.
+export const hoverHitForPick = (hit, { drill = false, rootId = null } = {}) => {
+  if (!hit) return null;
+  if (hit.kind !== 'object' || !rootId || rootId === hit.nodeId) {
+    return { ...hit, drilled: false, groupHover: false };
+  }
+  return drill
+    ? { ...hit, drilled: true, groupHover: false }
+    : { ...hit, nodeId: rootId, drilled: false, groupHover: true };
+};
+
 export const mergeHoverCandidate = (candidates, hover, click) => {
   if (!hover?.candidate || hover.mode !== click.mode) return candidates;
   if (hover.candidate.kind !== click.mode) return candidates;
