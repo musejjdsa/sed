@@ -458,3 +458,11 @@ the rest in the order proposed.
   default material; one undo, selection lands on the group;
   oversized inside thickness refuses in the dialog. Tests in
   tests/wall-in.test.js.~~
+
+## Group object counts — done in v1.66.0
+- ~~Group rows in the Scene list show a muted "N objects" badge
+  (descendant objects at any depth, subgroups/references not
+  counted as objects); row hover breaks down subgroups,
+  reference planes and direct children, and the inspector group
+  header repeats the breakdown. Pure model in group-counts.js
+  (cycle-safe); tests in tests/group-counts.test.js.~~

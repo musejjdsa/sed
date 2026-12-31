@@ -56,6 +56,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   gltf-export.js            binary glTF (.glb) export (tested)
   walkthrough.js            first-person walk physics/collision (tested)
   wall-in.js                Wall In box planner (tested)
+  group-counts.js           group member counts for outliner/inspector (tested)
   reference.js              reference image planes: defaults, orientation
   visibility.js             tri-state On/Ghost/Off visibility (tested)
 src/app/
@@ -722,6 +723,12 @@ so nothing overlaps. Boxes land in a "<reference> Walls" group
 beside the reference, inheriting its default material; one undo
 step, selection lands on the group. Oversized inside thickness
 refuses with the reason in the dialog.
+
+Group rows in the Scene list carry a muted count badge
+("12 objects" — descendant objects at any depth); hovering the
+row breaks it down (subgroups, reference planes, direct
+children), and a selected group's inspector header repeats the
+breakdown under its name.
 
 Instances: **Duplicate Linked** (Edit menu, outliner context menu,
 `Alt+D`) clones the selection as instances sharing one mesh — face

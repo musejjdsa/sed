@@ -71,6 +71,9 @@ import { attachSubmenuHover } from './submenu-hover.js';
 import {
   normalizeNodeSelection, planReparent,
 } from '../model/scene-model.js';
+import {
+  formatGroupCountBadge, formatGroupCountBreakdown, groupCounts,
+} from '../model/group-counts.js';
 import { resolveOutlinerDrop } from './outliner-drop-model.js';
 import {
   collectGroupIds, collectInstanceParentIds, expandOutlinerAncestors,
@@ -516,6 +519,8 @@ export class SceneOutliner extends HTMLElement {
         : intersectTarget
           ? `${node.name} — Intersection → ${intersectTarget.name}`
           : node.name;
+      const counts = node.kind === 'group'
+        ? groupCounts(store.scene, id) : null;
       const instances = entry.instanceCount;
       const instanceParent = entry.instanceParentId
         ? store.scene.nodes[entry.instanceParentId]
@@ -538,12 +543,12 @@ export class SceneOutliner extends HTMLElement {
             + ' — Shift-click to add to selection'
           : `${node.kind === 'group' ? 'Group' : 'Object'} — Shift-click to add to selection`)
         + (node.kind === 'group'
-          ? ` — ${collapsed ? 'collapsed' : 'expanded'}`
-            + ` (${node.children.length} child${node.children.length === 1 ? '' : 'ren'}`
-            + `${collapsed ? ' hidden in list' : ''}`
+          ? ` — ${formatGroupCountBreakdown(counts)}`
+            + ` — ${collapsed ? 'collapsed' : 'expanded'}`
+            + `${collapsed ? ' (children hidden in list)' : ''}`
             + `${entry.nestedElsewhereCount
               ? `; ${entry.nestedElsewhereCount} shown under instance parent`
-              : ''}); Left/Right collapses/expands`
+              : ''}; Left/Right collapses/expands`
           : entry.isInstanceParent
             ? ` — instances ${collapsed ? 'collapsed' : 'expanded'}`
               + ` (${instances - 1} nested${collapsed ? ' hidden in list' : ''});`
@@ -619,6 +624,9 @@ export class SceneOutliner extends HTMLElement {
               ${collapsible ? `aria-expanded="${!collapsed}"` : ''}
               aria-haspopup="menu">
               ${swatch}<span>${escapeHtml(label)}</span>
+              ${counts
+                ? `<span class="group-count-badge" aria-label="${escapeHtml(formatGroupCountBreakdown(counts))}">${escapeHtml(formatGroupCountBadge(counts))}</span>`
+                : ''}
               ${instances > 1
                 ? `<span class="instance-badge${entry.isInstanceParent ? ' instance-parent-badge' : ''}${instanceParent ? ' nested-instance-badge' : ''}" aria-label="${escapeHtml(badgeLabel)}">⧉ ×${instances}</span>`
                 : ''}
