@@ -846,8 +846,11 @@ removed. One undo step. Merged faces may be concave n-gons;
 rendering, picking and CSG ear-clip them, so a notch is never
 filled by a fan across it (v1.40.1).
 
-Masks: select an object and set **Mask for** in the inspector to another
-object or group. The mask is a non-destructive render modifier: in
+Masks: select an object or group and set **Mask for** in the inspector
+to another object or group. A group mask's volume is the union of its
+descendant objects (nested groups included; the assignment lives on
+the group, so adding/removing children updates the volume live, and
+a descendant with its own assignment is a separate modifier). The mask is a non-destructive render modifier: in
 panes set to Rendered, the target is drawn as target-minus-mask-volume
 (real BSP CSG recomputed from the live transforms — e.g. a sphere
 centred in a cube, wider than the cube, leaves only the cube's corners
@@ -876,8 +879,11 @@ leaves the outer surface intact (the cavity is enclosed); the mask
 must reach a surface to open it. A mask that is itself masked renders
 cut by its own mask; mutual masks cut each other.
 
-Intersections (the anti-mask): select an object and set
+Intersections (the anti-mask): select an object or group and set
 **Intersection for** in the inspector to another object or group.
+A group Intersection volume keeps the part of the target inside
+*any* descendant object (their union — unlike separate Intersection
+volumes, which narrow).
 In Rendered panes only the part of the target *inside* the
 Intersection volume is drawn (boolean intersection, live from the
 transforms); the volume itself is not drawn or pickable there, and
@@ -896,7 +902,15 @@ masks: the volume does not collide/export as a boolean, the target
 collides/exports raw — Bake first for the boolean result.
 Cleaving an Intersection volume (or its target) clears the
 assignment, since both halves applying would keep only the cleave
-plane.
+plane (cleaving a volume object inside a modifier group is fine —
+the halves stay in the group and its union volume is unchanged).
+A modifier cannot target its own descendant. Ungrouping a mask
+group transfers the assignment to its direct children; an
+Intersection group's transfers only to a single child (several
+children would narrow instead of keeping the union), otherwise it
+dissolves with the group. Baking a group modifier removes the
+whole group; duplicating one retargets to the copied target when
+the target is copied too.
 
 Reference image planes: **Add Reference Image…** (Objects section)
 loads a JPEG/PNG as a flat plane in the scene, facing the active

@@ -14,7 +14,8 @@ import {
 } from '../app/reference-image.js';
 import { normalizeCrop, referenceHeight } from '../model/reference.js';
 import {
-  elementsCentroidWorld, elementKindPlural,
+  booleanAssignmentFor, descendantsOf, elementsCentroidWorld,
+  elementKindPlural,
   isParametricPrimitiveIntact, normalizePrimitiveParams,
 } from '../model/scene-model.js';
 import { selectionMaterialIds } from '../model/materials.js';
@@ -428,15 +429,19 @@ export class InspectorPanel extends HTMLElement {
       return;
     }
     const node = scene.nodes[selection.nodes[0]];
-    // Mask / Intersection assignment (objects only): a mask cuts
-    // its target in Rendered panes; an Intersection volume keeps
-    // only the part of its target inside it. Targets may be objects
-    // or groups; setting one clears the other.
+    // Mask / Intersection assignment (objects and groups): a mask
+    // cuts its target in Rendered panes; an Intersection volume
+    // keeps only the part of its target inside it. A group
+    // modifier's volume is its descendant objects. Targets may be
+    // objects or groups (never the node's own descendant);
+    // setting one clears the other.
+    const ownDescendants = new Set(descendantsOf(scene, node.id));
     const targetOptions = Object.values(scene.nodes)
-      .filter((n) => n.id !== node.id && n.kind !== 'reference')
+      .filter((n) => n.id !== node.id && n.kind !== 'reference'
+        && !ownDescendants.has(n.id))
       .map((n) => `<sed-option value="${escapeHtml(n.id)}">`
         + `${escapeHtml(n.name)} (${escapeHtml(n.kind)})</sed-option>`).join('');
-    const maskField = node.kind === 'object' ? `
+    const maskField = node.kind !== 'reference' ? `
       <label class="field">
         <span>Mask for (cut in Rendered panes)</span>
         <sed-select data-mask-for aria-label="Mask for"
@@ -481,27 +486,30 @@ export class InspectorPanel extends HTMLElement {
               primitiveParams.segments, 3, 64)}
         </div>
       </fieldset>` : '';
+    const governing = booleanAssignmentFor(scene, node.id);
+    const inheritedAssignment = governing
+      && governing.modifierId !== node.id ? governing : null;
     const maskedBy = Object.values(scene.nodes)
-      .filter((n) => n.kind === 'object' && n.maskFor === node.id)
+      .filter((n) => n.kind !== 'reference' && n.maskFor === node.id)
       .map((n) => n.name);
     const intersectedBy = Object.values(scene.nodes)
-      .filter((n) => n.kind === 'object' && n.intersectFor === node.id)
+      .filter((n) => n.kind !== 'reference' && n.intersectFor === node.id)
       .map((n) => n.name);
     // Baking makes a mask permanent: target mesh replaced by the
     // cut result, mask removed (one undo step). Offered on the mask
     // itself, and as bake-all on a masked object/group.
-    const bakeButtons = (node.kind === 'object'
+    const bakeButtons = (node.kind !== 'reference'
       && ((node.maskFor && scene.nodes[node.maskFor])
         || (node.intersectFor && scene.nodes[node.intersectFor])))
       || maskedBy.length || intersectedBy.length ? `
       <div class="button-grid">
-        ${node.kind === 'object' && node.maskFor && scene.nodes[node.maskFor]
+        ${node.kind !== 'reference' && node.maskFor && scene.nodes[node.maskFor]
           ? '<sed-button data-bake-mask title="Apply this mask to its target permanently and remove the mask">Bake Mask</sed-button>'
           : ''}
         ${maskedBy.length
           ? '<sed-button data-bake-all-masks title="Apply every mask on this target permanently and remove the masks">Bake All Masks</sed-button>'
           : ''}
-        ${node.kind === 'object' && node.intersectFor
+        ${node.kind !== 'reference' && node.intersectFor
           && scene.nodes[node.intersectFor]
           ? '<sed-button data-bake-intersection title="Apply this Intersection to its target permanently and remove the volume">Bake Intersection</sed-button>'
           : ''}
@@ -624,6 +632,12 @@ export class InspectorPanel extends HTMLElement {
       ${section('segments', 'Segments', primitiveField)}
       ${section('reference', 'Reference', referenceField)}
       ${section('mask', 'Mask / Intersection', maskField
+        + (inheritedAssignment
+          ? `<p class="hint">Part of ${inheritedAssignment.kind === 'mask'
+            ? 'mask' : 'Intersection'} group `
+            + `${escapeHtml(scene.nodes[inheritedAssignment.modifierId].name)}`
+            + ` → ${escapeHtml(scene.nodes[inheritedAssignment.targetId].name)}</p>`
+          : '')
         + (maskedBy.length
           ? `<p class="hint">Masked by: ${maskedBy.map(escapeHtml).join(', ')}</p>` : '')
         + (intersectedBy.length

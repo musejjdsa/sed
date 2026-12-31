@@ -272,9 +272,10 @@ export const menuStateFromStore = (store) => {
     ? store.scene.nodes[selection.nodes[0]]
     : null;
   const maskedTarget = single && Object.values(store.scene.nodes)
-    .some((node) => node.kind === 'object' && node.maskFor === single.id);
+    .some((node) => node.kind !== 'reference'
+      && node.maskFor === single.id);
   const intersectedTarget = single && Object.values(store.scene.nodes)
-    .some((node) => node.kind === 'object'
+    .some((node) => node.kind !== 'reference'
       && node.intersectFor === single.id);
   return {
     canUndo: store.undoStack.length > 0,
@@ -308,9 +309,9 @@ export const menuStateFromStore = (store) => {
       && selection.elements
         .filter((el) => el.kind === store.mode).length >= 3,
     canBakeMask: Boolean(single
-      && ((single.kind === 'object' && single.maskFor) || maskedTarget)),
+      && ((single.kind !== 'reference' && single.maskFor) || maskedTarget)),
     canBakeIntersection: Boolean(single
-      && ((single.kind === 'object' && single.intersectFor)
+      && ((single.kind !== 'reference' && single.intersectFor)
         || intersectedTarget)),
     canApplyTransforms: selection.nodes.length > 0,
     hasElements: selection.elements.length > 0,

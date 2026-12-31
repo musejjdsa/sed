@@ -25,7 +25,8 @@ import {
   nodeVertexTargets, targetsCentroidWorld, scaleTargetsWorld, worldPosition,
   targetsBoundsWorld,
   bakeMask, bakeAllMasks, bakeIntersection, bakeAllIntersections,
-  isMask, isIntersection, mergeAndWeld, activeVertexObjectIds,
+  isMask, isIntersection, booleanAssignmentFor,
+  mergeAndWeld, activeVertexObjectIds,
   unionObjects, unionObjectIds, cleanupObjects, cleanupObjectIds,
   cleaveFaceBetweenPoints, cleaveObjects, cleavableObjectIds,
   planeCrossesObjects, worldMatrix, normalizeNodeSelection,
@@ -1531,15 +1532,18 @@ export class Store extends EventTarget {
     return true;
   }
 
-  // Make an object a mask for a target object/group (or clear with
-  // null). Rendered panes then draw target-minus-mask and hide the
-  // mask; Solids/Wireframe keep showing both for positioning.
+  // Make an object or group a mask for a target object/group (or
+  // clear with null). A group mask's volume is its descendant
+  // objects. Rendered panes then draw target-minus-mask and hide
+  // the mask; Solids/Wireframe keep showing both for positioning.
   setMaskFor(maskId, targetId) {
     const mask = this.scene.nodes[maskId];
-    if (mask?.kind !== 'object') return;
-    // Reference planes can be neither masks nor mask targets.
+    if (!mask || mask.kind === 'reference') return;
+    // Reference planes can be neither masks nor mask targets, and
+    // a group cannot mask its own descendant (part of its volume).
     if (targetId && (targetId === maskId || !this.scene.nodes[targetId]
-      || this.scene.nodes[targetId].kind === 'reference')) return;
+      || this.scene.nodes[targetId].kind === 'reference'
+      || descendantsOf(this.scene, maskId).includes(targetId))) return;
     if ((mask.maskFor ?? null) === (targetId ?? null)) return;
     this.mutate((scene) => {
       scene.nodes[maskId].maskFor = targetId ?? null;
@@ -1559,8 +1563,9 @@ export class Store extends EventTarget {
       this.recordDiagnostic('Bake mask', 'refused', 'selection is not a mask');
       return null;
     }
-    const maskName = this.scene.nodes[maskId].name;
-    const targetId = this.scene.nodes[maskId].maskFor;
+    const modifierId = booleanAssignmentFor(this.scene, maskId).modifierId;
+    const maskName = this.scene.nodes[modifierId].name;
+    const targetId = booleanAssignmentFor(this.scene, maskId).targetId;
     const targetName = this.scene.nodes[targetId].name;
     const targetParent = parentOf(this.scene, targetId);
     const result = this.mutate((scene) => bakeMask(scene, maskId));
@@ -1588,7 +1593,8 @@ export class Store extends EventTarget {
   bakeAllMasks(targetId) {
     const target = this.scene.nodes[targetId];
     const maskCount = Object.values(this.scene.nodes)
-      .filter((node) => node.kind === 'object' && node.maskFor === targetId).length;
+      .filter((node) => node.kind !== 'reference'
+        && node.maskFor === targetId).length;
     if (!target || !maskCount) {
       this.recordDiagnostic('Bake all masks', 'refused',
         'no masks target the selection');
@@ -1617,14 +1623,16 @@ export class Store extends EventTarget {
     return result;
   }
 
-  // Make an object an Intersection volume for a target (or clear
-  // with null): Rendered panes then draw only the part of the
-  // target inside it and hide the volume; Solids/Wireframe ghost it.
+  // Make an object or group an Intersection volume for a target
+  // (or clear with null): a group volume keeps the part of the
+  // target inside any descendant object. Rendered panes hide the
+  // volume; Solids/Wireframe ghost it.
   setIntersectFor(volumeId, targetId) {
     const volume = this.scene.nodes[volumeId];
-    if (volume?.kind !== 'object') return;
+    if (!volume || volume.kind === 'reference') return;
     if (targetId && (targetId === volumeId || !this.scene.nodes[targetId]
-      || this.scene.nodes[targetId].kind === 'reference')) return;
+      || this.scene.nodes[targetId].kind === 'reference'
+      || descendantsOf(this.scene, volumeId).includes(targetId))) return;
     if ((volume.intersectFor ?? null) === (targetId ?? null)) return;
     this.mutate((scene) => {
       scene.nodes[volumeId].intersectFor = targetId ?? null;
@@ -1644,8 +1652,9 @@ export class Store extends EventTarget {
         'selection is not an Intersection volume');
       return null;
     }
-    const volumeName = this.scene.nodes[volumeId].name;
-    const targetId = this.scene.nodes[volumeId].intersectFor;
+    const modifierId = booleanAssignmentFor(this.scene, volumeId).modifierId;
+    const volumeName = this.scene.nodes[modifierId].name;
+    const targetId = booleanAssignmentFor(this.scene, volumeId).targetId;
     const targetName = this.scene.nodes[targetId].name;
     const targetParent = parentOf(this.scene, targetId);
     const result = this.mutate((scene) => bakeIntersection(scene, volumeId));
@@ -1672,7 +1681,7 @@ export class Store extends EventTarget {
   bakeAllIntersections(targetId) {
     const target = this.scene.nodes[targetId];
     const count = Object.values(this.scene.nodes)
-      .filter((node) => node.kind === 'object'
+      .filter((node) => node.kind !== 'reference'
         && node.intersectFor === targetId).length;
     if (!target || !count) {
       this.recordDiagnostic('Bake all Intersections', 'refused',

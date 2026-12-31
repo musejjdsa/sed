@@ -505,10 +505,10 @@ export class SceneOutliner extends HTMLElement {
       const collapsible = node.kind === 'group' || entry.isInstanceParent;
       const collapseKind = node.kind === 'group' ? 'group' : 'instance';
       const children = entry.displayChildren.map(row).join('');
-      const maskTarget = node.kind === 'object' && node.maskFor
+      const maskTarget = node.kind !== 'reference' && node.maskFor
         ? store.scene.nodes[node.maskFor]
         : null;
-      const intersectTarget = node.kind === 'object' && node.intersectFor
+      const intersectTarget = node.kind !== 'reference' && node.intersectFor
         ? store.scene.nodes[node.intersectFor]
         : null;
       const label = maskTarget

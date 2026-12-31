@@ -425,3 +425,20 @@ the rest in the order proposed.
   in every mode. Outliner unaffected. Pure model in picking.js
   (`isGroupDrillModifier`/`pickTargetNodeId`/`hoverHitForPick`);
   tests in tests/picking.test.js + tests/status-hint.test.js.~~
+
+## Group Mask / Intersection volumes — done in v1.64.0
+- ~~Mask/Intersection apply to groups in both directions: a group
+  can be assigned as the modifier (inspector Mask for /
+  Intersection for on a selected group; its volume is the union
+  of descendant objects, nested groups included, live as children
+  are added/removed/moved; a descendant with its own assignment
+  is a separate modifier) and a group target is modified per
+  descendant object. Mask group subtracts every descendant volume;
+  Intersection group keeps the inside of ANY descendant (union
+  set in booleanMeshes), separate Intersection modifiers still
+  narrow. Ghost rendering/picking, Bake (removes the whole
+  group), Bake All, undo/JSON/autosave, outliner labels,
+  walkthrough exclusion. A modifier cannot target its own
+  descendant. Ungroup: mask transfers to direct children,
+  Intersection only to a single child. Duplicate retargets to a
+  copied target. Tests in tests/group-modifier.test.js.~~

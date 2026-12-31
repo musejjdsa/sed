@@ -639,24 +639,63 @@ const polygonEdgeSegments = (polygons) => {
 };
 
 // Boolean result for one target mesh in a common space: keep only
-// the part inside every Intersection volume, then subtract every
+// the part inside every Intersection entry, then subtract every
 // mask volume — ((target ∩ I…) − M…). Either list may be empty.
+// An Intersection entry is one volume mesh, or an ARRAY of volume
+// meshes meaning their union (a group Intersection volume: keep
+// the part inside ANY of them); separate entries narrow.
 export const booleanMeshes = (target, { intersections = [], masks = [] } = {}) => {
   let polygons = meshToPolygons(target);
   let edges = meshEdgeSegments(target);
-  for (const volume of intersections) {
+  for (const entry of intersections) {
     if (!polygons.length) break;
-    // Bounds that miss entirely: the intersection is empty.
-    const resultBox = bboxOfPoints(polygons.flatMap((p) => p.vertices));
-    if (!bboxesOverlap(resultBox, bboxOfPoints(volume.vertices))) {
+    const volumes = (Array.isArray(entry) ? entry : [entry])
+      .filter((volume) => volume?.vertices?.length && volume?.faces?.length);
+    if (!volumes.length) {
       polygons = [];
       edges = [];
       break;
     }
-    const result = intersectPolygons(
-      polygons, meshToPolygons(volume, () => -1, () => null),
-    );
-    polygons = result.polygons;
+    if (volumes.length === 1) {
+      const [volume] = volumes;
+      // Bounds that miss entirely: the intersection is empty.
+      const resultBox = bboxOfPoints(polygons.flatMap((p) => p.vertices));
+      if (!bboxesOverlap(resultBox, bboxOfPoints(volume.vertices))) {
+        polygons = [];
+        edges = [];
+        break;
+      }
+      polygons = intersectPolygons(
+        polygons, meshToPolygons(volume, () => -1, () => null),
+      ).polygons;
+    } else {
+      // Union set: intersect a fresh clone of the current result
+      // with each volume, then union the pieces (disjoint pieces
+      // just concatenate; overlapping pieces resolve through the
+      // union so no surface doubles).
+      let kept = [];
+      for (const volume of volumes) {
+        const resultBox = bboxOfPoints(polygons.flatMap((p) => p.vertices));
+        if (!bboxesOverlap(resultBox, bboxOfPoints(volume.vertices))) continue;
+        const piece = intersectPolygons(
+          polygons.map((polygon) => polygon.clone()),
+          meshToPolygons(volume, () => -1, () => null),
+        ).polygons;
+        if (!piece.length) continue;
+        if (!kept.length) {
+          kept = piece;
+          continue;
+        }
+        const keptBox = bboxOfPoints(kept.flatMap((p) => p.vertices));
+        const pieceBox = bboxOfPoints(piece.flatMap((p) => p.vertices));
+        const disjoint = [0, 1, 2].some(
+          (axis) => keptBox.max[axis] < pieceBox.min[axis]
+            || pieceBox.max[axis] < keptBox.min[axis],
+        );
+        kept = disjoint ? kept.concat(piece) : unionPolygons(kept, piece);
+      }
+      polygons = kept;
+    }
     edges = polygonEdgeSegments(polygons);
   }
   for (const mask of masks) {
@@ -684,7 +723,8 @@ export const subtractMeshes = (target, masks) => (
   booleanMeshes(target, { masks })
 );
 
-// target mesh kept only inside every Intersection volume.
+// target mesh kept only inside every Intersection entry (a mesh,
+// or an array of meshes meaning their union).
 export const intersectMeshes = (target, volumes) => (
   booleanMeshes(target, { intersections: volumes })
 );
