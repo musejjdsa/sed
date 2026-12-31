@@ -1,6 +1,7 @@
 // Boolean difference (target MINUS mask volumes, for mask
-// rendering) and boolean union (several solids as one, for the
-// Union command), via a classic BSP-tree CSG (the algorithm from
+// rendering), boolean intersection (target INSIDE Intersection
+// volumes — the anti-mask), and boolean union (several solids as
+// one, for the Union command), via a classic BSP-tree CSG (the algorithm from
 // the csg.js lineage, reimplemented here over plain [x,y,z]
 // arrays — no dependency, pure model layer, unit-tested in
 // tests/csg.test.js and tests/union.test.js).
@@ -11,9 +12,10 @@
 //     edges: [[a,b], ...],   // target's own edges, clipped by masks
 //     volume }
 // faceIndex is the target mesh face a triangle came from, or -1 for
-// cavity surface that came from a mask (picking treats it as object).
-// materialId is the source face's material override (null for cavity
-// surface, which renders/bakes as the target's default material).
+// cavity/intersection surface that came from a modifier volume
+// (picking treats it as object). materialId is the source face's
+// material override (null for modifier surface, which renders/bakes
+// as the target's default material).
 // Rendering recomputes this from the live transforms on every
 // rebuild and never modifies the model meshes; meshFromTriangles
 // below converts a result back into an editable mesh for Bake Mask
@@ -269,6 +271,24 @@ const subtractPolygons = (aPolygons, bPolygons) => {
   a.build(b.allPolygons());
   a.invert();
   return { polygons: a.allPolygons(), maskBsp: b };
+};
+
+// a INTERSECT b, as polygon lists: only the part of a inside b
+// (plus b's surface inside a, which caps the result). Inputs are
+// consumed. Orientation-normalized first, like subtraction, so an
+// inward-wound volume intersects instead of differencing. Also
+// returns b's BSP (original orientation) for edge clipping.
+const intersectPolygons = (aPolygons, bPolygons) => {
+  const a = new Node(orientPolygonsOutward(aPolygons));
+  const b = new Node(orientPolygonsOutward(bPolygons));
+  a.invert();
+  b.clipTo(a);
+  b.invert();
+  a.clipTo(b);
+  b.clipTo(a);
+  a.build(b.allPolygons());
+  a.invert();
+  return { polygons: a.allPolygons() };
 };
 
 // a UNION b, as a polygon list. Inputs are consumed
@@ -597,10 +617,48 @@ const polygonsToTriangles = (polygons) => {
   return triangles;
 };
 
-// target mesh minus every mask mesh, all in a common space.
-export const subtractMeshes = (target, masks) => {
+// Unique edges of a polygon soup (rounded key dedupes split
+// copies). Intersection results draw these: target edges inside
+// the volume plus the cap outline where the volume surface cuts
+// the target — boundary edges included, unlike segment clipping
+// against the volume BSP, which misclassifies flush edges.
+const polygonEdgeSegments = (polygons) => {
+  const seen = new Set();
+  const segments = [];
+  for (const polygon of polygons) {
+    polygon.vertices.forEach((a, i) => {
+      const b = polygon.vertices[(i + 1) % polygon.vertices.length];
+      const keyOf = (p) => p.map((c) => Math.round(c / 1e-6)).join(',');
+      const key = [keyOf(a), keyOf(b)].sort().join('|');
+      if (seen.has(key)) return;
+      seen.add(key);
+      segments.push([clonePoint(a), clonePoint(b)]);
+    });
+  }
+  return segments;
+};
+
+// Boolean result for one target mesh in a common space: keep only
+// the part inside every Intersection volume, then subtract every
+// mask volume — ((target ∩ I…) − M…). Either list may be empty.
+export const booleanMeshes = (target, { intersections = [], masks = [] } = {}) => {
   let polygons = meshToPolygons(target);
   let edges = meshEdgeSegments(target);
+  for (const volume of intersections) {
+    if (!polygons.length) break;
+    // Bounds that miss entirely: the intersection is empty.
+    const resultBox = bboxOfPoints(polygons.flatMap((p) => p.vertices));
+    if (!bboxesOverlap(resultBox, bboxOfPoints(volume.vertices))) {
+      polygons = [];
+      edges = [];
+      break;
+    }
+    const result = intersectPolygons(
+      polygons, meshToPolygons(volume, () => -1, () => null),
+    );
+    polygons = result.polygons;
+    edges = polygonEdgeSegments(polygons);
+  }
   for (const mask of masks) {
     if (!polygons.length) break;
     // A mask whose bounds miss the current result entirely cuts
@@ -620,6 +678,16 @@ export const subtractMeshes = (target, masks) => {
     volume: triangles.reduce((sum, t) => sum + triangleVolume(t.points), 0),
   };
 };
+
+// target mesh minus every mask mesh, all in a common space.
+export const subtractMeshes = (target, masks) => (
+  booleanMeshes(target, { masks })
+);
+
+// target mesh kept only inside every Intersection volume.
+export const intersectMeshes = (target, volumes) => (
+  booleanMeshes(target, { intersections: volumes })
+);
 
 // Every mesh unioned into one solid, sequentially, all in a
 // common space. Each input is one closed solid (the caller splits

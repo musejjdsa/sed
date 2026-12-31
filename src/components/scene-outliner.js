@@ -508,9 +508,14 @@ export class SceneOutliner extends HTMLElement {
       const maskTarget = node.kind === 'object' && node.maskFor
         ? store.scene.nodes[node.maskFor]
         : null;
+      const intersectTarget = node.kind === 'object' && node.intersectFor
+        ? store.scene.nodes[node.intersectFor]
+        : null;
       const label = maskTarget
         ? `${node.name} — mask → ${maskTarget.name}`
-        : node.name;
+        : intersectTarget
+          ? `${node.name} — Intersection → ${intersectTarget.name}`
+          : node.name;
       const instances = entry.instanceCount;
       const instanceParent = entry.instanceParentId
         ? store.scene.nodes[entry.instanceParentId]
@@ -526,6 +531,8 @@ export class SceneOutliner extends HTMLElement {
           + ' — Shift-click to add to selection'
         : maskTarget
           ? `Mask for ${maskTarget.name} — hidden in Rendered panes, cuts its target there`
+        : intersectTarget
+          ? `Intersection for ${intersectTarget.name} — hidden in Rendered panes, only the inside of its target shows there`
         : node.kind === 'reference'
           ? `Reference plane${node.locked ? ' (locked — viewport clicks pass through)' : ''}`
             + ' — Shift-click to add to selection'

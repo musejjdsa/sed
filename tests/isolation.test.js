@@ -209,7 +209,7 @@ test('wiring: render/pick filtering, banner, snapshot, Escape order', () => {
   assert.match(view, /displayVisibility\(id\)/);
   // External masks filtered; isolated mask alone still draws.
   assert.match(view, /applyingMasks/);
-  assert.match(view, /!isolated\.has\(node\.maskFor\)/);
+  assert.match(view, /!isolated\.has\(booleanModifierTarget\(scene, id\)\)/);
   // Frame bounds use the isolated roots, not the vanished scene.
   assert.match(view, /nodes: isolation\.rootIds/);
 

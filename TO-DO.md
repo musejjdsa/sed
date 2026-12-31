@@ -396,3 +396,16 @@ the rest in the order proposed.
   0.18m (eye 0.17m)`). Pure conversion in walkthrough.js
   (`walkScaleForHeight`/`walkHeightForScale`); tests in
   tests/walkthrough.test.js + tests/units.test.js.~~
+
+## Intersection volumes (anti-mask) — done in v1.62.0
+- ~~**Intersection for** in the inspector (Mask / Intersection
+  section): Rendered panes draw only the part of the target inside
+  the volume (boolean intersection via the existing BSP CSG);
+  volume hidden in Rendered, mint ghost in Solids/Wireframe.
+  Multiple volumes narrow (∩ A ∩ B); masks compose after
+  ((target ∩ I…) − M…). Mask/Intersection mutually exclusive.
+  Group targets, undo/JSON/autosave, outliner label, Bake
+  Intersection / Bake All Intersections (inspector + Model menu).
+  Walkthrough/GLB follow mask conventions (raw unless baked).
+  Cleave clears the assignment; merge/union retarget/preserve
+  unanimous assignments like masks.~~

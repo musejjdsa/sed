@@ -123,6 +123,9 @@ export const buildMenus = (state) => [
       }),
       sep(),
       item('bake-mask', 'Bake Mask', { disabled: !state.canBakeMask }),
+      item('bake-intersection', 'Bake Intersection', {
+        disabled: !state.canBakeIntersection,
+      }),
       item('boolean-union', 'Boolean Union', { disabled: !state.canUnion }),
       item('model-cleanup', 'Cleanup', { disabled: !state.canCleanup }),
       alignSubmenu(state),
@@ -270,6 +273,9 @@ export const menuStateFromStore = (store) => {
     : null;
   const maskedTarget = single && Object.values(store.scene.nodes)
     .some((node) => node.kind === 'object' && node.maskFor === single.id);
+  const intersectedTarget = single && Object.values(store.scene.nodes)
+    .some((node) => node.kind === 'object'
+      && node.intersectFor === single.id);
   return {
     canUndo: store.undoStack.length > 0,
     canRedo: store.redoStack.length > 0,
@@ -303,6 +309,9 @@ export const menuStateFromStore = (store) => {
         .filter((el) => el.kind === store.mode).length >= 3,
     canBakeMask: Boolean(single
       && ((single.kind === 'object' && single.maskFor) || maskedTarget)),
+    canBakeIntersection: Boolean(single
+      && ((single.kind === 'object' && single.intersectFor)
+        || intersectedTarget)),
     canApplyTransforms: selection.nodes.length > 0,
     hasElements: selection.elements.length > 0,
     pivotEnabled: Boolean(store.pivot?.enabled),

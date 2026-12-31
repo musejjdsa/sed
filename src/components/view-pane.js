@@ -26,9 +26,9 @@ import {
 } from './icons.js';
 
 const RENDER_MODE_HINTS = {
-  rendered: 'Rendered — lit/shaded, masks cut',
-  solids: 'Solids — flat fill, masks ghosted',
-  wireframe: 'Wireframe — edges only, masks ghosted',
+  rendered: 'Rendered — lit/shaded, masks cut, Intersections keep inside',
+  solids: 'Solids — flat fill, modifiers ghosted',
+  wireframe: 'Wireframe — edges only, modifiers ghosted',
 };
 
 export class ViewPane extends HTMLElement {

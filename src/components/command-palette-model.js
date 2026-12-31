@@ -47,6 +47,7 @@ const DISABLED_REASONS = {
   'split-face': 'Needs a selected face',
   'create-face': 'Needs 3+ selected vertices or edges',
   'bake-mask': 'Needs a selected mask or masked target',
+  'bake-intersection': 'Needs a selected Intersection volume or target',
   'apply-rotation': 'Needs a selection',
   'apply-position': 'Needs a selection',
   'apply-all': 'Needs a selection',
