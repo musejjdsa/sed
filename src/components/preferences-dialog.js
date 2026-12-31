@@ -5,7 +5,8 @@
 // the spotlight size/feather/opacity/colour section; General
 // holds the theme placeholder (Dark active, Light disabled)
 // and the Perspective-camera / nest-instances toggles;
-// Walkthrough holds the player scale (presets + numeric).
+// Walkthrough holds the player scale (presets + numeric) and
+// the custom player height with its reset to the standard.
 // Everything live-applies and persists through the store/layout,
 // exactly like the popover — there is no Apply/Cancel.
 //
@@ -23,11 +24,14 @@ import {
 } from './grid-settings-form.js';
 import { escapeHtml } from './escape-html.js';
 import {
-  MAX_WALK_SCALE, MIN_WALK_SCALE, WALK_SCALE_PRESETS,
-  formatWalkScale, walkDimensions, walkScaleLabel,
+  DEFAULT_WALK_HEIGHT, DEFAULT_WALK_SCALE, MAX_WALK_HEIGHT,
+  MAX_WALK_SCALE, MIN_WALK_HEIGHT, MIN_WALK_SCALE,
+  WALK_SCALE_PRESETS, formatWalkScale, walkDimensions,
+  walkScaleLabel,
 } from '../model/walkthrough.js';
 import {
-  UNIT_SYSTEMS, formatLength, formatSpeed, unitSystemLabel,
+  UNIT_SYSTEMS, formatLength, formatSpeed, parseLengthToMetres,
+  unitSystemLabel, unitSystemShortLabel,
 } from '../model/units.js';
 
 const FOCUSABLE = [
@@ -201,11 +205,25 @@ export class PreferencesDialog extends HTMLElement {
             data-walk-scale aria-label="Walkthrough player scale"
             value="${dims.scale}"></sed-input>
         </label>
+        <label class="grid-pop-row">
+          <span>Player height (${unitSystemShortLabel(store.unitSystem)})</span>
+          <sed-input type="text" unit="m"
+            unit-system="${store.unitSystem}"
+            min="${MIN_WALK_HEIGHT}" max="${MAX_WALK_HEIGHT}"
+            data-walk-height aria-label="Walkthrough player height"
+            value="${escapeHtml(formatLength(dims.height, store.unitSystem))}"></sed-input>
+        </label>
+        <sed-button data-walk-height-reset
+          ${dims.scale === DEFAULT_WALK_SCALE ? 'disabled' : ''}>
+          Reset to Default (${len(DEFAULT_WALK_HEIGHT)})
+        </sed-button>
         <div class="prefs-theme-note" data-walk-scale-readout>
           ${walkScaleLabel(dims.scale, store.unitSystem)} ·
-          height ${len(dims.height)} · step ${len(dims.stepHeight)} ·
+          step ${len(dims.stepHeight)} ·
           walk ${formatSpeed(dims.speed, store.unitSystem)}.
-          Match it to the model: 1/10 for a 1/10-scale building.
+          A custom height sets the scale (height ÷ ${len(DEFAULT_WALK_HEIGHT)});
+          presets update the height. Match it to the model:
+          1/10 for a 1/10-scale building.
           [ and ] step presets while walking.
         </div>`;
     }
@@ -316,6 +334,27 @@ export class PreferencesDialog extends HTMLElement {
           }
           this.render();
           this.querySelector('[data-walk-scale]')?.focus();
+        });
+      this.querySelector('[data-walk-height]')
+        ?.addEventListener('change', (event) => {
+          // Length field: plain numbers are metres or feet per
+          // the unit system, suffixes (1.65m, 5' 5", 65in) win.
+          const height = parseLengthToMetres(
+            event.target.value, store.unitSystem,
+          );
+          if (height !== null && height > 0) {
+            store.setWalkHeight(height);
+          }
+          this.render();
+          this.querySelector('[data-walk-height]')?.focus();
+        });
+      this.querySelector('[data-walk-height-reset]')
+        ?.addEventListener('click', () => {
+          store.resetWalkHeight();
+          this.render();
+          // The reset button disables itself at the default, so
+          // land focus on the height field it just restored.
+          this.querySelector('[data-walk-height]')?.focus();
         });
     }
     if (this._category === 'diagnostics') {

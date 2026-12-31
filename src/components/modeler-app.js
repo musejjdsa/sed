@@ -102,7 +102,7 @@ export class ModelerApp extends HTMLElement {
                 <sed-button data-walk-scale-down
                   title="Smaller player ([)"
                   aria-label="Smaller player">−</sed-button>
-                <span data-walkthrough-scale>Player 1x (eye 1.7m)</span>
+                <span data-walkthrough-scale>Player 1x · height 1.8m (eye 1.7m)</span>
                 <sed-button data-walk-scale-up
                   title="Larger player (])"
                   aria-label="Larger player">+</sed-button>

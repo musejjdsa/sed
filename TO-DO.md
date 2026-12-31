@@ -383,3 +383,16 @@ the rest in the order proposed.
   system (1m/1ft, 0.1m/1in, 0.01m/1/16in). Pure model in
   units.js; tests in tests/units.test.js (round-trip within
   1/64", fractions, plain-number interpretation).~~
+
+## Walkthrough custom player height — done in v1.61.0
+- ~~All Preferences > Walkthrough gains a Player height length
+  field (unit-system aware: metres, or ft/in in Imperial, plain
+  numbers per the system, suffixes win) plus Reset to Default.
+  Height and scale are one player: custom height sets the
+  effective scale (height ÷ 1.8m), presets/numeric scale update
+  the height readout, reset returns to the standard 1.8m
+  player (eye 1.7m, scale 1). Persists with the layout via the
+  scale; HUD label names the height (`Player 1/10 · height
+  0.18m (eye 0.17m)`). Pure conversion in walkthrough.js
+  (`walkScaleForHeight`/`walkHeightForScale`); tests in
+  tests/walkthrough.test.js + tests/units.test.js.~~

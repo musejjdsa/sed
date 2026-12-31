@@ -273,12 +273,18 @@ lock drives mouse look (click the view to capture the mouse;
 drag-look works if pointer lock is refused), eye height 1.7m at
 player scale 1. **All Preferences > Walkthrough** sets the
 player scale — presets (1/100, 1/20, 1/10, 1/4, 1/2, 1x, 2x,
-5x, 10x) or any numeric scale — so a 1/10-scale building gets
-a 1/10-scale player (eye 0.17m); eye height, capsule radius/
-height, step-up, walk/sprint/fly speed, gravity and jump all
-scale in proportion. The HUD shows e.g. `Player 1/10 (eye
-0.17m)` with −/+ buttons, and `[` / `]` step presets while
-walking (feet stay put); the scale persists with the layout.
+5x, 10x), any numeric scale, or a custom **Player height**
+(unit-aware length field: metres, or ft/in in Imperial) —
+so a 1/10-scale building gets a 1/10-scale player (height
+0.18m, eye 0.17m). Height and scale are two names for the same
+player (scale = height ÷ 1.8m): setting one updates the other,
+and **Reset to Default** returns to the standard 1.8m player
+(eye 1.7m, scale 1). Eye height, capsule radius/height,
+step-up, walk/sprint/fly speed, gravity and jump all scale in
+proportion. The HUD shows e.g. `Player 1/10 · height 0.18m
+(eye 0.17m)` with −/+ buttons, and `[` / `]` step presets
+while walking (feet stay put); the scale/height persists with
+the layout.
 `WASD`/arrows move, `Space` jumps, `Shift` sprints, `F` toggles
 fly mode (`Space`/`C` up/down while flying), `Esc` (or `Alt+W`,
 or the HUD Exit button) returns to the editor with every pane
