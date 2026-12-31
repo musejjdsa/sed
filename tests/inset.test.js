@@ -236,7 +236,7 @@ test('face arrow: translates face along normal, no new topology', async () => {
   assert.equal(store.undoStack.length, 1);
   assert.equal(store.selection.elements.length, 1);
   assert.match(store.diagnosticsText(),
-    /Face arrow: success — translated 1 face\(s\) by 0\.500m/);
+    /Face arrow: success — translated 1 face\(s\) by 0\.5 m/);
   store.undo();
   assert.equal(JSON.stringify(store.scene.nodes[box.id].mesh), before);
 });
@@ -324,7 +324,7 @@ test('face arrow after X moves cap repeatedly without new layers', () => {
   assert.equal(mesh().faces.length, 10);
   assert.ok(close(signedVolume(mesh()), 8 + 4 * 1.5));
   assert.match(store.diagnosticsText(),
-    /translated 1 face\(s\) by 0\.500m/);
+    /translated 1 face\(s\) by 0\.5 m/);
 
   assert.equal(store.beginFaceArrowDrag().mode, 'translate-face');
   store.setFaceArrowDragDistance(-0.25);

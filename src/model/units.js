@@ -1,10 +1,34 @@
-// Unit-aware length parsing for inspector fields. Scene units are
-// metres; fields accept a plain number (metres) or a suffixed value
-// — 2.5m, 250cm, 2500mm, 23.75ft, 23', 6in, 6", and feet+inches
-// combos 23'9", 23ft 9in, 23' 9 1/2". Returns metres, or null when
-// the text is not a length. Sign is preserved; callers decide
-// whether zero/negative is acceptable (dimensions refuse them,
-// positions allow them).
+// Unit-system facade for length input/display. Scene units are
+// always metres internally (scene JSON, autosave and exports never
+// change); the selected system only decides how lengths are shown
+// and how a plain, unitless number in a length field is read:
+//
+//   Metric   plain 2.5  = 2.5 m     display 2.5
+//   Imperial plain 2.5  = 2.5 ft    display 5' 9 1/2"
+//
+// An explicit suffix always wins in either system — 2.5m, 250cm,
+// 2500mm, 23.75ft, 23', 6in, 6", and feet+inches combos 23'9",
+// 23ft 9in, 23' 9 1/2" parse the same everywhere. A numeric
+// (non-string) input is programmatic and always means metres.
+// Sign is preserved; callers decide whether zero/negative is
+// acceptable (dimensions refuse them, positions allow them).
+
+export const UNIT_SYSTEMS = Object.freeze(['metric', 'imperial']);
+export const DEFAULT_UNIT_SYSTEM = 'metric';
+
+export const normalizeUnitSystem = (value) => (
+  UNIT_SYSTEMS.includes(value) ? value : DEFAULT_UNIT_SYSTEM
+);
+
+export const unitSystemLabel = (system) => (
+  normalizeUnitSystem(system) === 'imperial' ? 'Imperial' : 'Metric'
+);
+
+// Short label for field legends/titles: lengths are bare metres
+// in Metric, feet/inches in Imperial.
+export const unitSystemShortLabel = (system) => (
+  normalizeUnitSystem(system) === 'imperial' ? 'ft/in' : 'm'
+);
 
 const FT = 0.3048; // exact
 const IN = 0.0254; // exact
@@ -42,7 +66,7 @@ const numberValue = (text) => {
   return Number.isFinite(total) ? total : null;
 };
 
-export const parseLengthToMetres = (input) => {
+export const parseLengthToMetres = (input, system = DEFAULT_UNIT_SYSTEM) => {
   if (typeof input === 'number') {
     return Number.isFinite(input) ? input : null;
   }
@@ -61,9 +85,14 @@ export const parseLengthToMetres = (input) => {
   if (!term) return null;
   const value = numberValue(term[2]);
   if (value === null) return null;
-  const unit = (term[3] ?? 'm').toLowerCase();
+  // No suffix: the plain number is in the current system's base
+  // unit — metres, or feet in Imperial.
+  const unit = term[3]?.toLowerCase();
+  const factor = unit
+    ? UNIT_METRES[unit]
+    : (normalizeUnitSystem(system) === 'imperial' ? FT : 1);
   const sign = term[1] === '-' ? -1 : 1;
-  return sign * value * UNIT_METRES[unit];
+  return sign * value * factor;
 };
 
 // Display metres trimmed to 0.1mm — enough to show inch conversions
@@ -71,4 +100,83 @@ export const parseLengthToMetres = (input) => {
 export const formatMetres = (value) => {
   if (!Number.isFinite(value)) return '';
   return String(Number(value.toFixed(4)));
+};
+
+// Imperial display rounds to the nearest 1/32" (fractions reduced:
+// 16/32 shows as 1/2). Round-tripping a displayed value therefore
+// lands within 1/64" (~0.4mm) of the internal metres; the stored
+// scene value itself is never rounded by switching systems.
+export const IMPERIAL_FRACTION_DENOMINATOR = 32;
+
+const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+
+export const formatImperialLength = (metres) => {
+  if (!Number.isFinite(metres)) return '';
+  const den = IMPERIAL_FRACTION_DENOMINATOR;
+  const totalUnits = Math.round((Math.abs(metres) / IN) * den);
+  if (!totalUnits) return '0"';
+  const sign = metres < 0 ? '-' : '';
+  const feet = Math.floor(totalUnits / (12 * den));
+  const inchUnits = totalUnits - feet * 12 * den;
+  const inches = Math.floor(inchUnits / den);
+  const fracUnits = inchUnits - inches * den;
+  let fraction = '';
+  if (fracUnits) {
+    const divisor = gcd(fracUnits, den);
+    fraction = `${fracUnits / divisor}/${den / divisor}`;
+  }
+  const inchText = [inches || !fraction ? String(inches) : '', fraction]
+    .filter(Boolean).join(' ');
+  if (!feet) return `${sign}${inchText}"`;
+  if (!inchUnits) return `${sign}${feet}'`;
+  return `${sign}${feet}' ${inchText}"`;
+};
+
+// Length for a field/readout in the current system. Metric is the
+// bare number (fields label it m); Imperial carries its own
+// ft/in marks. With `withUnit`, Metric gains its " m" too, for
+// status sentences. `signed` forces a leading + on positives
+// (drag deltas); negatives always carry their -.
+export const formatLength = (
+  metres,
+  system = DEFAULT_UNIT_SYSTEM,
+  { withUnit = false, signed = false } = {},
+) => {
+  if (!Number.isFinite(metres)) return '';
+  const imperial = normalizeUnitSystem(system) === 'imperial';
+  const text = imperial
+    ? formatImperialLength(metres)
+    : formatMetres(metres) + (withUnit ? ' m' : '');
+  return signed && metres >= 0 ? `+${text}` : text;
+};
+
+// A world vector as "(x, y, z)" in the current system, for status
+// readouts. Metric keeps the compact 2-decimal form it always had
+// (unit named once by the caller); Imperial shows ft/in per axis.
+export const formatLengthVector = (vector, system = DEFAULT_UNIT_SYSTEM) => {
+  if (!Array.isArray(vector)) return '(?)';
+  if (normalizeUnitSystem(system) !== 'imperial') {
+    return `(${vector.map((c) => Number(c).toFixed(2)).join(', ')})`;
+  }
+  return `(${vector.map((c) => formatImperialLength(c)).join(', ')})`;
+};
+
+// Volume readout: m³ in Metric, ft³ in Imperial.
+export const formatVolume = (cubicMetres, system = DEFAULT_UNIT_SYSTEM) => {
+  if (!Number.isFinite(cubicMetres)) return '';
+  if (normalizeUnitSystem(system) === 'imperial') {
+    const cubicFeet = cubicMetres / (FT ** 3);
+    return `${Number(cubicFeet.toFixed(3))} ft³`;
+  }
+  return `${Number(cubicMetres.toFixed(3))} m³`;
+};
+
+// Speed readout (walkthrough): m/s in Metric, decimal ft/s in
+// Imperial (ft/in-per-second would be unreadable).
+export const formatSpeed = (metresPerSecond, system = DEFAULT_UNIT_SYSTEM) => {
+  if (!Number.isFinite(metresPerSecond)) return '';
+  if (normalizeUnitSystem(system) === 'imperial') {
+    return `${Number((metresPerSecond / FT).toFixed(2))} ft/s`;
+  }
+  return `${Number(metresPerSecond.toFixed(6))}m/s`;
 };

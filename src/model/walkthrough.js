@@ -33,6 +33,7 @@ import { triangulateFace } from './mesh-data.js';
 import { worldMatrix } from './scene-model.js';
 import { effectiveVisibility } from './visibility.js';
 import { isolationDisplayVisibility } from './isolation.js';
+import { formatLength } from './units.js';
 
 export const WALK_EYE_HEIGHT = 1.7;
 export const WALK_HEIGHT = 1.8;
@@ -104,10 +105,14 @@ export const formatWalkScale = (scale) => {
   return `${trimNumber(playerScale)}x`;
 };
 
-export const walkScaleLabel = (scale) => {
+// Eye height reads in the current unit system (1.7m metric,
+// 5' 6 15/16" imperial); scale itself is unitless.
+export const walkScaleLabel = (scale, unitSystem = 'metric') => {
   const dims = walkDimensions(scale);
-  return `Player ${formatWalkScale(dims.scale)} `
-    + `(eye ${trimNumber(dims.eyeHeight)}m)`;
+  const eye = unitSystem === 'imperial'
+    ? formatLength(dims.eyeHeight, unitSystem)
+    : `${trimNumber(dims.eyeHeight)}m`;
+  return `Player ${formatWalkScale(dims.scale)} (eye ${eye})`;
 };
 
 // Next preset in `direction` (+1 larger, -1 smaller). From an

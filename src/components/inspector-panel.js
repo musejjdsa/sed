@@ -19,7 +19,9 @@ import {
 } from '../model/scene-model.js';
 import { selectionMaterialIds } from '../model/materials.js';
 import { escapeHtml } from './escape-html.js';
-import { formatMetres, parseLengthToMetres } from '../model/units.js';
+import {
+  formatLength, parseLengthToMetres, unitSystemShortLabel,
+} from '../model/units.js';
 import {
   VISIBILITY_LABELS, effectiveVisibility, nodeVisibility,
 } from '../model/visibility.js';
@@ -39,7 +41,7 @@ export class InspectorPanel extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (!['scene', 'selection', 'pivot'].includes(detail.kind)) return;
+      if (!['scene', 'selection', 'pivot', 'units'].includes(detail.kind)) return;
       // Don't clobber a value the user is typing or a slider being
       // dragged (opacity streams transient scene changes). The focused
       // element is the control host (its field lives in shadow DOM).
@@ -119,6 +121,10 @@ export class InspectorPanel extends HTMLElement {
           });
         });
     };
+    const unitSystem = store.unitSystem;
+    const unitLabel = unitSystemShortLabel(unitSystem);
+    const fmtLen = (value) => formatLength(value, unitSystem);
+    const parseLen = (text) => parseLengthToMetres(text, unitSystem);
     const vectorFields = (label, values, step, dataAttr, min = '') => `
       <fieldset>
         <legend>${label}</legend>
@@ -135,16 +141,17 @@ export class InspectorPanel extends HTMLElement {
       'Scale (factor)', [1, 1, 1], 0.1, 'data-scale-axis', 'min="0.01"',
     );
     // Length fields are text so units parse (23.75ft, 23'9", 6in,
-    // 250cm); plain numbers are metres. Displayed in metres.
+    // 250cm); plain numbers are the current system's base unit
+    // (metres, or feet in Imperial) and display follows it.
     const lengthFields = (label, values, dataAttr) => `
       <fieldset>
         <legend>${label}</legend>
         <div class="vector-fields">
           ${values.map((value, axis) => `
             <label><span>${AXES[axis]}</span>
-              <sed-input type="text" unit="m" ${dataAttr}="${axis}"
+              <sed-input type="text" unit="m" unit-system="${unitSystem}" ${dataAttr}="${axis}"
                 aria-label="${label} ${AXES[axis]}"
-                value="${formatMetres(value)}"></sed-input>
+                value="${escapeHtml(fmtLen(value))}"></sed-input>
             </label>`).join('')}
         </div>
       </fieldset>`;
@@ -157,14 +164,14 @@ export class InspectorPanel extends HTMLElement {
       if (!dims) return '';
       return `
       <fieldset>
-        <legend>Dimensions (m)</legend>
+        <legend>Dimensions (${unitLabel})</legend>
         <div class="vector-fields dimension-fields">
           ${dims.size.map((value, axis) => `
             <label><span>${DIM_LABELS[axis]}</span>
-              <sed-input type="text" unit="m" data-dimension-axis="${axis}"
-                aria-label="${DIM_LABELS[axis]} (${AXES[axis]}, metres or ft/in/cm)"
-                title="${DIM_LABELS[axis]} — metres, or 23.75ft / 23'9&quot; / 6in / 250cm"
-                value="${formatMetres(value)}"></sed-input>
+              <sed-input type="text" unit="m" unit-system="${unitSystem}" data-dimension-axis="${axis}"
+                aria-label="${DIM_LABELS[axis]} (${AXES[axis]}, ${unitLabel})"
+                title="${DIM_LABELS[axis]} — ${unitSystem === 'imperial' ? 'ft/in (plain number = feet), or 2.5m / 250cm' : 'metres, or 23.75ft / 23\'9&quot; / 6in / 250cm'}"
+                value="${escapeHtml(fmtLen(value))}"></sed-input>
             </label>`).join('')}
         </div>
       </fieldset>`;
@@ -177,11 +184,11 @@ export class InspectorPanel extends HTMLElement {
           // metres; refusal reverts to the current size. In place,
           // so keyboard focus stays in the field either way.
           if (store.setSelectionDimensionAxis(axis, input.value)) {
-            input.value = formatMetres(
+            input.value = fmtLen(
               store.selectionDimensionsWorld()?.size[axis],
             );
           } else {
-            input.value = formatMetres(
+            input.value = fmtLen(
               store.selectionDimensionsWorld()?.size[axis] ?? 0,
             );
           }
@@ -275,19 +282,19 @@ export class InspectorPanel extends HTMLElement {
         Material: ${escapeHtml(material.name)}</p>`;
     };
     // Custom pivot: rotate/scale centre override. XYZ are world
-    // metres (units parse); editing a field enables the pivot.
+    // lengths in the current unit system; editing enables it.
     // Buttons mirror the Model > Pivot submenu.
     const pivotFields = () => `
       <fieldset>
-        <legend>Pivot (m, world)</legend>
+        <legend>Pivot (${unitLabel}, world)</legend>
         <sed-checkbox data-pivot-enabled data-focus-key="pivot-enabled"
           ${store.pivot.enabled ? 'checked' : ''}>Custom pivot</sed-checkbox>
         <div class="vector-fields">
           ${store.pivot.point.map((value, axis) => `
             <label><span>${AXES[axis]}</span>
-              <sed-input type="text" unit="m" data-pivot-axis="${axis}"
-                aria-label="Pivot ${AXES[axis]} (m, or ft/in/cm)"
-                value="${formatMetres(value)}"></sed-input>
+              <sed-input type="text" unit="m" unit-system="${unitSystem}" data-pivot-axis="${axis}"
+                aria-label="Pivot ${AXES[axis]} (${unitLabel})"
+                value="${escapeHtml(fmtLen(value))}"></sed-input>
             </label>`).join('')}
         </div>
         <div class="button-grid">
@@ -304,12 +311,12 @@ export class InspectorPanel extends HTMLElement {
         ?.addEventListener('change', () => store.togglePivot());
       this.querySelectorAll('[data-pivot-axis]').forEach((input) => {
         input.addEventListener('change', () => {
-          const value = parseLengthToMetres(input.value);
+          const value = parseLen(input.value);
           const axis = Number(input.dataset.pivotAxis);
           if (value === null || !store.setPivotAxis(axis, value)) {
-            input.value = formatMetres(store.pivot.point[axis]);
+            input.value = fmtLen(store.pivot.point[axis]);
           } else {
-            input.value = formatMetres(store.pivot.point[axis]);
+            input.value = fmtLen(store.pivot.point[axis]);
           }
         });
       });
@@ -323,7 +330,7 @@ export class InspectorPanel extends HTMLElement {
     const bindCentroidPosition = () => {
       this.querySelectorAll('[data-element-position-axis]').forEach((input) => {
         input.addEventListener('change', () => {
-          const value = parseLengthToMetres(input.value);
+          const value = parseLen(input.value);
           const axis = Number(input.dataset.elementPositionAxis);
           if (value === null
             || !store.setSelectionPositionAxis(axis, value)) {
@@ -362,7 +369,7 @@ export class InspectorPanel extends HTMLElement {
         <p class="inspector-name">${title}
           <span class="kind">${escapeHtml(kindLabel)}</span></p>
         ${section('transform', 'Transform', `
-          ${lengthFields('Position (m, world)', centroid, 'data-element-position-axis')}
+          ${lengthFields(`Position (${unitLabel}, world)`, centroid, 'data-element-position-axis')}
           ${scaleFields()}
           ${rotationFields()}
           ${moveButtons}`)}
@@ -395,7 +402,7 @@ export class InspectorPanel extends HTMLElement {
         <p class="inspector-name">${selection.nodes.length} items
           <span class="kind">selection</span></p>
         ${section('transform', 'Transform', `
-          ${lengthFields('Position (m, world)', multiCentroid, 'data-element-position-axis')}
+          ${lengthFields(`Position (${unitLabel}, world)`, multiCentroid, 'data-element-position-axis')}
           ${hasMesh ? scaleFields() : ''}
           ${rotationFields()}
           ${moveButtons}`)}
@@ -521,9 +528,9 @@ export class InspectorPanel extends HTMLElement {
         <sed-file-button data-ref-replace accept="image/png,image/jpeg">
           Replace image…</sed-file-button>
         <label class="field">
-          <span>Width (m) <span>height ${round(referenceHeight(node))} m</span></span>
-          <sed-input type="text" unit="m" data-ref-width
-            aria-label="Reference width (m, or ft/in/cm)" value="${formatMetres(node.width)}"></sed-input>
+          <span>Width (${unitLabel}) <span>height ${fmtLen(referenceHeight(node))}${unitSystem === 'imperial' ? '' : ' m'}</span></span>
+          <sed-input type="text" unit="m" unit-system="${unitSystem}" data-ref-width
+            aria-label="Reference width (${unitLabel})" value="${escapeHtml(fmtLen(node.width))}"></sed-input>
         </label>
         ${cropField}
         <label class="field">
@@ -581,7 +588,7 @@ export class InspectorPanel extends HTMLElement {
           aria-label="Name" value="${escapeHtml(node.name)}"></sed-input>
       </label>
       ${section('transform', 'Transform', `
-        ${lengthFields('Position (m)', node.position, 'data-position-axis')}
+        ${lengthFields(`Position (${unitLabel})`, node.position, 'data-position-axis')}
         ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
         ${rotationFields()}
         ${node.kind === 'reference' ? '' : scaleFields()}
@@ -614,7 +621,7 @@ export class InspectorPanel extends HTMLElement {
     };
     this.querySelectorAll('[data-position-axis]').forEach((input) => {
       input.addEventListener('change', () => {
-        const value = parseLengthToMetres(input.value);
+        const value = parseLen(input.value);
         if (value === null) { this.render(); return; }
         const position = [...node.position];
         position[Number(input.dataset.positionAxis)] = value;
@@ -685,11 +692,11 @@ export class InspectorPanel extends HTMLElement {
       }
     });
     this.querySelector('[data-ref-width]').addEventListener('change', (event) => {
-      const value = parseLengthToMetres(event.target.value);
+      const value = parseLengthToMetres(event.target.value, store.unitSystem);
       if (value !== null && value > 0) {
         store.updateReference(node.id, { width: value });
-        event.target.value = formatMetres(value);
-      } else event.target.value = formatMetres(node.width);
+        event.target.value = formatLength(value, store.unitSystem);
+      } else event.target.value = formatLength(node.width, store.unitSystem);
     });
     // Opacity streams transiently during the drag; history is begun
     // once, on the first input, so the whole drag is one undo step.

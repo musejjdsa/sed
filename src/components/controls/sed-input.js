@@ -16,7 +16,9 @@ import {
 import {
   arrowStep, clampToRange, scrubValue, wheelNotches, wheelStep,
 } from './number-scrub.js';
-import { formatMetres, parseLengthToMetres } from '../../model/units.js';
+import {
+  formatLength, normalizeUnitSystem, parseLengthToMetres,
+} from '../../model/units.js';
 
 const styles = `
   ${baseStyles}
@@ -90,7 +92,7 @@ const styles = `
 
 export class SedInput extends SedControl {
   static observedAttributes = [
-    ...SedControl.observedAttributes, 'value', 'type', 'min', 'max', 'step', 'placeholder', 'unit',
+    ...SedControl.observedAttributes, 'value', 'type', 'min', 'max', 'step', 'placeholder', 'unit', 'unit-system',
   ];
 
   constructor() {
@@ -193,17 +195,23 @@ export class SedInput extends SedControl {
 
   get valueAsNumber() { return Number.parseFloat(this.value); }
 
+  // unit="m" marks a length field (internal metres); the
+  // unit-system attribute picks the display/plain-number facade
+  // (Metric metres, Imperial ft/in with plain numbers = feet).
   get isMetre() { return this.getAttribute('unit') === 'm'; }
+  get unitSystem() {
+    return normalizeUnitSystem(this.getAttribute('unit-system'));
+  }
   get isNumeric() { return this.type === 'number' || this.isMetre; }
 
   numericValue() {
-    if (this.isMetre) return parseLengthToMetres(this.value);
+    if (this.isMetre) return parseLengthToMetres(this.value, this.unitSystem);
     const value = this.valueAsNumber;
     return Number.isFinite(value) ? value : null;
   }
 
   formatNumeric(value) {
-    if (this.isMetre) return formatMetres(value);
+    if (this.isMetre) return formatLength(value, this.unitSystem);
     const decimals = Math.max(
       decimalsOf(this.getAttribute('step') ?? '1'),
       decimalsOf(this.value || '0'),
@@ -239,6 +247,7 @@ export class SedInput extends SedControl {
     const current = this.numericValue() ?? 0;
     this.setNumericValue(current + notches * wheelStep({
       metre: this.isMetre, step: this.step, shift: event.shiftKey,
+      unitSystem: this.unitSystem,
     }));
     clearTimeout(this._wheelTimer);
     this._wheelTimer = setTimeout(() => this.commitNumeric(), 350);
@@ -264,6 +273,7 @@ export class SedInput extends SedControl {
       moveEvent.preventDefault();
       this.setNumericValue(scrubValue(startValue, dx, {
         metre: this.isMetre, step: this.step, shift: moveEvent.shiftKey,
+        unitSystem: this.unitSystem,
       }));
     };
     const cancel = () => {
@@ -326,6 +336,8 @@ export class SedInput extends SedControl {
       this.syncType();
     } else if (name === 'placeholder') {
       this._field.dataset.placeholder = value ?? '';
+    } else if (name === 'unit-system') {
+      this.syncAria();
     } else if (['min', 'max', 'step'].includes(name)) {
       this.syncAria();
     }
@@ -360,6 +372,13 @@ export class SedInput extends SedControl {
     const numeric = this.numericValue() ?? Number.NaN;
     if (Number.isFinite(numeric)) {
       this._field.setAttribute('aria-valuenow', String(numeric));
+      // Length fields: valuenow is internal metres; valuetext
+      // speaks the displayed system (ft/in in Imperial).
+      if (this.isMetre) {
+        this._field.setAttribute(
+          'aria-valuetext', formatLength(numeric, this.unitSystem),
+        );
+      }
       this._field.removeAttribute('aria-invalid');
     } else {
       this._field.removeAttribute('aria-valuenow');
@@ -451,10 +470,11 @@ export class SedInput extends SedControl {
   stepBy(direction, multiplier = 1) {
     const delta = direction * arrowStep({
       metre: this.isMetre, step: this.step, shift: multiplier > 1,
+      unitSystem: this.unitSystem,
     }) * (multiplier > 1 ? 1 : multiplier);
     const current = this.numericValue()
       ?? (this.isMetre
-        ? parseLengthToMetres(this._committed) ?? 0
+        ? parseLengthToMetres(this._committed, this.unitSystem) ?? 0
         : Number.parseFloat(this._committed) || 0);
     this.setNumericValue(current + delta);
     this.commitNumeric();

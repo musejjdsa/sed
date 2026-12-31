@@ -38,11 +38,16 @@ import {
 import { elementKey, MODE_HINTS } from './store.js';
 import { navigationDragType } from '../view/navigation.js';
 import { cursorFor } from '../view/cursor.js';
+import { formatLength, formatLengthVector } from '../model/units.js';
 
 export { MODE_HINTS };
 
-const fmt = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
-const fmtVec = ([x, y, z]) => `(${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)})`;
+// Status readouts in the current unit system: signed delta
+// (metric bare, caller names m once; imperial ft/in per value)
+// and a position vector.
+const fmt = (v, system) => formatLength(v, system, { signed: true });
+const fmtVec = (vec, system) => formatLengthVector(vec, system);
+const deltaUnit = (system) => (system === 'imperial' ? '' : ' m');
 
 export class Controller {
   constructor(viewportEl, store, rig, view, hooks = {}) {
@@ -1647,8 +1652,8 @@ export class Controller {
         step = { kind: 'move', delta, centroid: drag.centroid };
         drag.appliedDelta = total.delta;
       }
-      status = `${label} Δ ${fmt(total.delta[0])}, `
-        + `${fmt(total.delta[1])}, ${fmt(total.delta[2])} m`
+      status = `${label} Δ ${fmt(total.delta[0], store.unitSystem)}, `
+        + `${fmt(total.delta[1], store.unitSystem)}, ${fmt(total.delta[2], store.unitSystem)}${deltaUnit(store.unitSystem)}`
         + alignmentSnapStatus(drag.alignmentSnap)
         + this.dragSnapStatus(drag.snap);
       this.showDragSnapMarker(drag.snap);
@@ -1751,7 +1756,7 @@ export class Controller {
     this.hoverCandidate = null;
     this.applyCursor();
     store.setStatus(
-      `Pivot ${fmtVec(start)} — drag to move (Shift aligns to a vertex)`,
+      `Pivot ${fmtVec(start, store.unitSystem)} — drag to move (Shift aligns to a vertex)`,
     );
     return true;
   }
@@ -1803,7 +1808,7 @@ export class Controller {
     store.setGizmoAlignmentSnap(snap?.alignments ?? null);
     this.showDragSnapMarker(snap);
     store.setStatus(
-      `Pivot ${fmtVec(point)}`
+      `Pivot ${fmtVec(point, store.unitSystem)}`
       + (snap?.kind === 'vertex' ? ` · Snap ${snap.label}` : '')
       + alignmentSnapStatus(snap?.alignments)
       + (snap?.kind === 'grid' ? ' · Snap grid' : ''),
@@ -2472,8 +2477,8 @@ export class Controller {
         const pos = worldPosition(store.scene, first);
         const extra = drag.ids.length > 1 ? ` +${drag.ids.length - 1} more` : '';
         store.setStatus(
-          `${store.scene.nodes[first].name}${extra} at ${fmtVec(pos)} `
-          + `(Δ ${fmt(delta.x)}, ${fmt(delta.y)}, ${fmt(delta.z)})`
+          `${store.scene.nodes[first].name}${extra} at ${fmtVec(pos, store.unitSystem)} `
+          + `(Δ ${fmt(delta.x, store.unitSystem)}, ${fmt(delta.y, store.unitSystem)}, ${fmt(delta.z, store.unitSystem)})`
           + alignmentSnapStatus(drag.alignmentSnap)
           + this.dragSnapStatus(drag.snap),
         );
@@ -2491,8 +2496,8 @@ export class Controller {
         ? kind[0].toUpperCase() + kind.slice(1)
         : `${count} ${elementKindPlural(kind)}`;
       store.setStatus(
-        `${what} at ${fmtVec(anchorNow.toArray())} `
-        + `(Δ ${fmt(delta.x)}, ${fmt(delta.y)}, ${fmt(delta.z)})`
+        `${what} at ${fmtVec(anchorNow.toArray(), store.unitSystem)} `
+        + `(Δ ${fmt(delta.x, store.unitSystem)}, ${fmt(delta.y, store.unitSystem)}, ${fmt(delta.z, store.unitSystem)})`
         + alignmentSnapStatus(drag.alignmentSnap)
         + this.dragSnapStatus(drag.snap),
       );
@@ -2521,8 +2526,8 @@ export class Controller {
         if (drag.alignmentSnap?.length) {
           store.recordDiagnostic('Move gizmo', 'success',
             `${this.gizmoHandleLabel(drag.handle)} Δ `
-            + `${fmt(drag.appliedDelta[0])}, ${fmt(drag.appliedDelta[1])}, `
-            + `${fmt(drag.appliedDelta[2])} m`
+            + `${fmt(drag.appliedDelta[0], store.unitSystem)}, ${fmt(drag.appliedDelta[1], store.unitSystem)}, `
+            + `${fmt(drag.appliedDelta[2], store.unitSystem)}${deltaUnit(store.unitSystem)}`
             + alignmentSnapStatus(drag.alignmentSnap));
         }
         store.setStatus(
@@ -2543,10 +2548,10 @@ export class Controller {
       this.applyCursor();
       if (drag.moved) {
         store.recordDiagnostic('Set pivot', 'success',
-          `pivot dragged to ${fmtVec(store.pivot.point)}`
+          `pivot dragged to ${fmtVec(store.pivot.point, store.unitSystem)}`
           + (drag.snap ? ` (snap: ${drag.snap.kind} ${drag.snap.label})` : ''));
         store.setStatus(
-          `Pivot ${fmtVec(store.pivot.point)} — Rotate/Scale act about it`,
+          `Pivot ${fmtVec(store.pivot.point, store.unitSystem)} — Rotate/Scale act about it`,
         );
       }
       this.drag = null;
@@ -2562,12 +2567,12 @@ export class Controller {
         const snappedToZero = store.grid.snap
           && Math.abs(drag.rawDistance ?? 0) > 1e-9;
         store.setStatus(snappedToZero
-          ? `Face arrow: drag further (snap ${increment}m) or turn Snap off`
+          ? `Face arrow: drag further (snap ${store.lengthText(increment)}) or turn Snap off`
           : 'Move face — drag the arrow along the normal');
         if (snappedToZero) {
           store.recordDiagnostic('Face arrow', 'refused',
-            `drag ${(drag.rawDistance).toFixed(3)}m snapped to zero `
-            + `at ${increment}m increment`);
+            `drag ${store.lengthText(drag.rawDistance)} snapped to zero `
+            + `at ${store.lengthText(increment)} increment`);
         }
       }
       this.drag = null;
