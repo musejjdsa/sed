@@ -87,15 +87,18 @@ test('face mode: extrude/inset distances and actions', () => {
   assert.equal(options.title, 'Face mode');
   assert.deepEqual(ids(options), [
     'extrude-distance', 'extrude', 'inset-distance',
-    'inset', 'split-face', 'cleave',
+    'inset', 'split-face', 'cleave', 'join-faces',
   ]);
   assert.equal(byId(options, 'extrude-distance').value, -0.5);
   assert.equal(byId(options, 'inset-distance').value, 0.4);
   assert.ok(options.items
-    .filter((item) => item.kind === 'button')
+    .filter((item) => item.kind === 'button' && item.id !== 'join-faces')
     .every((item) => !item.disabled));
+  // Join Faces needs 2+ faces.
+  assert.equal(byId(options, 'join-faces').disabled, true);
+  assert.equal(byId(options, 'join-faces').shortcut, 'J');
 
-  // Multi-face: inset works, single-face ops disable.
+  // Multi-face: inset + join work, single-face ops disable.
   const multi = buildToolOptions(state({
     mode: 'face',
     selection: {
@@ -107,6 +110,7 @@ test('face mode: extrude/inset distances and actions', () => {
   assert.equal(byId(multi, 'extrude').disabled, true);
   assert.equal(byId(multi, 'split-face').disabled, true);
   assert.equal(byId(multi, 'cleave').disabled, true);
+  assert.equal(byId(multi, 'join-faces').disabled, false);
 });
 
 test('vertex/edge modes: create face needs 3+, delete needs any', () => {

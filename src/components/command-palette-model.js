@@ -46,6 +46,7 @@ const DISABLED_REASONS = {
   extrude: 'Needs a selected face',
   'split-face': 'Needs a selected face',
   'create-face': 'Needs 3+ selected vertices or edges',
+  'join-faces': 'Needs 2+ selected faces in Face mode',
   'bake-mask': 'Needs a selected mask or masked target',
   'bake-intersection': 'Needs a selected Intersection volume or target',
   'apply-rotation': 'Needs a selection',

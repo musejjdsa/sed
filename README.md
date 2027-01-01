@@ -200,8 +200,9 @@ selection — the whole scene when nothing is selected) act on the
 active pane / its view type. The top bar holds the
 menu bar (File: New Scene/Import/Export JSON/Export GLB; Edit: undo/duplicate/
 duplicate linked/make single user/delete/
-group/Merge & Weld/Boolean Union/Cleanup/Align; Model: add primitives/reference,
-cleave/inset/extrude/split/bake/Boolean Union/Cleanup/Align, Apply Transforms,
+group/Merge & Weld/Boolean Union/Cleanup/Join Faces/Align; Model: add
+primitives/reference, cleave/inset/extrude/split/create face/join faces/bake/
+Boolean Union/Cleanup/Align, Apply Transforms,
 Pivot, Flip Faces/Recalculate Outside; View: frame,
 Isolate Selection/Re-isolate Selection, Walkthrough,
 Normals/Perspective Camera in Ortho Views/Grid/Snap toggles,
@@ -210,7 +211,7 @@ Grid, All Preferences… `Ctrl+,`) and edit-mode and transform-gizmo icons.
 Under it, a slim **tool options bar** follows the active tool/mode:
 armed cleave/inset state with Cancel/Commit, gizmo snap hint and
 custom-pivot toggle, Face-mode extrude/inset distances with
-Split/Extrude/Inset/Cleave, vertex/edge Create Face, object
+Split/Extrude/Inset/Cleave/Join, vertex/edge Create Face, object
 Duplicate/Group/Cleave/Delete — plus a selection summary and the
 grid group (show active pane/snap/cell-size/settings) pinned right. **Command Palette** (`Ctrl+K` / `Cmd+K`, also
 View menu) searches every menu command by name, menu path, or
@@ -429,7 +430,18 @@ bar icons). Hover highlights; click selects; drag pulls:
   Enter commits, Escape cancels; the inner face stays selected, ready
   to move/extrude — inset a rectangle, then pull the inner face in for a
   window frame and glass recess. Amounts clamp below the collapse
-  point; non-planar faces refuse. Dragging in Face mode moves the
+  point; non-planar faces refuse. **Join Faces** (`J`, Edit/Model
+  menu, tool options bar) merges 2+ selected adjacent coplanar
+  faces of one object into a single n-gon — the scoped version
+  of Cleanup's seam dissolving: shared edges dissolve (including
+  T-junction partial edges), collinear outline vertices are
+  removed only where no other face still needs them, and
+  interior vertices the join orphans are pruned. Differing
+  materials keep the first selected face's, reported in the
+  status bar. Non-adjacent, non-coplanar, opposite-facing,
+  overlapping, hole-enclosing or multi-object selections refuse
+  with the reason; the joined face becomes the selection, one
+  undo step, instances propagate. Dragging in Face mode moves the
   object; Shift-dragging moves the whole selection (adding the face's
   object first if needed).
 

@@ -2912,6 +2912,9 @@ export class Controller {
         else store.recalculateOutsideSelected();
         break;
       case 's': store.splitSelectedFace(); break;
+      // J joins selected adjacent coplanar faces (Face mode);
+      // no other J binding exists.
+      case 'j': store.joinSelectedFaces(); break;
       case 'x': store.extrudeSelectedFace(); break;
       case 'i':
         if (store.insetArmed) store.commitInset();

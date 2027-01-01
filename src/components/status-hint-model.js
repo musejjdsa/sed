@@ -18,7 +18,7 @@ const MODE_HINTS = {
   object: 'Object · drag · Shift add/align · Ctrl drill · C cleave',
   vertex: 'Vertex · drag pull · Shift add/align · Ctrl drill',
   edge: 'Edge · drag pull · Shift add/align · Ctrl drill',
-  face: 'Face · Shift align · Ctrl drill · X extrude · I inset',
+  face: 'Face · Shift align · Ctrl drill · X extrude · J join',
 };
 
 const GIZMO_HINTS = {

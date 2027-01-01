@@ -1578,6 +1578,352 @@ export const dissolveVertices = (mesh, indices, {
   return { ...pruned, dissolved, refused };
 };
 
+// --- Join Faces ----------------------------------------------------------------
+// Scoped Cleanup merge: join 2+ selected faces of one mesh into
+// one n-gon. Unlike whole-mesh Cleanup, the selection is the
+// authority — faces must form one edge-adjacent chain in one
+// plane facing one way, but differing materials do not refuse:
+// the first selected face's effective material wins and the
+// result reports that it differed. Shared edges dissolve,
+// including T-junction partial edges (selected edges are
+// subdivided at selected vertices lying on them before internal
+// segments cancel), and collinear outline vertices are removed
+// only when no unselected face still uses them. Vertices left
+// unused by the join (interior grid points, dissolved-edge
+// endpoints) are pruned; pre-existing unused vertices elsewhere
+// in the mesh are left alone. Pure: input untouched. Returns
+// { mesh, joinedFaceIndex, ring, joinedFaces, dissolvedEdges,
+//   removedVertices, collinearVertices, materialId,
+//   materialOverride, materialsDiffer, discardedMaterialIds }
+// or { error } with the refusal reason.
+export const joinFaces = (mesh, faceIndices, {
+  defaultMaterialId = null,
+} = {}) => {
+  if (!cleanupValidInput(mesh)) return { error: 'mesh data is invalid' };
+  const selectedOrder = [...new Set(faceIndices ?? [])];
+  if (selectedOrder.length < 2) {
+    return { error: 'select at least 2 adjacent coplanar faces' };
+  }
+  if (selectedOrder.some((index) => !Number.isInteger(index)
+    || index < 0 || index >= mesh.faces.length)) {
+    return { error: 'selected faces no longer exist' };
+  }
+  const selected = new Set(selectedOrder);
+  if (selectedOrder.some((index) => (
+    new Set(mesh.faces[index]).size !== mesh.faces[index].length
+  ))) {
+    return { error: 'a selected face is degenerate (repeated vertex)' };
+  }
+  const extent = cleanupMeshExtent(mesh);
+  const planes = selectedOrder.map(
+    (index) => cleanupFacePlane(mesh, index, extent),
+  );
+  if (planes.some((plane) => !plane)) {
+    return { error: 'selected faces must be planar to join' };
+  }
+  for (let i = 1; i < selectedOrder.length; i += 1) {
+    if (cleanupFacesCoplanar(
+      mesh, selectedOrder[0], selectedOrder[i], extent,
+    )) continue;
+    const dot = cleanupDot(planes[0].normal, planes[i].normal);
+    return {
+      error: dot < 0
+        ? 'selected faces face opposite ways — flip one first'
+        : 'selected faces are not coplanar',
+    };
+  }
+
+  const selectedVertices = new Set(
+    selectedOrder.flatMap((index) => mesh.faces[index]),
+  );
+  // Split points for one directed edge: selected vertices lying
+  // strictly between its endpoints, in edge order. This is what
+  // lets a long edge cancel against two short T-junction edges.
+  const splitPointsOn = (a, b) => {
+    const start = mesh.vertices[a];
+    const edge = cleanupSub(mesh.vertices[b], start);
+    const length = cleanupLength(edge);
+    if (!(length > 1e-12)) return null;
+    const tolerance = 1e-6 * extent;
+    const points = [];
+    for (const vi of selectedVertices) {
+      if (vi === a || vi === b) continue;
+      const rel = cleanupSub(mesh.vertices[vi], start);
+      const t = cleanupDot(rel, edge) / (length * length);
+      if (t <= 1e-9 || t >= 1 - 1e-9) continue;
+      const closest = start.map((c, axis) => c + edge[axis] * t);
+      if (cleanupLength(cleanupSub(mesh.vertices[vi], closest))
+        <= tolerance) {
+        points.push({ vi, t });
+      }
+    }
+    return points.sort((p, q) => p.t - q.t).map(({ vi }) => vi);
+  };
+  // Directed subedges of the selected faces, after subdivision.
+  const subedges = [];
+  for (const faceIndex of selectedOrder) {
+    const face = mesh.faces[faceIndex];
+    for (let i = 0; i < face.length; i += 1) {
+      const a = face[i];
+      const b = face[(i + 1) % face.length];
+      const splits = splitPointsOn(a, b);
+      if (!splits) return { error: 'a selected face has a zero-length edge' };
+      const chain = [a, ...splits, b];
+      for (let j = 0; j + 1 < chain.length; j += 1) {
+        subedges.push({ from: chain[j], to: chain[j + 1], faceIndex });
+      }
+    }
+  }
+  const directed = new Map();
+  const undirected = new Map();
+  for (const edge of subedges) {
+    const dKey = `${edge.from}:${edge.to}`;
+    directed.set(dKey, (directed.get(dKey) ?? 0) + 1);
+    const uKey = edge.from < edge.to
+      ? `${edge.from}:${edge.to}` : `${edge.to}:${edge.from}`;
+    if (!undirected.has(uKey)) {
+      undirected.set(uKey, { ...edge, count: 0, faces: new Set() });
+    }
+    const entry = undirected.get(uKey);
+    entry.count += 1;
+    entry.faces.add(edge.faceIndex);
+  }
+  if ([...directed.values()].some((count) => count > 1)) {
+    return {
+      error: 'selected faces overlap or wind inconsistently '
+        + 'along a shared edge',
+    };
+  }
+  // Adjacency through shared (sub)edges; touching at a vertex
+  // alone does not join.
+  const neighbours = new Map(selectedOrder.map((index) => [index, new Set()]));
+  let dissolvedEdges = 0;
+  for (const entry of undirected.values()) {
+    if (entry.count < 2) continue;
+    if (entry.count > 2 || entry.faces.size !== 2) {
+      return { error: 'a shared edge is non-manifold — cannot join across it' };
+    }
+    dissolvedEdges += 1;
+    const [one, two] = [...entry.faces];
+    neighbours.get(one).add(two);
+    neighbours.get(two).add(one);
+  }
+  const reached = new Set([selectedOrder[0]]);
+  const queue = [selectedOrder[0]];
+  while (queue.length) {
+    const current = queue.shift();
+    for (const next of neighbours.get(current)) {
+      if (!reached.has(next)) {
+        reached.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  if (reached.size !== selectedOrder.length) {
+    return {
+      error: 'selected faces are not all adjacent — they must '
+        + 'share edges in one chain',
+    };
+  }
+  // An internal segment also used by an unselected face (exact
+  // or partial overlap) would be left hanging inside the joined
+  // face; refuse rather than create a non-manifold seam.
+  const segmentOverlaps = (a, b, c, d) => {
+    const start = mesh.vertices[a];
+    const edge = cleanupSub(mesh.vertices[b], start);
+    const length = cleanupLength(edge);
+    if (!(length > 1e-12)) return false;
+    const tolerance = 1e-6 * extent;
+    const params = [c, d].map((vi) => {
+      const rel = cleanupSub(mesh.vertices[vi], start);
+      const t = cleanupDot(rel, edge) / (length * length);
+      const closest = start.map((coord, axis) => coord + edge[axis] * t);
+      const offLine = cleanupLength(
+        cleanupSub(mesh.vertices[vi], closest),
+      );
+      return { t, offLine };
+    });
+    if (params.some(({ offLine }) => offLine > tolerance)) return false;
+    const lo = Math.min(...params.map(({ t }) => t));
+    const hi = Math.max(...params.map(({ t }) => t));
+    return Math.min(hi, 1) - Math.max(lo, 0) > 1e-9;
+  };
+  const internal = [...undirected.values()].filter(({ count }) => count === 2);
+  for (let faceIndex = 0; faceIndex < mesh.faces.length; faceIndex += 1) {
+    if (selected.has(faceIndex)) continue;
+    const face = mesh.faces[faceIndex];
+    for (let i = 0; i < face.length; i += 1) {
+      const c = face[i];
+      const d = face[(i + 1) % face.length];
+      if (internal.some(({ from, to }) => segmentOverlaps(from, to, c, d))) {
+        return {
+          error: 'a shared edge is also used by an unselected '
+            + 'face — cannot join across it',
+        };
+      }
+    }
+  }
+  // Boundary = subedges whose reverse is not selected. It must
+  // be one simple cycle: a pinch (vertex used twice) or several
+  // cycles (hole / disjoint outlines) cannot be one face.
+  const boundaryNext = new Map();
+  const boundaryPrev = new Map();
+  for (const edge of subedges) {
+    if (directed.has(`${edge.to}:${edge.from}`)) continue;
+    if (boundaryNext.has(edge.from) || boundaryPrev.has(edge.to)) {
+      return {
+        error: 'joined outline would pinch at a vertex — '
+          + 'join a simpler set of faces',
+      };
+    }
+    boundaryNext.set(edge.from, edge.to);
+    boundaryPrev.set(edge.to, edge.from);
+  }
+  if (boundaryNext.size < 3) {
+    return { error: 'selected faces have no outline to join into' };
+  }
+  const ring = [];
+  let current = boundaryNext.keys().next().value;
+  while (current !== undefined && !ring.includes(current)) {
+    ring.push(current);
+    current = boundaryNext.get(current);
+  }
+  if (ring.length !== boundaryNext.size
+    || boundaryNext.get(ring[ring.length - 1]) !== ring[0]) {
+    return {
+      error: 'selected faces enclose a hole or disjoint '
+        + 'outlines — one face cannot hold that',
+    };
+  }
+  // Signed area in the shared plane must match the selected
+  // faces: catches partial overlaps the edge checks cannot see.
+  const plane = planes[0];
+  const drop = plane.normal.indexOf(plane.normal.reduce(
+    (best, c) => (Math.abs(c) > Math.abs(best) ? c : best), 0,
+  ));
+  const signedArea = (indices) => {
+    const points = indices.map((vi) => mesh.vertices[vi]
+      .filter((_, axis) => axis !== drop));
+    return points.reduce((sum, p, i) => {
+      const q = points[(i + 1) % points.length];
+      return sum + p[0] * q[1] - q[0] * p[1];
+    }, 0) / 2;
+  };
+  const facesArea = selectedOrder.reduce(
+    (sum, index) => sum + signedArea(mesh.faces[index]), 0,
+  );
+  if (Math.abs(signedArea(ring) - facesArea)
+    > 1e-7 * Math.max(1, Math.abs(facesArea))) {
+    return { error: 'selected faces overlap — cannot join them' };
+  }
+  // Collinear outline vertices go only when no unselected face
+  // still needs them (a box-top midpoint stays: the side face
+  // relies on it).
+  const unselectedUse = new Set();
+  mesh.faces.forEach((face, faceIndex) => {
+    if (!selected.has(faceIndex)) face.forEach((vi) => unselectedUse.add(vi));
+  });
+  const collinearAt = (candidate, i) => {
+    const prev = candidate[(i + candidate.length - 1) % candidate.length];
+    const next = candidate[(i + 1) % candidate.length];
+    if (prev === next) return false;
+    const point = mesh.vertices[candidate[i]];
+    const toPrev = cleanupSub(mesh.vertices[prev], point);
+    const toNext = cleanupSub(mesh.vertices[next], point);
+    const lengthPrev = cleanupLength(toPrev);
+    const lengthNext = cleanupLength(toNext);
+    if (!(lengthPrev > 1e-12) || !(lengthNext > 1e-12)) return false;
+    if (cleanupDot(toPrev, toNext) >= 0) return false;
+    return cleanupLength(cleanupCross(toPrev, toNext))
+      / (lengthPrev * lengthNext) <= CLEANUP_ANGLE_SIN;
+  };
+  let collinearVertices = 0;
+  let trimmed = true;
+  while (trimmed && ring.length > 3) {
+    trimmed = false;
+    for (let i = 0; i < ring.length; i += 1) {
+      if (unselectedUse.has(ring[i]) || !collinearAt(ring, i)) continue;
+      ring.splice(i, 1);
+      collinearVertices += 1;
+      trimmed = true;
+      break;
+    }
+  }
+  // Validate triangulation on the outline with every collinear
+  // point stripped (kept ones included): a collinear ear is
+  // degenerate and would fail the centroid check even though
+  // the outline itself is a clean simple polygon.
+  const validationRing = [...ring];
+  let stripped = true;
+  while (stripped && validationRing.length > 3) {
+    stripped = false;
+    for (let i = 0; i < validationRing.length; i += 1) {
+      if (!collinearAt(validationRing, i)) continue;
+      validationRing.splice(i, 1);
+      stripped = true;
+      break;
+    }
+  }
+  if (!cleanupRingTriangulates(mesh, validationRing)) {
+    return { error: 'joined outline would self-intersect' };
+  }
+  // First selected face's material wins.
+  const materialOverride = mesh.faceMaterials?.[selectedOrder[0]] ?? null;
+  const materialId = cleanupEffectiveMaterial(
+    mesh, selectedOrder[0], defaultMaterialId,
+  );
+  const discardedMaterialIds = [...new Set(selectedOrder.slice(1)
+    .map((index) => cleanupEffectiveMaterial(
+      mesh, index, defaultMaterialId,
+    ))
+    .filter((id) => id !== materialId))];
+  const insertAt = Math.min(...selectedOrder);
+  const nextFaces = [];
+  const nextMaterials = [];
+  mesh.faces.forEach((face, faceIndex) => {
+    if (faceIndex === insertAt) {
+      nextFaces.push(ring);
+      nextMaterials.push(materialOverride);
+    }
+    if (selected.has(faceIndex)) return;
+    nextFaces.push([...face]);
+    nextMaterials.push(mesh.faceMaterials?.[faceIndex] ?? null);
+  });
+  if (cleanupIncidenceWorsened(
+    cleanupEdgeCounts(mesh),
+    cleanupEdgeCounts({ ...mesh, faces: nextFaces }),
+  )) {
+    return { error: 'joining would create a non-manifold edge' };
+  }
+  // Prune only vertices the join orphaned (selected-face
+  // vertices no face uses now); other unused vertices stay.
+  const usedAfter = new Set(nextFaces.flat());
+  const orphaned = new Set(
+    [...selectedVertices].filter((vi) => !usedAfter.has(vi)),
+  );
+  const remap = new Map();
+  const vertices = [];
+  mesh.vertices.forEach((vertex, index) => {
+    if (orphaned.has(index)) return;
+    remap.set(index, vertices.length);
+    vertices.push([...vertex]);
+  });
+  const faces = nextFaces.map((face) => face.map((vi) => remap.get(vi)));
+  return {
+    mesh: { vertices, faces, faceMaterials: nextMaterials },
+    joinedFaceIndex: insertAt,
+    ring: faces[insertAt],
+    joinedFaces: selectedOrder.length,
+    dissolvedEdges,
+    removedVertices: orphaned.size,
+    collinearVertices,
+    materialId,
+    materialOverride,
+    materialsDiffer: discardedMaterialIds.length > 0,
+    discardedMaterialIds,
+  };
+};
+
 // --- Inset face ---------------------------------------------------------------
 
 const insetSub = (a, b) => a.map((c, axis) => c - b[axis]);

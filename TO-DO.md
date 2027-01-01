@@ -490,3 +490,23 @@ the rest in the order proposed.
   (`walkPlayerBox`), drawing in three-view.js
   (`setWalkthroughPlayer`); tests in
   tests/walkthrough.test.js.~~
+
+## Join Faces — done in v1.68.0
+- ~~**Join Faces** (`J`, Edit/Model menu, Face-mode tool options
+  bar): select 2+ adjacent coplanar faces of one object and
+  merge them into one n-gon — scoped Cleanup seam dissolving.
+  Shared edges dissolve including T-junction partial edges
+  (selected edges subdivided at selected vertices on them),
+  collinear outline vertices removed only where no unselected
+  face still uses them, join-orphaned interior vertices pruned
+  (pre-existing unused vertices elsewhere untouched). Differing
+  materials keep the first selected face's effective material,
+  reported in status/diagnostics. Refusals with reasons:
+  <2 faces, different objects, non-adjacent (vertex-touch does
+  not count), non-coplanar/opposite-facing, overlapping,
+  hole-enclosing/pinched outline, shared edge also used by an
+  unselected face. Pure `joinFaces` in operations.js reusing
+  Cleanup plane/ring/incidence gates; one undo, selection lands
+  on the joined face, instances propagate, parametric params
+  cleared. Tests in tests/join-faces.test.js (U-shape, chain,
+  T-junction, collinear-kept, material, refusals, hole).~~
