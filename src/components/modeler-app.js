@@ -1331,6 +1331,8 @@ export class ModelerApp extends HTMLElement {
       'duplicate-linked': () => store.duplicateLinkedSelected(),
       'make-single-user': () => store.makeSingleUserSelected(),
       delete: () => store.deleteSelected(),
+      'lock-selection': () => store.lockSelection(),
+      'unlock-all': () => store.unlockAll(),
       group: () => store.groupSelected(),
       ungroup: () => store.ungroupSelected(),
       'merge-weld': () => store.mergeAndWeldSelected(),

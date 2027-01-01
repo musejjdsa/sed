@@ -1381,6 +1381,22 @@ view-pane.walkthrough-pane {
   /* Tri-state eye: On full, Ghost muted, Off faintest; rows
      whose effective state is Ghost/Off dim their label too. */
   & .visibility-eye { flex: none; }
+
+  /* Selection lock padlock on every row; locked rows dim and
+     carry a badge (they cannot be selected — padlock unlocks). */
+  & .lock-toggle { flex: none; opacity: 0.55; }
+  & .lock-toggle.lock-on { opacity: 1; color: var(--accent); }
+  & .outliner-locked { opacity: 0.72; }
+  & .locked-badge {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--accent);
+    white-space: nowrap;
+
+    & + .group-count-badge, & + .instance-badge, & + .kind {
+      margin-left: 6px;
+    }
+  }
   & .visibility-ghost { opacity: 0.8; }
   & .visibility-off { opacity: 0.62; }
   & .outliner-ghost { opacity: 0.82; }

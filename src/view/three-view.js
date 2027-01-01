@@ -34,6 +34,7 @@ import {
   referenceDisplaySize, referenceUV,
 } from '../model/reference.js';
 import { effectiveVisibility } from '../model/visibility.js';
+import { effectiveLocked } from '../model/locking.js';
 import {
   isolationDisplayVisibility, isolatedNodeIds,
 } from '../model/isolation.js';
@@ -611,7 +612,11 @@ export class ThreeView {
     );
     mesh.userData.nodeId = id;
     if (visibilityGhost) mesh.renderOrder = RENDER_ORDER.visibilityGhostFace;
-    else this.pickMeshes.push(mesh);
+    // Locked targets draw cut but never pick/occlude: clicks
+    // pass through to whatever is behind (locking.js).
+    else if (!effectiveLocked(this.store.scene, id)) {
+      this.pickMeshes.push(mesh);
+    }
     group.add(mesh);
     if (result.edges.length) {
       const edgePositions = [];
@@ -656,14 +661,16 @@ export class ThreeView {
   pickableObjectIds() {
     const { scene, isolation } = this.store;
     const isolated = isolation ? isolatedNodeIds(scene, isolation) : null;
-    // Only effectively-On objects are viewport-pickable: Ghost/Off
-    // pass clicks through and never occlude (they are also kept
-    // out of pickMeshes, so raycasts can't hit them at all).
+    // Only effectively-On, unlocked objects are viewport-
+    // pickable: Ghost/Off and locked pass clicks through and
+    // never occlude (they are also kept out of pickMeshes, so
+    // raycasts can't hit them at all).
     // Isolation narrows the set to the isolated subtrees (shown
     // On); an isolated pure mask whose target is outside the set
     // stays pickable in Rendered panes — it is the focused item.
     return this.objectIds().filter((id) => (
       this.displayVisibility(id) === 'on'
+      && !effectiveLocked(scene, id)
       && !(
         this.renderMode === 'rendered'
         && isBooleanModifier(scene, id)
@@ -772,6 +779,7 @@ export class ThreeView {
       // even when it opted out of perspective panes generally.
       perspective: !this.rig.isOrtho && !this.store.isolation,
       visibility: this.displayVisibility(node.id),
+      locked: effectiveLocked(this.store.scene, node.id),
     })) {
       this.referencePickMeshes.push(mesh);
     }
@@ -899,7 +907,9 @@ export class ThreeView {
           if (ghost && this.renderMode === 'solids') {
             mesh.renderOrder = RENDER_ORDER.ghostFace;
           }
-          this.pickMeshes.push(mesh);
+          // Locked objects render normally but stay out of the
+          // pick/occlusion set — clicks pass through them.
+          if (!effectiveLocked(scene, id)) this.pickMeshes.push(mesh);
         }
         const edges = new THREE.LineSegments(
           buildEdgeGeometry(node.mesh),
@@ -1515,7 +1525,8 @@ export class ThreeView {
     // A grouped item previews its top-level group (every
     // descendant outlined — that is what a plain click selects);
     // Ctrl/Cmd hover names the drilled item alone.
-    if (this.hover?.kind === 'object') {
+    if (this.hover?.kind === 'object'
+      && !effectiveLocked(scene, this.hover.nodeId)) {
       const node = scene.nodes[this.hover.nodeId];
       const style = objectHoverStyle(this.store.isInSelection(this.hover.nodeId));
       const depth = overlayDepthSettings(this.renderMode);
@@ -2160,6 +2171,7 @@ export class ThreeView {
           mode,
           perspective: !this.rig.isOrtho && !this.store.isolation,
           visibility: this.displayVisibility(node.id),
+          locked: effectiveLocked(scene, node.id),
         })) continue;
         const matrix = new THREE.Matrix4()
           .fromArray(worldMatrix(scene, node.id));

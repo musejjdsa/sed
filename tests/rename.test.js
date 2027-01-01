@@ -102,7 +102,7 @@ test('context menu model: contextual Group/Ungroup/Merge, visibility checked', (
     siblingIndex: 0, siblingCount: 3,
   });
   assert.deepEqual(ids(single), [
-    'rename', 'duplicate', 'duplicate-linked', 'delete',
+    'rename', 'duplicate', 'duplicate-linked', 'delete', 'toggle-lock',
     'move-to-group', 'move-to-root', 'frame', 'visibility',
     'move-up', 'move-down', 'bring-to-front', 'send-to-back',
     'merge-weld',
@@ -126,7 +126,8 @@ test('context menu model: contextual Group/Ungroup/Merge, visibility checked', (
     siblingIndex: 2, siblingCount: 3,
   });
   assert.deepEqual(ids(multiGroup), [
-    'rename', 'duplicate', 'duplicate-linked', 'delete', 'group', 'ungroup',
+    'rename', 'duplicate', 'duplicate-linked', 'delete', 'toggle-lock',
+    'group', 'ungroup',
     'move-to-group', 'move-to-root',
     'frame', 'visibility', 'move-up', 'move-down',
     'bring-to-front', 'send-to-back',

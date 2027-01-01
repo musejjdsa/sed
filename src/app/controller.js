@@ -42,6 +42,7 @@ import { elementKey, MODE_HINTS } from './store.js';
 import { navigationDragType } from '../view/navigation.js';
 import { cursorFor } from '../view/cursor.js';
 import { formatLength, formatLengthVector } from '../model/units.js';
+import { effectiveLocked } from '../model/locking.js';
 
 export { MODE_HINTS };
 
@@ -678,6 +679,9 @@ export class Controller {
   elementExists(element) {
     const node = this.store.scene.nodes[element?.nodeId];
     if (!node || node.kind !== 'object') return false;
+    // A hover remembered before the object was locked must not
+    // resurrect it into the click stack.
+    if (effectiveLocked(this.store.scene, element.nodeId)) return false;
     if (element.kind === 'vertex') return element.index < node.mesh.vertices.length;
     if (element.kind === 'face') return Boolean(node.mesh.faces[element.index]);
     if (element.kind === 'edge') {
@@ -691,10 +695,11 @@ export class Controller {
   // existing, and without descendants of other dragged nodes (a group
   // plus one of its children would move the child twice).
   draggableIds(ids) {
-    // Locked reference planes never drag (even selected via outliner).
+    // Locked nodes never drag (selection already excludes them;
+    // this is the belt-and-braces for stale drag setups).
     const unique = [...new Set(ids)].filter((id) => {
       const node = this.store.scene.nodes[id];
-      return node && !(node.kind === 'reference' && node.locked);
+      return node && !effectiveLocked(this.store.scene, id);
     });
     const isDescendantOf = (id, ancestor) => {
       let parent = parentOf(this.store.scene, id);
