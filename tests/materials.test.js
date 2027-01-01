@@ -274,3 +274,54 @@ test('ensureSceneMaterials repairs dangling assignments', () => {
   assert.ok(scene.materials[box.materialId]);
   assert.equal(box.mesh.faceMaterials[0], null);
 });
+
+test('inspector dropdown: apply immediately, clear, no-op, wiring', async () => {
+  const store = new Store();
+  const [box, other] = Object.values(store.scene.nodes);
+  const id = store.createMaterial();
+  store.selectNodes([box.id]);
+  const undoDepth = store.undoStack.length;
+  store.applyMaterial(id);
+  assert.equal(store.scene.nodes[box.id].materialId, id);
+  assert.equal(store.selectedMaterialId, id);
+  assert.equal(store.undoStack.length, undoDepth + 1);
+  // Choosing the already-effective material adds no history.
+  store.applyMaterial(id);
+  assert.equal(store.undoStack.length, undoDepth + 1);
+  // Group selection expands to descendants.
+  store.selectNodes([box.id, other.id]);
+  store.groupSelected();
+  const groupId = store.selection.nodes[0];
+  assert.equal(store.scene.nodes[groupId].kind, 'group');
+  const second = store.createMaterial();
+  store.applyMaterial(second);
+  for (const node of Object.values(store.scene.nodes)) {
+    if (node.kind === 'object') assert.equal(node.materialId, second);
+  }
+  // Default color clears default + overrides, keeps flat colour.
+  store.selectNodes([box.id]);
+  const color = store.scene.nodes[box.id].color;
+  store.applyMaterial(null);
+  assert.equal(store.scene.nodes[box.id].materialId, null);
+  assert.equal(store.scene.nodes[box.id].color, color);
+  assert.ok(store.scene.nodes[box.id].mesh.faceMaterials
+    .every((m) => m === null));
+  // Face selection assigns only that face; clearing removes it.
+  store.selectElements([{ kind: 'face', nodeId: box.id, index: 0 }]);
+  store.applyMaterial(id);
+  assert.equal(store.scene.nodes[box.id].mesh.faceMaterials[0], id);
+  store.applyMaterial(null);
+  assert.equal(store.scene.nodes[box.id].mesh.faceMaterials[0], null);
+  // Wiring: inspector dropdown applies; bottom panel has no Apply.
+  const fs = await import('node:fs');
+  const inspector = fs.readFileSync(
+    new URL('../src/components/inspector-panel.js', import.meta.url), 'utf8');
+  assert.match(inspector, /data-material-select/);
+  assert.match(inspector, /store\.applyMaterial\(event\.target\.value \|\| null\)/);
+  assert.match(inspector, /__mixed/);
+  assert.match(inspector, /selectionLibraryInstanceIds/);
+  const panel = fs.readFileSync(
+    new URL('../src/components/tool-panel.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(panel, /Apply to Selection/);
+  assert.doesNotMatch(panel, /data-material-action="apply"/);
+});

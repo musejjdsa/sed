@@ -6,10 +6,6 @@
 
 import { escapeHtml } from './escape-html.js';
 
-const hasSelectionForMaterial = (store) => (
-  store.selection.elements.length > 0 || store.selection.nodes.length > 0
-);
-
 export class ToolPanel extends HTMLElement {
   set store(store) {
     this._store = store;
@@ -61,13 +57,11 @@ export class ToolPanel extends HTMLElement {
         <sed-button data-material-action="new">New Material</sed-button>
         <sed-button data-material-action="duplicate"
           ${selected ? '' : 'disabled'}>Duplicate</sed-button>
-        <sed-button data-material-action="apply"
-          ${selected && hasSelectionForMaterial(store) ? '' : 'disabled'}
-          title="Apply to selected faces/objects (edges/vertices: adjacent faces)">
-          Apply to Selection</sed-button>
         <sed-button data-material-action="delete" variant="danger"
           ${selected ? '' : 'disabled'}>Delete</sed-button>
       </div>
+      <p class="hint">Select a material to edit it here; apply it
+        from Inspector &gt; Material.</p>
       ${selected ? `
       <label class="field">
         <span>Name</span>
@@ -135,7 +129,6 @@ export class ToolPanel extends HTMLElement {
     const actions = {
       new: () => store.createMaterial(),
       duplicate: () => store.duplicateMaterial(),
-      apply: () => store.applyMaterial(),
       delete: () => store.deleteMaterial(),
     };
     this.querySelectorAll('[data-material-action]').forEach((button) => {

@@ -4125,36 +4125,46 @@ export class Store extends EventTarget {
     return updated;
   }
 
-  // Apply the panel's material to the selection: faces/edges/
+  // Apply a material to the selection (inspector Material
+  // dropdown; null clears to the default colour): faces/edges/
   // vertices assign face overrides (adjacent faces for edge/vertex),
-  // objects/groups set the default and clear overrides.
+  // objects/groups set the default and clear overrides. Choosing
+  // the already-effective material is a no-op (no history).
   applyMaterial(materialId = this.selectedMaterialId) {
-    const material = this.scene.materials[materialId];
-    if (!material) {
+    const material = materialId
+      ? this.scene.materials[materialId] : null;
+    if (materialId && !material) {
       this.setStatus('Create a material first');
       this.recordDiagnostic('Apply material', 'refused',
         'no material exists yet');
       return null;
     }
+    const name = material?.name ?? 'Default color';
     if (this.refuseLibraryEdit('Apply material')) return null;
     const before = serializeScene(this.scene);
     const result = applyMaterialToSelection(
-      this.scene, this.selection, materialId,
+      this.scene, this.selection, materialId ?? null,
     );
     if (!result.faces && !result.objects) {
-      this.setStatus('Select faces or objects first, then Apply');
+      this.setStatus('Select faces or objects first');
       this.recordDiagnostic('Apply material', 'refused',
-        `${material.name}: nothing selected to apply to`);
+        `${name}: nothing selected to apply to`);
       return result;
     }
+    if (serializeScene(this.scene) === before) {
+      this.setStatus(`${name} already applied`);
+      return result;
+    }
+    if (material) this.selectedMaterialId = materialId;
     this.recordDiagnostic('Apply material', 'success',
-      `${material.name} to ${result.objects} object(s), `
+      `${name} to ${result.objects} object(s), `
       + `${result.faces} face(s)`);
     this.commitSnapshot(before);
+    this.emit('materials');
     this.setStatus(result.objects
-      ? `Applied ${material.name} to ${result.objects} `
+      ? `Applied ${name} to ${result.objects} `
         + `object${result.objects === 1 ? '' : 's'}`
-      : `Applied ${material.name} to ${result.faces} `
+      : `Applied ${name} to ${result.faces} `
         + `face${result.faces === 1 ? '' : 's'}`);
     return result;
   }

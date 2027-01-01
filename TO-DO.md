@@ -603,3 +603,12 @@ the rest in the order proposed.
   below too, hover outlines all parts, shown representation picks.
   Pure figurePlanParts in model/figure.js; tests in
   tests/figure.test.js.~~
+
+## Inspector Material dropdown — done in v1.75.0
+- ~~Inspector Material section is a working dropdown showing the
+  effective material (Mixed / Default color); choosing applies
+  immediately (object/group default + clear overrides, face/edge/
+  vertex face overrides, Default color clears), one undo, no-op
+  adds no history, library instances disabled/refused. Duplicate
+  Apply to Selection button removed from the sidebar Materials
+  library (editing stays there).~~
