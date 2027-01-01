@@ -89,7 +89,8 @@ export class MenuBar extends HTMLElement {
         </div>`).join('')}
       </nav>
       <input type="file" data-import-file accept="application/json,.json" hidden>
-      <input type="file" data-reference-file accept="image/png,image/jpeg" hidden>`;
+      <input type="file" data-reference-file accept="image/png,image/jpeg" hidden>
+      <input type="file" data-library-file accept="application/json,.json" hidden>`;
     this.wire();
     if (focusKey) this.querySelector(focusKey)?.focus();
   }
@@ -147,7 +148,20 @@ export class MenuBar extends HTMLElement {
       return;
     }
     if (id === 'add-reference') {
-      this.querySelector('[data-reference-file]').click();
+      this.querySelector('[data-library-file]')
+      .addEventListener('change', async (event) => {
+        const [file] = event.target.files;
+        event.target.value = '';
+        if (!file) return;
+        this.dispatchEvent(new CustomEvent('import-library-items', {
+          bubbles: true, detail: { text: await file.text() },
+        }));
+      });
+    this.querySelector('[data-reference-file]').click();
+      return;
+    }
+    if (id === 'import-library-items') {
+      this.querySelector('[data-library-file]').click();
       return;
     }
     this.dispatchEvent(new CustomEvent('menu-action', {

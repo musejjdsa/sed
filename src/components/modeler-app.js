@@ -40,6 +40,13 @@ import { statusHintFor } from './status-hint-model.js';
 import { formatLengthVector } from '../model/units.js';
 import { isSceneEmpty } from './empty-state-model.js';
 import { RELEASE_URL, VERSION } from '../version.js';
+import {
+  deleteFromLocalLibrary, loadLocalLibrary,
+  saveManyToLocalLibrary, saveToLocalLibrary,
+} from '../app/library-storage.js';
+import {
+  libraryPackFile, parseLibraryFile, slugifyLibraryId,
+} from '../model/library-item.js';
 
 // Internal key kept from before the rename to SED so saved layouts
 // survive; it is never shown in the UI.
@@ -130,6 +137,7 @@ export class ModelerApp extends HTMLElement {
       </main>
       <preferences-dialog></preferences-dialog>
       <wall-in-dialog></wall-in-dialog>
+      <library-dialog></library-dialog>
       <command-palette></command-palette>
       <pie-menu></pie-menu>`;
 
@@ -215,7 +223,7 @@ export class ModelerApp extends HTMLElement {
     for (const selector of ['view-toolbar', 'tool-options-bar', 'tool-panel',
       'scene-outliner', 'inspector-panel', 'preferences-dialog',
       'diagnostics-panel', 'command-palette', 'pie-menu',
-      'wall-in-dialog']) {
+      'wall-in-dialog', 'library-dialog']) {
       this.querySelector(selector).store = this.store;
     }
     this.querySelector('command-palette').recentIds =
@@ -245,6 +253,59 @@ export class ModelerApp extends HTMLElement {
 
     this.addEventListener('wall-in-open', () => {
       this.querySelector('wall-in-dialog').open();
+    });
+    // Local library (localStorage): exported/imported items are
+    // saved here for Insert from Library in future scenes.
+    this.libraryItems = loadLocalLibrary(storage);
+    this.querySelector('library-dialog').items = this.libraryItems;
+    this.addEventListener('library-export', ({ detail }) => {
+      const item = this.store.exportLibraryItem(
+        detail.metadata, detail.variantName,
+      );
+      if (!item) return;
+      this.libraryItems = saveToLocalLibrary(storage, item);
+      this.querySelector('library-dialog').items = this.libraryItems;
+      this.downloadJson(
+        `${slugifyLibraryId(item.metadata.name)}.json`,
+        JSON.stringify(item, null, 2),
+      );
+    });
+    this.addEventListener('library-insert', ({ detail }) => {
+      const item = this.libraryItems.find(
+        (entry) => entry.metadata.id === detail.itemId,
+      );
+      if (item) this.store.importLibraryItems([item]);
+    });
+    this.addEventListener('library-delete', ({ detail }) => {
+      this.libraryItems = deleteFromLocalLibrary(
+        storage, detail.itemId,
+      );
+      this.querySelector('library-dialog').items = this.libraryItems;
+      this.store.setStatus('Removed from local library');
+    });
+    this.addEventListener('library-export-pack', () => {
+      if (!this.libraryItems.length) return;
+      this.downloadJson(
+        'sed-library-pack.json',
+        JSON.stringify(libraryPackFile(this.libraryItems), null, 2),
+      );
+      this.store.setStatus(
+        `Exported library pack (${this.libraryItems.length} item(s))`,
+      );
+    });
+    this.addEventListener('import-library-items', ({ detail }) => {
+      this.recordRecentCommand('import-library-items');
+      try {
+        const items = parseLibraryFile(detail.text);
+        this.libraryItems = saveManyToLocalLibrary(storage, items);
+        this.querySelector('library-dialog').items = this.libraryItems;
+        this.store.importLibraryItems(items);
+      } catch (error) {
+        this.store.setStatus(`Library import failed: ${error.message}`);
+        this.store.recordDiagnostic(
+          'Import library item', 'failed', error.message,
+        );
+      }
     });
     this.addEventListener('pane-activate', ({ detail }) => {
       this.activatePane(detail.paneId);
@@ -1327,7 +1388,8 @@ export class ModelerApp extends HTMLElement {
   // need the menu bar's file pickers, so they route through its
   // activate(); their recents record when a file arrives.
   runMenuCommand(id) {
-    if (id === 'import-scene' || id === 'add-reference') {
+    if (id === 'import-scene' || id === 'add-reference'
+      || id === 'import-library-items') {
       this.querySelector('sed-menu-bar')?.activate(id);
       return;
     }
@@ -1346,6 +1408,12 @@ export class ModelerApp extends HTMLElement {
       },
       'export-scene': () => this.exportScene(),
       'export-glb': () => this.exportGlb(),
+      'export-library-item': () => this.openLibraryExport(),
+      'add-library-variant': () => this.openLibraryExport(true),
+      'insert-from-library': () => {
+        this.querySelector('library-dialog').items = this.libraryItems;
+        this.querySelector('library-dialog').openPicker();
+      },
       undo: () => store.undo(),
       redo: () => store.redo(),
       duplicate: () => store.duplicateSelected(),
@@ -1457,6 +1525,42 @@ export class ModelerApp extends HTMLElement {
     this.activatePane(this.layout.activePane, { force: true });
     this.saveLayout();
     this.store.setStatus('Layout reset');
+  }
+
+  downloadJson(filename, text) {
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // Export/Add Variant prompt, prefilled from the item being
+  // re-exported (editing scene or placed instance) or the
+  // selection name.
+  openLibraryExport(addVariant = false) {
+    const store = this.store;
+    if (!store.canExportLibraryItem()) {
+      store.setStatus('Select one object or group first, '
+        + 'then Export Library Item');
+      return;
+    }
+    const source = store.libraryExportSource();
+    const existing = source?.instanceId
+      ? store.scene.nodes[source.instanceId].library.metadata
+      : store.scene.librarySource?.item.metadata;
+    const rootName = source?.rootId
+      ? store.scene.nodes[source.rootId]?.name : null;
+    this.querySelector('library-dialog').items = this.libraryItems;
+    this.querySelector('library-dialog').openExport({
+      name: existing?.name ?? rootName ?? '',
+      category: existing?.category ?? '',
+      tags: existing?.tags ?? [],
+      description: existing?.description ?? '',
+      variantName: addVariant ? '' : 'Default',
+    });
   }
 
   exportScene() {

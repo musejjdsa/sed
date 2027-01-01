@@ -13,6 +13,7 @@ export const INSPECTOR_SECTIONS = Object.freeze([
   Object.freeze({ id: 'segments', label: 'Segments' }),
   Object.freeze({ id: 'reference', label: 'Reference' }),
   Object.freeze({ id: 'figure', label: 'Figure' }),
+  Object.freeze({ id: 'library', label: 'Library Item' }),
   Object.freeze({ id: 'mask', label: 'Mask / Intersection' }),
   Object.freeze({ id: 'actions', label: 'Actions' }),
   Object.freeze({ id: 'pivot', label: 'Pivot' }),

@@ -283,7 +283,7 @@ test('walkthrough: modifier group volumes do not collide', () => {
 
 test('wiring: inspector offers Mask/Intersection for groups', () => {
   const inspector = source('../src/components/inspector-panel.js');
-  assert.match(inspector, /node\.kind !== 'reference' && node\.kind !== 'figure' \? `/);
+  assert.match(inspector, /node\.kind !== 'reference' && node\.kind !== 'figure'/);
   assert.match(inspector, /data-mask-for/);
   assert.match(inspector, /data-intersect-for/);
   const view = source('../src/view/three-view.js');

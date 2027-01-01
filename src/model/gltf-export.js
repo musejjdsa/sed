@@ -252,6 +252,8 @@ export const buildGlbExport = (scene) => {
         name: nodeName(node),
         translation: finite3(node.position),
         rotation: quaternionFromEulerDeg(node.rotationDeg),
+        // Library instance groups carry scale.
+        ...(node.scale ? { scale: finite3(node.scale) } : {}),
         children,
       });
       return gltfNodes.length - 1;

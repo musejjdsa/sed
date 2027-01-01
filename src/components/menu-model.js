@@ -59,6 +59,16 @@ export const buildMenus = (state) => [
       // visible raw objects only, references excluded — see
       // src/model/gltf-export.js for the exact rules.
       item('export-glb', 'Export GLB…'),
+      sep(),
+      // Library items: reusable objects with metadata/variants.
+      item('export-library-item', 'Export Library Item…', {
+        disabled: !state.canExportLibraryItem,
+      }),
+      item('add-library-variant', 'Add Library Variant…', {
+        disabled: !state.canExportLibraryItem,
+      }),
+      item('import-library-items', 'Import Library Item(s)…'),
+      item('insert-from-library', 'Insert from Library…'),
     ],
   },
   {
@@ -317,6 +327,7 @@ export const menuStateFromStore = (store) => {
     canCleanup: store.canCleanupSelected(),
     canJoinFaces: store.canJoinFacesSelected(),
     canWallIn: store.canWallInSelected(),
+    canExportLibraryItem: store.canExportLibraryItem(),
     canAlign: store.canAlignSelected(),
     canDistribute: store.canDistributeSelected(),
     canMakeSingleUser: store.canMakeSingleUser(),

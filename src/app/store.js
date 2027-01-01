@@ -52,9 +52,14 @@ import {
   nodeVisibility, setNodeVisibility,
 } from '../model/visibility.js';
 import {
-  anyNodeLocked, effectiveLocked, lockChainOf, lockingNodeId,
-  nodeLocked, setNodeLocked,
+  anyNodeLocked, effectiveLocked, isLibraryInternal, lockChainOf,
+  lockingNodeId, nodeLocked, setNodeLocked,
 } from '../model/locking.js';
+import {
+  createLibraryItem, isLibraryFileData, isLibraryInstance,
+  itemFromInstanceStamp, parseLibraryFile, placeLibraryItem,
+  sceneFromLibraryItem, switchLibraryVariant,
+} from '../model/library-item.js';
 import {
   splitFace, extrudeFace, dissolveEdges, deleteFaces, dissolveVertices,
   insetFaces, maxInsetAmount, extrudeFaces, createFace, joinFaces,
@@ -526,6 +531,11 @@ export class Store extends EventTarget {
   setVisibility(id, state) {
     const node = this.scene.nodes[id];
     if (!node) return null;
+    if (isLibraryInternal(this.scene, id)) {
+      this.setStatus(`${node.name} is inside a library item — `
+        + 'set visibility on the item itself');
+      return null;
+    }
     const before = nodeVisibility(node);
     const after = this.mutate((scene) => (
       setNodeVisibility(scene.nodes[id], state)
@@ -588,6 +598,11 @@ export class Store extends EventTarget {
   setLocked(id, locked) {
     const node = this.scene.nodes[id];
     if (!node) return null;
+    if (isLibraryInternal(this.scene, id)) {
+      this.setStatus(`${node.name} is inside a library item — `
+        + 'transform-only; open the item JSON to edit it');
+      return null;
+    }
     if (nodeLocked(node) === Boolean(locked)) return nodeLocked(node);
     const after = this.mutate((scene) => (
       setNodeLocked(scene.nodes[id], locked)
@@ -611,6 +626,11 @@ export class Store extends EventTarget {
   toggleLocked(id) {
     const node = this.scene.nodes[id];
     if (!node) return null;
+    if (isLibraryInternal(this.scene, id)) {
+      this.setStatus(`${node.name} is inside a library item — `
+        + 'transform-only; open the item JSON to edit it');
+      return null;
+    }
     if (!effectiveLocked(this.scene, id)) return this.setLocked(id, true);
     const chain = lockChainOf(this.scene, id)
       .filter((chainId) => nodeLocked(this.scene.nodes[chainId]));
@@ -667,6 +687,11 @@ export class Store extends EventTarget {
   renameNode(id, rawName) {
     const node = this.scene.nodes[id];
     if (!node) return false;
+    if (isLibraryInternal(this.scene, id)) {
+      this.setStatus('Rename refused — inside a library item '
+        + '(transform-only)');
+      return false;
+    }
     const name = String(rawName ?? '').replace(/[\r\n]+/g, ' ').trim();
     if (!name) {
       this.setStatus(`Rename refused — name can't be empty (${node.name} kept)`);
@@ -753,6 +778,13 @@ export class Store extends EventTarget {
         `${lockedNames.join(', ')}: locked`);
       return { ok: false, changed: false, ids: [], reason: 'locked' };
     }
+    if (parentId && (isLibraryInstance(this.scene, parentId)
+      || isLibraryInternal(this.scene, parentId))) {
+      this.setStatus('Move refused — library items are transform-only');
+      this.recordDiagnostic('Move to group', 'refused',
+        'destination inside a library item');
+      return { ok: false, changed: false, ids: [], reason: 'library' };
+    }
     const plan = planReparent(this.scene, ids, parentId, index);
     const names = plan.ids.map((id) => this.scene.nodes[id]?.name ?? id);
     const destinationName = parentId
@@ -814,6 +846,8 @@ export class Store extends EventTarget {
         label: pathOf(node.id),
         checked: currentParent === node.id,
         disabled: !planReparent(this.scene, ids, node.id).ok
+          || isLibraryInstance(this.scene, node.id)
+          || isLibraryInternal(this.scene, node.id)
           || currentParent === node.id,
       }));
   }
@@ -966,7 +1000,8 @@ export class Store extends EventTarget {
 
   canSetOriginToPivot() {
     return this.pivot.enabled && this.selection.nodes.length > 0
-      && !this.selection.elements.length;
+      && !this.selection.elements.length
+      && !this.selectionLibraryInstanceIds().length;
   }
 
   // Permanently re-origin the selected node(s) onto the pivot
@@ -1018,6 +1053,31 @@ export class Store extends EventTarget {
   // dropped (a group plus its child would transform twice).
   selectedRootIds() {
     return normalizeNodeSelection(this.scene, this.selection.nodes);
+  }
+
+  // Library instances in/under the selection. Destructive
+  // geometry/material operations refuse when this is non-empty:
+  // placed items are transform-only (move/rotate/scale/variant/
+  // duplicate/delete/visibility/lock), editing means opening
+  // the item JSON directly.
+  selectionLibraryInstanceIds() {
+    const found = [];
+    for (const id of this.selection.nodes) {
+      for (const candidate of [id, ...descendantsOf(this.scene, id)]) {
+        if (isLibraryInstance(this.scene, candidate)
+          && !found.includes(candidate)) found.push(candidate);
+      }
+    }
+    return found;
+  }
+
+  refuseLibraryEdit(label) {
+    if (!this.selectionLibraryInstanceIds().length) return false;
+    this.setStatus(`${label} refused — library items are `
+      + 'transform-only; open the item JSON to edit it');
+    this.recordDiagnostic(label, 'refused',
+      'selection contains a library item');
+    return true;
   }
 
   // Align is available with 2+ node selections and no element
@@ -1240,13 +1300,25 @@ export class Store extends EventTarget {
           scene, id, centroid, transform.axis, transform.degrees,
         )).some(Boolean);
       } else if (kind === 'scale') {
-        const targets = this.selection.nodes
-          .flatMap((id) => nodeVertexTargets(scene, id));
-        applied = targets.length > 0 && transform.axes.every(
-          (axis) => scaleTargetsWorld(
-            scene, targets, centroid, axis, transform.factor,
-          ),
+        // Library instances scale via their group scale (variant
+        // switch keeps it); ordinary targets bake vertices.
+        const instances = roots.filter(
+          (id) => isLibraryInstance(scene, id),
         );
+        const targets = roots
+          .filter((id) => !isLibraryInstance(scene, id))
+          .flatMap((id) => nodeVertexTargets(scene, id));
+        applied = (targets.length > 0 || instances.length > 0)
+          && transform.axes.every((axis) => {
+            const baked = !targets.length || scaleTargetsWorld(
+              scene, targets, centroid, axis, transform.factor,
+            );
+            for (const id of instances) {
+              this.scaleLibraryInstance(scene, id, axis,
+                transform.factor, centroid);
+            }
+            return baked;
+          });
       }
     });
     return applied;
@@ -1796,6 +1868,12 @@ export class Store extends EventTarget {
   setMaskFor(maskId, targetId) {
     const mask = this.scene.nodes[maskId];
     if (!mask || mask.kind === 'reference' || mask.kind === 'figure') return;
+    if (isLibraryInstance(this.scene, maskId)
+      || isLibraryInternal(this.scene, maskId)) {
+      this.setStatus('Library items are transform-only — '
+        + 'they cannot be Mask/Intersection volumes');
+      return;
+    }
     // Reference planes can be neither masks nor mask targets, and
     // a group cannot mask its own descendant (part of its volume).
     if (targetId && (targetId === maskId || !this.scene.nodes[targetId]
@@ -1816,6 +1894,14 @@ export class Store extends EventTarget {
   // place, mask removed, one undo step). Selection lands on the
   // baked target — or its parent group when the mask swallowed it.
   bakeMask(maskId) {
+    if (isLibraryInstance(this.scene, maskId)
+      || isLibraryInternal(this.scene, maskId)
+      || isLibraryInstance(
+        this.scene, booleanAssignmentFor(this.scene, maskId)?.targetId,
+      )) {
+      this.setStatus('Bake refused — library items are transform-only');
+      return null;
+    }
     if (!isMask(this.scene, maskId)) {
       this.recordDiagnostic('Bake mask', 'refused', 'selection is not a mask');
       return null;
@@ -1848,6 +1934,10 @@ export class Store extends EventTarget {
 
   // Bake every mask directly targeting this object/group at once.
   bakeAllMasks(targetId) {
+    if (isLibraryInstance(this.scene, targetId)) {
+      this.setStatus('Bake refused — library items are transform-only');
+      return null;
+    }
     const target = this.scene.nodes[targetId];
     const maskCount = Object.values(this.scene.nodes)
       .filter((node) => node.kind !== 'reference' && node.kind !== 'figure'
@@ -1887,6 +1977,12 @@ export class Store extends EventTarget {
   setIntersectFor(volumeId, targetId) {
     const volume = this.scene.nodes[volumeId];
     if (!volume || volume.kind === 'reference' || volume.kind === 'figure') return;
+    if (isLibraryInstance(this.scene, volumeId)
+      || isLibraryInternal(this.scene, volumeId)) {
+      this.setStatus('Library items are transform-only — '
+        + 'they cannot be Mask/Intersection volumes');
+      return;
+    }
     if (targetId && (targetId === volumeId || !this.scene.nodes[targetId]
       || ['reference', 'figure'].includes(this.scene.nodes[targetId].kind)
       || descendantsOf(this.scene, volumeId).includes(targetId))) return;
@@ -1904,6 +2000,15 @@ export class Store extends EventTarget {
 
   // Bake an Intersection volume permanently into its target.
   bakeIntersection(volumeId) {
+    if (isLibraryInstance(this.scene, volumeId)
+      || isLibraryInternal(this.scene, volumeId)
+      || isLibraryInstance(
+        this.scene,
+        booleanAssignmentFor(this.scene, volumeId)?.targetId,
+      )) {
+      this.setStatus('Bake refused — library items are transform-only');
+      return null;
+    }
     if (!isIntersection(this.scene, volumeId)) {
       this.recordDiagnostic('Bake Intersection', 'refused',
         'selection is not an Intersection volume');
@@ -1936,6 +2041,10 @@ export class Store extends EventTarget {
 
   // Bake every Intersection volume directly targeting this node.
   bakeAllIntersections(targetId) {
+    if (isLibraryInstance(this.scene, targetId)) {
+      this.setStatus('Bake refused — library items are transform-only');
+      return null;
+    }
     const target = this.scene.nodes[targetId];
     const count = Object.values(this.scene.nodes)
       .filter((node) => node.kind !== 'reference' && node.kind !== 'figure'
@@ -1973,6 +2082,158 @@ export class Store extends EventTarget {
     else if (targetParent && this.scene.nodes[targetParent]) {
       this.selectNodes([targetParent]);
     } else this.clearSelection();
+  }
+
+  // Scale a library instance about a world centroid along one
+  // world axis: group scale multiplies, origin shifts so the
+  // centroid stays put. Geometry untouched — variant switches
+  // reapply the same scale.
+  scaleLibraryInstance(scene, id, axis, factor, centroid) {
+    const node = scene.nodes[id];
+    if (!node?.library || !(factor > 0)) return false;
+    const scale = [...(node.scale ?? [1, 1, 1])];
+    scale[axis] *= factor;
+    node.scale = scale;
+    const origin = worldPosition(scene, id);
+    // Origin moves toward/away from centroid by the same factor
+    // the subtree scales, keeping the centroid fixed.
+    const delta = [0, 0, 0];
+    delta[axis] = (origin[axis] - centroid[axis]) * (factor - 1);
+    if (delta[axis]) translateNodeWorld(scene, id, delta);
+    return true;
+  }
+
+  // --- library items ---------------------------------------------------------
+  // Export capture: single selected object/group (or, in an item
+  // editing scene, the selection / whole scene root). Returns
+  // the item; the app downloads it and saves it to the local
+  // library. A selected placed instance re-exports its embedded
+  // item (metadata edits applied, dates bumped).
+  libraryExportSource() {
+    const single = this.selection.nodes.length === 1
+      ? this.selection.nodes[0] : null;
+    if (single && isLibraryInstance(this.scene, single)) {
+      return { instanceId: single, rootId: null };
+    }
+    if (single && !['reference', 'figure'].includes(
+      this.scene.nodes[single]?.kind,
+    ) && !isLibraryInternal(this.scene, single)) {
+      return { instanceId: null, rootId: single };
+    }
+    if (this.scene.librarySource && this.scene.roots.length === 1) {
+      return { instanceId: null, rootId: this.scene.roots[0] };
+    }
+    return null;
+  }
+
+  canExportLibraryItem() {
+    return Boolean(this.libraryExportSource());
+  }
+
+  exportLibraryItem(metadata = {}, variantName = 'Default') {
+    const source = this.libraryExportSource();
+    if (!source) {
+      this.setStatus('Select one object or group first, '
+        + 'then Export Library Item');
+      this.recordDiagnostic('Export library item', 'refused',
+        'no single object/group selected');
+      return null;
+    }
+    let item;
+    if (source.instanceId) {
+      const stamp = this.scene.nodes[source.instanceId].library;
+      const embedded = itemFromInstanceStamp(stamp);
+      item = {
+        ...embedded,
+        metadata: {
+          ...embedded.metadata, ...metadata,
+          id: embedded.metadata.id,
+          createdAt: embedded.metadata.createdAt,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    } else {
+      item = createLibraryItem(
+        this.scene, source.rootId, metadata, {
+          variantName,
+          existing: this.scene.librarySource?.item ?? null,
+        },
+      );
+      // Keep the editing scene's source current so a second
+      // export/add-variant builds on this one.
+      if (this.scene.librarySource) {
+        this.scene.librarySource = {
+          item: JSON.parse(JSON.stringify(item)),
+          editingVariantId: this.scene.librarySource.editingVariantId,
+        };
+      }
+    }
+    this.setStatus(`Library item “${item.metadata.name}” exported `
+      + `(${item.variants.length} variant(s))`);
+    this.recordDiagnostic('Export library item', 'success',
+      `${item.metadata.name} [${item.metadata.id}] `
+      + `category “${item.metadata.category || '—'}”, `
+      + `${item.variants.length} variant(s), `
+      + `${item.materials.length} material(s)`);
+    return item;
+  }
+
+  // Capture the current subtree as another variant of the item
+  // being edited (or of a fresh export). Returns the item.
+  addLibraryVariant(variantName, metadata = {}) {
+    if (!this.scene.librarySource && !this.canExportLibraryItem()) {
+      this.setStatus('Open a library item (or select an object) '
+        + 'first, then Add Variant');
+      return null;
+    }
+    return this.exportLibraryItem(metadata, variantName);
+  }
+
+  // Place item(s) in the current view, staggered so a pack does
+  // not stack. One undo step for the whole import; selection
+  // lands on the placed instance(s).
+  importLibraryItems(items) {
+    if (!items?.length) return [];
+    const info = this.activePaneInfo?.() ?? null;
+    const center = info?.center ?? [0, 0, 0];
+    const ids = this.mutate((scene) => items.map((item, index) => (
+      placeLibraryItem(scene, item, {
+        position: [
+          center[0] + index * 1.5, center[1], center[2] + index * 1.5,
+        ],
+      })
+    )));
+    this.selectNodes(ids);
+    const names = ids.map((id) => this.scene.nodes[id].name);
+    this.setStatus(ids.length === 1
+      ? `Placed library item ${names[0]} — transform-only, `
+        + 'switch variants in the inspector'
+      : `Placed ${ids.length} library items: ${names.join(', ')}`);
+    this.recordDiagnostic('Import library item', 'success',
+      names.join(', '));
+    return ids;
+  }
+
+  importLibraryFile(text) {
+    return this.importLibraryItems(parseLibraryFile(text));
+  }
+
+  // Inspector variant dropdown: clean subtree swap under the
+  // instance's existing transform, one undo step.
+  setLibraryVariant(instanceId, variantId) {
+    const node = this.scene.nodes[instanceId];
+    if (!node?.library) return false;
+    if (node.library.variantId === variantId) return false;
+    const changed = this.mutate((scene) => (
+      switchLibraryVariant(scene, instanceId, variantId)
+    ));
+    if (!changed) return false;
+    const variant = this.scene.nodes[instanceId].library.variants
+      .find((entry) => entry.id === variantId);
+    this.setStatus(`${node.name}: variant ${variant?.name ?? variantId}`);
+    this.recordDiagnostic('Library variant', 'success',
+      `${node.name} -> ${variant?.name ?? variantId}`);
+    return true;
   }
 
   // One shared offset for every copy, from the selection's combined
@@ -2031,8 +2292,9 @@ export class Store extends EventTarget {
   // True when the selection holds an instance (group descendants
   // included) that Make Single User could break out.
   canMakeSingleUser() {
-    return this.selectedObjectIds()
-      .some((id) => isInstance(this.scene, id));
+    return !this.selectionLibraryInstanceIds().length
+      && this.selectedObjectIds()
+        .some((id) => isInstance(this.scene, id));
   }
 
   makeSingleUserSelected() {
@@ -2229,6 +2491,15 @@ export class Store extends EventTarget {
   // the innermost children in place); selection lands on the
   // resulting children. One undo step.
   ungroupSelected() {
+    if (this.selection.nodes.some(
+      (id) => isLibraryInstance(this.scene, id),
+    )) {
+      this.setStatus('Ungroup refused — library items are '
+        + 'transform-only; open the item JSON to edit it');
+      this.recordDiagnostic('Ungroup', 'refused',
+        'library item selected');
+      return;
+    }
     const groupIds = this.selection.nodes.filter(
       (id) => this.scene.nodes[id]?.kind === 'group',
     );
@@ -2262,6 +2533,7 @@ export class Store extends EventTarget {
   // Objects a Merge & Weld would join (groups expanded,
   // reference planes skipped) — drives the button's enabled state.
   mergeableObjectCount() {
+    if (this.selectionLibraryInstanceIds().length) return 0;
     return activeVertexObjectIds(this.scene, this.selection.nodes).length;
   }
 
@@ -2337,7 +2609,8 @@ export class Store extends EventTarget {
   }
 
   canUnionSelected() {
-    return this.mode === 'object' && this.unionableObjectCount() > 0;
+    return this.mode === 'object' && this.unionableObjectCount() > 0
+      && !this.selectionLibraryInstanceIds().length;
   }
 
   // Boolean Union: selected objects/groups become one solid in
@@ -2427,7 +2700,8 @@ export class Store extends EventTarget {
   }
 
   canCleanupSelected() {
-    return this.mode === 'object' && this.cleanableObjectCount() > 0;
+    return this.mode === 'object' && this.cleanableObjectCount() > 0
+      && !this.selectionLibraryInstanceIds().length;
   }
 
   // Cleanup: shape-preserving topology cleanup of the selected
@@ -2534,6 +2808,7 @@ export class Store extends EventTarget {
     };
     const label = labels[mode];
     if (!label) return null;
+    if (this.refuseLibraryEdit(label)) return null;
     if (!this.selection.nodes.length) {
       this.setStatus(`Select an object or group first, then ${label}`);
       this.recordDiagnostic(label, 'refused', 'nothing selected');
@@ -2575,6 +2850,7 @@ export class Store extends EventTarget {
     for (const id of this.selection.nodes) {
       for (const candidate of [id, ...descendantsOf(this.scene, id)]) {
         if (this.scene.nodes[candidate]?.kind === 'object'
+          && !isLibraryInternal(this.scene, candidate)
           && !ids.includes(candidate)) ids.push(candidate);
       }
     }
@@ -3265,6 +3541,9 @@ export class Store extends EventTarget {
         : 'Select a face first, then Cleave (C)');
       return false;
     }
+    if (this.mode === 'object' && this.refuseLibraryEdit('Cleave')) {
+      return false;
+    }
     if (this.mode === 'object'
       && !cleavableObjectIds(this.scene, this.selection.nodes).length) {
       this.setStatus('Select an object first, then Cleave (C)');
@@ -3596,13 +3875,25 @@ export class Store extends EventTarget {
       this.mutate((scene) => scaleTargetsWorld(scene, targets, centre, axis, factor));
       return true;
     }
-    const targets = this.selection.nodes
+    const roots = this.selectedRootIds();
+    const instances = roots.filter(
+      (id) => isLibraryInstance(this.scene, id),
+    );
+    const targets = roots
+      .filter((id) => !isLibraryInstance(this.scene, id))
       .flatMap((id) => nodeVertexTargets(this.scene, id));
-    if (!targets.length) return false;
+    if (!targets.length && !instances.length) return false;
     const centre = this.pivotPoint()
-      ?? targetsCentroidWorld(this.scene, targets);
+      ?? this.selectionCentroidWorld();
     if (!centre) return false;
-    this.mutate((scene) => scaleTargetsWorld(scene, targets, centre, axis, factor));
+    this.mutate((scene) => {
+      if (targets.length) {
+        scaleTargetsWorld(scene, targets, centre, axis, factor);
+      }
+      for (const id of instances) {
+        this.scaleLibraryInstance(scene, id, axis, factor, centre);
+      }
+    });
     return true;
   }
 
@@ -3661,9 +3952,21 @@ export class Store extends EventTarget {
       return true;
     }
     const factor = metres / current;
-    this.mutate((scene) => scaleTargetsWorld(
-      scene, targets, dims.centre, axis, factor,
-    ));
+    const roots = this.selectedRootIds();
+    const instances = roots.filter(
+      (id) => isLibraryInstance(this.scene, id),
+    );
+    const ordinaryTargets = roots
+      .filter((id) => !isLibraryInstance(this.scene, id))
+      .flatMap((id) => nodeVertexTargets(this.scene, id));
+    this.mutate((scene) => {
+      if (ordinaryTargets.length) {
+        scaleTargetsWorld(scene, ordinaryTargets, dims.centre, axis, factor);
+      }
+      for (const id of instances) {
+        this.scaleLibraryInstance(scene, id, axis, factor, dims.centre);
+      }
+    });
     const shown = typeof input === 'string' && /[a-z'"]/i.test(input)
       ? `${this.lengthText(metres)} (${input.trim()})`
       : this.lengthText(metres);
@@ -3774,9 +4077,22 @@ export class Store extends EventTarget {
     return id;
   }
 
+  materialUsedByLibrary(materialId) {
+    return Object.values(this.scene.nodes).some((node) => (
+      node.kind === 'object' && isLibraryInternal(this.scene, node.id)
+      && (node.materialId === materialId
+        || (node.mesh?.faceMaterials ?? []).includes(materialId))
+    ));
+  }
+
   deleteMaterial(materialId = this.selectedMaterialId) {
     const material = this.scene.materials[materialId];
     if (!material) return null;
+    if (this.materialUsedByLibrary(materialId)) {
+      this.setStatus(`${material.name} is used by a library item — `
+        + 'transform-only; open the item JSON to edit it');
+      return null;
+    }
     const cleared = this.mutate((scene) => deleteMaterial(scene, materialId));
     this.pruneMaterialSelection();
     this.emit('materials');
@@ -3787,6 +4103,13 @@ export class Store extends EventTarget {
 
   updateMaterial(materialId, patch, { transient = false } = {}) {
     if (!this.scene.materials[materialId]) return null;
+    if (this.materialUsedByLibrary(materialId)) {
+      if (!transient) {
+        this.setStatus('Material is used by a library item — '
+          + 'transform-only; open the item JSON to edit it');
+      }
+      return null;
+    }
     if (transient) {
       let updated = null;
       this.mutateTransient((scene) => {
@@ -3813,6 +4136,7 @@ export class Store extends EventTarget {
         'no material exists yet');
       return null;
     }
+    if (this.refuseLibraryEdit('Apply material')) return null;
     const before = serializeScene(this.scene);
     const result = applyMaterialToSelection(
       this.scene, this.selection, materialId,
@@ -3940,6 +4264,36 @@ export class Store extends EventTarget {
   }
 
   importScene(json) {
+    // A library item opened directly loads its default variant
+    // as an editable scene (re-export preserves id/createdAt/
+    // other variants). Packs place via Import Library Item(s).
+    let parsed = null;
+    try {
+      parsed = typeof json === 'string' ? JSON.parse(json) : json;
+    } catch { parsed = null; }
+    if (isLibraryFileData(parsed)) {
+      const items = parseLibraryFile(parsed);
+      if (items.length !== 1) {
+        throw new Error('That is a library pack — use '
+          + 'File > Import Library Item(s) to place its items');
+      }
+      const [item] = items;
+      if (this.insetArmed) this.cancelInset();
+      this.clearIsolationForSceneReplace();
+      this.beginHistory();
+      this.scene = sceneFromLibraryItem(item);
+      this.pruneMaterialSelection();
+      this.clearSelection();
+      const rootId = this.scene.roots[0];
+      if (rootId) this.selectNodes([rootId]);
+      this.emit('scene');
+      this.setStatus(`Editing library item “${item.metadata.name}” `
+        + `(${item.variants.length} variant(s)) — Export Library `
+        + 'Item to save changes');
+      this.recordDiagnostic('Open library item', 'success',
+        `${item.metadata.name} [${item.metadata.id}]`);
+      return;
+    }
     // Throws on bad input, scene untouched; a corrupt hierarchy
     // is repaired and reported instead of failing the import.
     const { scene, repairReport } = deserializeSceneWithReport(json);

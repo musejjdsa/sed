@@ -18,7 +18,9 @@ test('menus: File/Edit/Model/View/Preferences with shortcuts', () => {
     ['File', 'Edit', 'Model', 'View', 'Preferences']);
   assert.deepEqual(
     menu(menus, 'file').items.filter((i) => i.id).map((i) => i.id),
-    ['new-scene', 'import-scene', 'export-scene', 'export-glb'],
+    ['new-scene', 'import-scene', 'export-scene', 'export-glb',
+      'export-library-item', 'add-library-variant',
+      'import-library-items', 'insert-from-library'],
   );
   assert.equal(entry(menus, 'edit', 'undo').shortcut, 'Ctrl+Z');
   assert.equal(entry(menus, 'model', 'add-box').shortcut, 'B');

@@ -366,6 +366,91 @@ wall-in-dialog {
   }
 }
 
+/* Library modal (library-dialog.js): export prompt + picker. */
+library-dialog {
+  & .library-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 0.55);
+  }
+
+  & .library-modal {
+    width: min(460px, calc(100vw - 32px));
+    max-height: calc(100vh - 48px);
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 4px);
+    box-shadow: 0 18px 48px rgb(0 0 0 / 0.55);
+    overflow: hidden;
+  }
+
+  & .library-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+
+    & .library-title { font-size: 15px; font-weight: 600; }
+    & sed-button { width: 32px; }
+  }
+
+  & .library-body {
+    display: grid;
+    gap: 10px;
+    align-content: start;
+    padding: 14px 16px;
+    overflow-y: auto;
+    font-size: 12px;
+  }
+
+  & .library-list {
+    display: grid;
+    gap: 6px;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  & .library-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+  }
+
+  & .library-row-text {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+  }
+
+  & .library-row-name { font-weight: 600; }
+
+  & .library-row-detail {
+    color: var(--muted);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & .library-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+  }
+}
+
 /* Menu bar (menu-bar.js) + outliner context menu
    (scene-outliner.js): dropdown panels themed from the same
    tokens. */
