@@ -213,6 +213,11 @@ export const buildToolOptions = (state) => {
         disabled: !selection.hasFace, shortcut: 'C',
         title: 'Cleave (C): click two edge points',
       }),
+      buttonItem('join-faces', 'Join', {
+        disabled: selection.faceCount < 2, shortcut: 'J',
+        title: 'Join Faces (J): merge selected adjacent coplanar '
+          + 'faces of one object into one face',
+      }),
     ];
   } else if (state.mode === 'vertex' || state.mode === 'edge') {
     const count = selection.elements.length;

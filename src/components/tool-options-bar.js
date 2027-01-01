@@ -156,6 +156,7 @@ export class ToolOptionsBar extends HTMLElement {
       cleave: () => store.toggleCleave(),
       'cancel-cleave': () => store.disarmCleave(),
       'create-face': () => store.createFaceFromSelection(),
+      'join-faces': () => store.joinSelectedFaces(),
       duplicate: () => store.duplicateSelected(),
       group: () => store.groupSelected(),
       delete: () => store.deleteSelected(),

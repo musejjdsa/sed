@@ -90,6 +90,12 @@ export const buildMenus = (state) => [
       item('merge-weld', 'Merge & Weld', { disabled: !state.canMergeWeld }),
       item('union', 'Boolean Union', { disabled: !state.canUnion }),
       item('cleanup', 'Cleanup', { disabled: !state.canCleanup }),
+      // Join Faces (Face mode): selected adjacent coplanar
+      // faces of one object merge into one n-gon. Same id in
+      // Edit and Model, like Align.
+      item('join-faces', 'Join Faces', {
+        shortcut: 'J', disabled: !state.canJoinFaces,
+      }),
       alignSubmenu(state),
     ],
   },
@@ -123,6 +129,9 @@ export const buildMenus = (state) => [
       }),
       item('create-face', 'Create Face', {
         shortcut: 'Shift+F', disabled: !state.canCreateFace,
+      }),
+      item('join-faces', 'Join Faces', {
+        shortcut: 'J', disabled: !state.canJoinFaces,
       }),
       sep(),
       item('bake-mask', 'Bake Mask', { disabled: !state.canBakeMask }),
@@ -292,6 +301,7 @@ export const menuStateFromStore = (store) => {
     canMergeWeld: store.mode === 'object' && store.mergeableObjectCount() > 0,
     canUnion: store.canUnionSelected(),
     canCleanup: store.canCleanupSelected(),
+    canJoinFaces: store.canJoinFacesSelected(),
     canWallIn: store.canWallInSelected(),
     canAlign: store.canAlignSelected(),
     canDistribute: store.canDistributeSelected(),

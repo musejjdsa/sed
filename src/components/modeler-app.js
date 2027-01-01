@@ -1358,6 +1358,7 @@ export class ModelerApp extends HTMLElement {
       extrude: () => store.extrudeSelectedFace(),
       'split-face': () => store.splitSelectedFace(),
       'create-face': () => store.createFaceFromSelection(),
+      'join-faces': () => store.joinSelectedFaces(),
       'bake-mask': () => {
         const [selectedId] = store.selection.nodes;
         const node = store.scene.nodes[selectedId];

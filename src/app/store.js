@@ -47,7 +47,7 @@ import {
 } from '../model/visibility.js';
 import {
   splitFace, extrudeFace, dissolveEdges, deleteFaces, dissolveVertices,
-  insetFaces, maxInsetAmount, extrudeFaces, createFace,
+  insetFaces, maxInsetAmount, extrudeFaces, createFace, joinFaces,
 } from '../model/operations.js';
 import {
   applyMaterialToSelection, createMaterial, deleteMaterial,
@@ -90,7 +90,7 @@ export const MODE_HINTS = {
   object: 'Object mode — C cleave',
   vertex: 'Vertex mode — Shift+F create face',
   edge: 'Edge mode — Shift+F create face',
-  face: 'Face mode — S split · X extrude · I inset · C cleave',
+  face: 'Face mode — S split · X extrude · I inset · C cleave · J join',
 };
 
 // Selection: `nodes` (object/group/reference ids) plus `elements`,
@@ -2537,6 +2537,81 @@ export class Store extends EventTarget {
       `${result.ring.length}-sided face on ${node.name} from `
       + `${elements.length} selected ${kind}s`
       + (notes.length ? `; ${notes.join('; ')}` : ''));
+    return result;
+  }
+
+  // Join Faces is offered whenever 2+ faces are selected in
+  // Face mode; the action itself refuses with the specific
+  // reason (different objects, non-adjacent, non-coplanar, …).
+  canJoinFacesSelected() {
+    return this.mode === 'face'
+      && this.selection.elements
+        .filter((el) => el.kind === 'face').length >= 2;
+  }
+
+  // Join Faces (J, Edit/Model menu, tool options): merge the
+  // selected adjacent coplanar faces of one object into one
+  // n-gon — shared edges dissolved, collinear outline vertices
+  // removed where no other face needs them. Differing materials
+  // keep the first selected face's, reported in status +
+  // diagnostics. Instances propagate via commitSnapshot. One
+  // undo step; selection lands on the joined face; refusals
+  // leave scene, history and selection untouched.
+  joinSelectedFaces() {
+    const refuse = (reason) => {
+      this.setStatus(`Join Faces: ${reason}`);
+      this.recordDiagnostic('Join faces', 'refused', reason);
+      return null;
+    };
+    if (this.mode !== 'face') return refuse('works in Face mode');
+    const faces = this.selection.elements.filter((el) => el.kind === 'face');
+    if (faces.length < 2) {
+      return refuse('select at least 2 adjacent coplanar faces');
+    }
+    const nodeIds = [...new Set(faces.map((el) => el.nodeId))];
+    if (nodeIds.length > 1) {
+      return refuse('selected faces are on different objects — '
+        + 'join faces of one object');
+    }
+    const [nodeId] = nodeIds;
+    const node = this.scene.nodes[nodeId];
+    if (node?.kind !== 'object') return refuse('selection is not an object');
+    const result = joinFaces(node.mesh, faces.map((el) => el.index), {
+      defaultMaterialId: node.materialId ?? null,
+    });
+    if (result.error) return refuse(result.error);
+    const materialName = (id) => (id
+      ? this.scene.materials[id]?.name ?? id
+      : 'object default');
+    const notes = [];
+    if (result.dissolvedEdges) {
+      notes.push(`dissolved ${result.dissolvedEdges} shared `
+        + `edge${result.dissolvedEdges === 1 ? '' : 's'}`);
+    }
+    if (result.removedVertices) {
+      notes.push(`removed ${result.removedVertices} `
+        + `vert${result.removedVertices === 1 ? 'ex' : 'ices'}`);
+    }
+    if (result.materialsDiffer) {
+      notes.push('kept first face material '
+        + `(${materialName(result.materialId)})`);
+    }
+    const before = serializeScene(this.scene);
+    node.mesh = result.mesh;
+    this.commitSnapshot(before);
+    this.selectElements([{
+      kind: 'face', nodeId, index: result.joinedFaceIndex,
+    }]);
+    this.setStatus(`Joined ${result.joinedFaces} faces of ${node.name} `
+      + `into one ${result.ring.length}-sided face`
+      + (notes.length ? ` (${notes.join('; ')})` : ''));
+    this.recordDiagnostic('Join faces', 'success',
+      `${result.joinedFaces} faces of ${node.name} joined into a `
+      + `${result.ring.length}-sided face`
+      + (notes.length ? `; ${notes.join('; ')}` : '')
+      + (result.materialsDiffer
+        ? `; discarded ${result.discardedMaterialIds
+          .map(materialName).join(', ')}` : ''));
     return result;
   }
 
