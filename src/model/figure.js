@@ -44,6 +44,9 @@ const PROPORTIONS = {
     footInnerX: 0.014, ankleInnerX: 0.028, calfInnerX: 0.038,
     kneeInnerX: 0.034, thighInnerX: 0.030, crotchY: 0.478,
     armLineX: 0.094, armLineTopY: 0.806,
+    // Plan (top/bottom) view, fractions of height: shoulder
+    // depth front-to-back and foot length heel-to-toe.
+    shoulderDepthHalf: 0.066, footLength: 0.152,
   },
   child: {
     headHalfWidth: 0.070, chinY: 0.818, neckHalfWidth: 0.032,
@@ -55,6 +58,7 @@ const PROPORTIONS = {
     footInnerX: 0.012, ankleInnerX: 0.026, calfInnerX: 0.038,
     kneeInnerX: 0.034, thighInnerX: 0.030, crotchY: 0.420,
     armLineX: 0.086, armLineTopY: 0.750,
+    shoulderDepthHalf: 0.062, footLength: 0.140,
   },
 };
 
@@ -175,6 +179,52 @@ export const figureDetailLinesMetres = (node) => {
     .map((line) => line.map(([x, y]) => [x * height, y * height]));
 };
 
+// Plan-view (Top/Bottom) representation in metres, local XZ
+// around the feet point: what a person reads as from directly
+// above or below — a shoulders ellipse (arm span across,
+// shoulder depth front-to-back), the head as a centred circle
+// inside it, and two feet marks under the hips. The billboard
+// has no facing, so the plan is symmetric front-to-back: feet
+// are centred on z = 0 and peek out past the shoulder depth
+// heel and toe alike; viewed from below the same drawing reads
+// mirrored, which symmetry makes identical. Child proportions
+// carry over (relatively bigger head, shorter feet). Each part
+// is { center: [x, z], radiusX, radiusZ, outline: [[x, z]…] }.
+const ellipseOutline = (center, radiusX, radiusZ, segments = 40) => (
+  Array.from({ length: segments }, (_, i) => {
+    const angle = (i / segments) * Math.PI * 2;
+    return [
+      center[0] + Math.cos(angle) * radiusX,
+      center[1] + Math.sin(angle) * radiusZ,
+    ];
+  })
+);
+
+const planPart = (center, radiusX, radiusZ, segments) => ({
+  center, radiusX, radiusZ,
+  outline: ellipseOutline(center, radiusX, radiusZ, segments),
+});
+
+export const figurePlanParts = (node) => {
+  const p = figureProportions(figureVariant(node));
+  const height = normalizeFigure({ ...node }).height;
+  const footCenterX = ((p.footInnerX + p.footOuterX) / 2) * height;
+  const footRadiusX = ((p.footOuterX - p.footInnerX) / 2) * height;
+  const footRadiusZ = (p.footLength / 2) * height;
+  return {
+    shoulders: planPart(
+      [0, 0], p.armOuterX * height, p.shoulderDepthHalf * height, 48,
+    ),
+    head: planPart(
+      [0, 0], p.headHalfWidth * height, p.headHalfWidth * height, 32,
+    ),
+    feet: [
+      planPart([-footCenterX, 0], footRadiusX, footRadiusZ, 24),
+      planPart([footCenterX, 0], footRadiusX, footRadiusZ, 24),
+    ],
+  };
+};
+
 // Cylindrical billboard basis for a figure at world `feet`
 // seen from world `cameraPosition`: the sprite plane contains
 // world +Y and faces the camera horizontally (DOOM-style — it
@@ -184,7 +234,7 @@ export const figureDetailLinesMetres = (node) => {
 // and yaw is the Y rotation that aims local +Z along forward.
 // A camera (nearly) overhead — the Top view — has no horizontal
 // direction; `topDown` flags that so the view can draw the
-// footprint marker instead of a degenerate sliver.
+// plan drawing instead of a degenerate sliver.
 export const figureBillboardBasis = (feet, cameraPosition) => {
   const dx = (cameraPosition?.[0] ?? 0) - (feet?.[0] ?? 0);
   const dz = (cameraPosition?.[2] ?? 0) - (feet?.[2] ?? 0);

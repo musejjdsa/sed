@@ -763,8 +763,13 @@ successive figures step sideways so they don't stack. Select one
 to set its **Height** in the inspector (unit-aware, width follows
 the proportions, Reset Height restores the default). Wireframe
 panes draw the outline only; Solids/Rendered draw a solid fill
-with a distinct bright border (accent when selected). The Top
-view shows a footprint ellipse instead of a sliver. Figures select,
+with a distinct bright border (accent when selected). From
+directly above or below (Top view, or a Perspective camera
+overhead/underneath) the sprite would project to a sliver, so
+it swaps to a plan drawing instead: a shoulders ellipse, the
+head as a centred circle, and two feet marks — symmetric
+front-to-back (the billboard has no facing), so top and bottom
+read the same, with the same outline/solid/border treatment. Figures select,
 move, duplicate, group, lock and hide/ghost like other items
 (Object mode picking; clicks pass through when locked/ghost), and
 persist in scene JSON/autosave. They are scale references, not

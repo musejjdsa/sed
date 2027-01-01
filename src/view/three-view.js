@@ -36,7 +36,7 @@ import {
 import { effectiveVisibility } from '../model/visibility.js';
 import {
   figureBillboardBasis, figureDetailLinesMetres, figureOutlineMetres,
-  figureVariant, figureWidth, isFigurePickable,
+  figurePlanParts, figureVariant, figureWidth, isFigurePickable,
 } from '../model/figure.js';
 import { effectiveLocked } from '../model/locking.js';
 import {
@@ -154,8 +154,8 @@ export class ThreeView {
     this.raycaster = new THREE.Raycaster();
     this.pickMeshes = []; // face meshes with userData.nodeId
     this.referencePickMeshes = []; // pickable reference planes only
-    this.figurePickMeshes = []; // pickable figure sprites/footprints
-    this.figureViews = new Map(); // id -> { group, sprite, footprint, feet }
+    this.figurePickMeshes = []; // pickable figure sprites/plan discs
+    this.figureViews = new Map(); // id -> { group, sprite, plan, feet }
     this.textureCache = new Map(); // image data URL -> THREE.Texture
     this.renderQueued = false;
     this.csgCache = new Map(); // world-geometry key -> subtractMeshes result
@@ -826,8 +826,9 @@ export class ThreeView {
   // contains world +Y and faces this pane's camera, DOOM-style).
   // Wireframe: outline + arm lines only. Solids/Rendered: solid
   // fill with a distinct bright border (accent when selected).
-  // Top view: the sprite would project to a sliver, so a flat
-  // footprint ellipse marks the spot instead (updateFigureBillboards
+  // Top/Bottom: the sprite would project to a sliver, so a flat
+  // plan drawing (shoulders/head/feet) marks the spot instead
+  // (updateFigureBillboards
   // swaps them per camera). Ghost visibility: faint ghost fill/
   // outline, clicks pass through.
   buildFigure(node, selected, { visibilityGhost = false } = {}) {
@@ -906,36 +907,48 @@ export class ThreeView {
     detail.renderOrder = border.renderOrder;
     sprite.add(fillMesh, border, detail);
 
-    // Footprint for the Top view: shoulder-width ellipse on the
-    // ground (depth ~0.45 of width), same fill/border treatment.
-    const footprint = new THREE.Group();
-    const radiusX = figureWidth(node) / 2;
-    const radiusZ = radiusX * 0.45;
-    const disc = new THREE.Mesh(
-      new THREE.CircleGeometry(1, 40),
-      fillMesh.material,
-    );
-    disc.rotation.x = -Math.PI / 2;
-    disc.scale.set(radiusX, radiusZ, 1);
-    disc.position.y = 0.01;
-    disc.userData.nodeId = node.id;
-    disc.userData.figurePart = 'footprint';
-    const ringPoints = Array.from({ length: 40 }, (_, i) => {
-      const angle = (i / 40) * Math.PI * 2;
-      return new THREE.Vector3(
-        Math.cos(angle) * radiusX, 0.012, Math.sin(angle) * radiusZ,
+    // Plan representation for Top/Bottom (camera overhead or
+    // underneath): shoulders ellipse, centred head circle and
+    // two feet marks (figurePlanParts), same fill/border
+    // treatment as the sprite — outline only in Wireframe,
+    // solid with distinct border otherwise, accent selected,
+    // ghost when ghost. Rings draw depth-test-off so the head
+    // and feet read from below as well as above (the fills are
+    // double-sided); the shoulders disc is the pick target.
+    const plan = new THREE.Group();
+    const parts = figurePlanParts(node);
+    const planRingMaterial = borderMaterial.clone();
+    planRingMaterial.depthTest = false;
+    let disc = null;
+    const addPlanPart = (part, y, pickable = false) => {
+      const mesh = new THREE.Mesh(
+        new THREE.CircleGeometry(1, 40),
+        fillMesh.material,
       );
-    });
-    const ring = new THREE.LineLoop(
-      new THREE.BufferGeometry().setFromPoints(ringPoints),
-      borderMaterial,
-    );
-    ring.renderOrder = border.renderOrder;
-    footprint.add(disc, ring);
-    footprint.visible = false;
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.scale.set(part.radiusX, part.radiusZ, 1);
+      mesh.position.set(part.center[0], y, part.center[1]);
+      const ring = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints(
+          part.outline.map(([x, z]) => new THREE.Vector3(x, y + 0.002, z)),
+        ),
+        planRingMaterial,
+      );
+      ring.renderOrder = border.renderOrder;
+      plan.add(mesh, ring);
+      if (pickable) {
+        mesh.userData.nodeId = node.id;
+        mesh.userData.figurePart = 'plan';
+        disc = mesh;
+      }
+    };
+    for (const foot of parts.feet) addPlanPart(foot, 0.008);
+    addPlanPart(parts.shoulders, 0.012, true);
+    addPlanPart(parts.head, 0.016);
+    plan.visible = false;
 
-    group.add(sprite, footprint);
-    this.figureViews.set(node.id, { group, sprite, footprint, feet });
+    group.add(sprite, plan);
+    this.figureViews.set(node.id, { group, sprite, plan, feet });
     if (isFigurePickable(node, {
       mode: this.store.mode,
       visibility: this.displayVisibility(node.id),
@@ -947,8 +960,9 @@ export class ThreeView {
   }
 
   // Aim every figure sprite at this pane's camera (cylindrical
-  // billboard: yaw only, never tilts). The Top view swaps the
-  // sprite for its footprint ellipse. Called before each render
+  // billboard: yaw only, never tilts). Overhead/underneath
+  // cameras swap the sprite for its plan drawing. Called before
+  // each render
   // and before figure picking/hover, so the geometry under the
   // cursor is the geometry on screen.
   updateFigureBillboards() {
@@ -959,7 +973,7 @@ export class ThreeView {
       const topDown = this.rig.view === 'top' || basis.topDown;
       entry.sprite.rotation.y = basis.yaw;
       entry.sprite.visible = !topDown;
-      entry.footprint.visible = topDown;
+      entry.plan.visible = topDown;
       entry.topDown = topDown;
     }
     this.scene.updateMatrixWorld(true);
@@ -1740,19 +1754,16 @@ export class ThreeView {
               positions.push(point, world[(i + 1) % world.length]);
             });
           } else if (entry) {
-            const radiusX = figureWidth(item) / 2;
-            const radiusZ = radiusX * 0.45;
-            const ring = Array.from({ length: 40 }, (_, i) => {
-              const angle = (i / 40) * Math.PI * 2;
-              return new THREE.Vector3(
-                entry.feet[0] + Math.cos(angle) * radiusX,
-                entry.feet[1] + 0.012,
-                entry.feet[2] + Math.sin(angle) * radiusZ,
-              );
-            });
-            ring.forEach((point, i) => {
-              positions.push(point, ring[(i + 1) % ring.length]);
-            });
+            // Plan hover: shoulders, head and feet outlines.
+            const parts = figurePlanParts(item);
+            for (const part of [parts.shoulders, parts.head, ...parts.feet]) {
+              const ring = part.outline.map(([x, z]) => new THREE.Vector3(
+                entry.feet[0] + x, entry.feet[1] + 0.02, entry.feet[2] + z,
+              ));
+              ring.forEach((point, i) => {
+                positions.push(point, ring[(i + 1) % ring.length]);
+              });
+            }
           }
         } else if (item?.kind === 'reference') {
           const matrix = new THREE.Matrix4()
@@ -2240,15 +2251,15 @@ export class ThreeView {
   }
 
   // Raycast figure sprites (Object mode only — the pick list is
-  // built that way; locked/hidden figures never enter it). The
-  // Top view picks the footprint disc, other panes the sprite.
-  // Returns {nodeId, point, distance} or null.
+  // built that way; locked/hidden figures never enter it). Only
+  // the currently shown representation picks: plan disc when
+  // overhead/underneath, sprite otherwise. Returns
+  // {nodeId, point, distance} or null.
   pickFigure(ndc) {
     if (!this.figurePickMeshes.length) return null;
     this.updateFigureBillboards();
-    const part = this.rig.view === 'top' ? 'footprint' : 'sprite';
     const meshes = this.figurePickMeshes
-      .filter((mesh) => mesh.userData.figurePart === part);
+      .filter((mesh) => mesh.parent?.visible);
     if (!meshes.length) return null;
     this.raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), this.rig.camera);
     const [hit] = this.withDoubleSide(
