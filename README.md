@@ -60,6 +60,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   reference.js              reference image planes: defaults, orientation
   visibility.js             tri-state On/Ghost/Off visibility (tested)
   locking.js                selection locks, group-effective (tested)
+  duplicate-placement.js    duplicate lands in current view (tested)
 src/app/
   store.js                  state, selection, actions, undo history
   autosave.js               scene autosave to localStorage (tested)
@@ -768,6 +769,15 @@ Group rows in the Scene list carry a muted count badge
 row breaks it down (subgroups, reference planes, direct
 children), and a selected group's inspector header repeats the
 breakdown under its name.
+
+Duplicate (plain or linked; object, group or reference plane)
+lands at the usual small offset when that keeps the copy's
+bounding-box centre inside the active pane; otherwise the copy is
+shifted to the centre of the current view instead (status notes
+"placed in current view"), preserving ortho depth, Top-view
+height, or perspective depth. A multi-selection shares one offset
+from its combined bounds, so relative layout is kept. Pure model
+in duplicate-placement.js.
 
 Instances: **Duplicate Linked** (Edit menu, outliner context menu,
 `Alt+D`) clones the selection as instances sharing one mesh — face

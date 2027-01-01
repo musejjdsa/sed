@@ -370,7 +370,28 @@ export class ModelerApp extends HTMLElement {
         ? rig.frustumHeight
         : 2 * rig.orbitRadius * Math.tan((rig.perspCamera.fov / 2) * Math.PI / 180);
       const center = (rig.isOrtho ? rig.center : rig.orbitTarget).toArray();
-      return { view: viewType, viewHeight, center };
+      const info = {
+        view: viewType,
+        viewHeight,
+        viewWidth: viewHeight * rig.aspect,
+        aspect: rig.aspect,
+        center,
+      };
+      if (rig.isOrtho) {
+        // Screen axes, so duplicate placement can test/shift in
+        // the view plane (duplicate-placement.js).
+        info.u = [...rig.def.u];
+        info.v = [...rig.def.v];
+      } else {
+        rig.perspCamera.updateMatrixWorld();
+        const e = rig.perspCamera.matrixWorld.elements;
+        info.cameraPosition = rig.perspCamera.position.toArray();
+        info.cameraRight = [e[0], e[1], e[2]];
+        info.cameraUp = [e[4], e[5], e[6]];
+        info.cameraForward = [-e[8], -e[9], -e[10]];
+        info.fovDeg = rig.perspCamera.fov;
+      }
+      return info;
     };
     this.store.activeCameraDirection = () => (
       this.activePane().rig.towardCameraDirection()
