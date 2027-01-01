@@ -29,6 +29,8 @@ const DISABLED_REASONS = {
   delete: 'Needs a selection',
   'lock-selection': 'Needs a selection',
   'unlock-all': 'Nothing is locked',
+  'export-library-item': 'Needs one selected object or group',
+  'add-library-variant': 'Needs one selected object or group',
   group: 'Needs at least two selected items',
   ungroup: 'Needs a selected group',
   'merge-weld': 'Needs mergeable objects in Object mode',

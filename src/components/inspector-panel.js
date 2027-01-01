@@ -514,7 +514,8 @@ export class InspectorPanel extends HTMLElement {
         && !ownDescendants.has(n.id))
       .map((n) => `<sed-option value="${escapeHtml(n.id)}">`
         + `${escapeHtml(n.name)} (${escapeHtml(n.kind)})</sed-option>`).join('');
-    const maskField = node.kind !== 'reference' && node.kind !== 'figure' ? `
+    const maskField = node.kind !== 'reference' && node.kind !== 'figure'
+      && !node.library ? `
       <label class="field">
         <span>Mask for (cut in Rendered panes)</span>
         <sed-select data-mask-for aria-label="Mask for"
@@ -693,6 +694,29 @@ export class InspectorPanel extends HTMLElement {
         <p class="hint">Billboard scale reference — always faces the viewer, does not collide in Walkthrough, excluded from GLB export.</p>
       </fieldset>`
       : '';
+    // Library instance: variant dropdown + metadata readout.
+    // Transform-only — no material/mask/geometry fields; edit by
+    // opening the item JSON directly.
+    const libraryField = node.library ? `
+      <fieldset>
+        <legend>${escapeHtml(node.library.metadata?.name ?? 'Library item')}</legend>
+        <label class="field">
+          <span>Variant</span>
+          <sed-select data-library-variant data-focus-key="library-variant"
+            aria-label="Library variant"
+            value="${escapeHtml(node.library.variantId)}">
+            ${node.library.variants.map((variant) => `
+            <sed-option value="${escapeHtml(variant.id)}">${escapeHtml(variant.name)}</sed-option>`).join('')}
+          </sed-select>
+        </label>
+        ${node.library.metadata?.category
+          ? `<p class="hint">Category: ${escapeHtml(node.library.metadata.category)}</p>` : ''}
+        ${node.library.metadata?.description
+          ? `<p class="hint">${escapeHtml(node.library.metadata.description)}</p>` : ''}
+        <p class="hint">Transform-only — move/rotate/scale or
+          switch variant; open the item JSON to edit it.</p>
+      </fieldset>`
+      : '';
     const visibilityField = `
       <sed-checkbox data-node-locked data-focus-key="node-locked"
         ${node.locked ? 'checked' : ''}>Locked (cannot be selected; clicks pass through)</sed-checkbox>
@@ -728,11 +752,13 @@ export class InspectorPanel extends HTMLElement {
       ${section('area', 'Area',
         node.kind === 'reference' || node.kind === 'figure' ? '' : areaField())}
       ${section('material', 'Material',
-        node.kind === 'reference' || node.kind === 'figure' ? '' : materialLine())}
+        node.kind === 'reference' || node.kind === 'figure'
+          || node.library ? '' : materialLine())}
       ${section('visibility', 'Visibility', visibilityField)}
       ${section('segments', 'Segments', primitiveField)}
       ${section('reference', 'Reference', referenceField)}
       ${section('figure', 'Figure', figureField)}
+      ${section('library', 'Library Item', libraryField)}
       ${section('mask', 'Mask / Intersection', maskField
         + (inheritedAssignment
           ? `<p class="hint">Part of ${inheritedAssignment.kind === 'mask'
@@ -774,6 +800,11 @@ export class InspectorPanel extends HTMLElement {
       rotationDeg[axis] = value;
       store.setNodeTransform(node.id, { rotationDeg });
     });
+    this.querySelector('[data-library-variant]')
+      ?.addEventListener('change', (event) => {
+        store.setLibraryVariant(node.id, event.target.value);
+        event.target.blur();
+      });
     this.querySelector('[data-mask-for]')?.addEventListener('change', (event) => {
       store.setMaskFor(node.id, event.target.value || null);
       event.target.blur();

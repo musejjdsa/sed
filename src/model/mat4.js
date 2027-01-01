@@ -13,17 +13,23 @@ export const identity = () => [
   0, 0, 0, 1,
 ];
 
-// Compose a matrix from position [x,y,z] and XYZ Euler rotation in degrees.
-export const compose = (position = [0, 0, 0], rotationDeg = [0, 0, 0]) => {
+// Compose a matrix from position [x,y,z], XYZ Euler rotation in
+// degrees and optional per-axis scale (library instances carry
+// scale on their group; ordinary nodes bake scale into vertices
+// and pass none).
+export const compose = (position = [0, 0, 0], rotationDeg = [0, 0, 0], scale = null) => {
   const [x, y, z] = rotationDeg.map((d) => d * DEG);
   const cx = Math.cos(x), sx = Math.sin(x);
   const cy = Math.cos(y), sy = Math.sin(y);
   const cz = Math.cos(z), sz = Math.sin(z);
   // R = Rx * Ry * Rz, written out column by column.
+  const [sxScale, syScale, szScale] = scale ?? [1, 1, 1];
   return [
-    cy * cz, cx * sz + sx * sy * cz, sx * sz - cx * sy * cz, 0,
-    -cy * sz, cx * cz - sx * sy * sz, sx * cz + cx * sy * sz, 0,
-    sy, -sx * cy, cx * cy, 0,
+    cy * cz * sxScale, (cx * sz + sx * sy * cz) * sxScale,
+    (sx * sz - cx * sy * cz) * sxScale, 0,
+    -cy * sz * syScale, (cx * cz - sx * sy * sz) * syScale,
+    (sx * cz + cx * sy * sz) * syScale, 0,
+    sy * szScale, -sx * cy * szScale, cx * cy * szScale, 0,
     position[0], position[1], position[2], 1,
   ];
 };
@@ -97,11 +103,18 @@ export const transformDirection = (m, [x, y, z]) => [
   m[2] * x + m[6] * y + m[10] * z,
 ];
 
-// Split a rigid transform matrix back into position + XYZ Euler degrees.
-// Assumes no scale/shear (true for everything this app composes).
+// Split a transform matrix back into position + XYZ Euler
+// degrees + per-axis scale (column lengths; assumes no shear —
+// library-instance scale composed with rotations stays shear-free
+// in the node's own frame).
 export const decompose = (m) => {
   const clean = (v) => (Object.is(v, -0) ? 0 : v);
   const position = [m[12], m[13], m[14]].map(clean);
+  const scale = [0, 1, 2].map((col) => Math.hypot(
+    m[col * 4], m[col * 4 + 1], m[col * 4 + 2],
+  ) || 1);
+  m = m.map((value, index) => (index < 12
+    ? value / scale[Math.floor(index / 4)] : value));
   // From R = Rx*Ry*Rz: m[8] = sin(y); m[9] = -sin(x)cos(y); m[10] = cos(x)cos(y);
   // m[4] = -cos(y)sin(z); m[0] = cos(y)cos(z).
   const sy = Math.max(-1, Math.min(1, m[8]));
@@ -116,5 +129,5 @@ export const decompose = (m) => {
     x = Math.atan2(m[6], m[5]);
     z = 0;
   }
-  return { position, rotationDeg: [x / DEG, y / DEG, z / DEG].map(clean) };
+  return { position, rotationDeg: [x / DEG, y / DEG, z / DEG].map(clean), scale };
 };

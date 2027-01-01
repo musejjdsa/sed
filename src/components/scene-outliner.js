@@ -67,7 +67,7 @@ import {
   VISIBILITY_LABELS, effectiveVisibility, nextVisibility, nodeVisibility,
 } from '../model/visibility.js';
 import {
-  effectiveLocked, lockingNodeId, nodeLocked,
+  effectiveLocked, isLibraryInternal, lockingNodeId, nodeLocked,
 } from '../model/locking.js';
 
 import { escapeHtml } from './escape-html.js';
@@ -553,6 +553,7 @@ export class SceneOutliner extends HTMLElement {
         ? store.scene.nodes[entry.instanceParentId]
         : null;
       const ownLocked = nodeLocked(node);
+      const libraryInternal = isLibraryInternal(store.scene, id);
       const locked = effectiveLocked(store.scene, id);
       const lockedViaId = lockingNodeId(store.scene, id);
       const lockedVia = lockedViaId && lockedViaId !== id
@@ -587,9 +588,11 @@ export class SceneOutliner extends HTMLElement {
               + ` (${instances - 1} nested${collapsed ? ' hidden in list' : ''});`
               + ' Left/Right collapses/expands'
             : '')
-        + (locked
-          ? ` — locked${lockedVia ? ` via ${lockedVia}` : ''}: cannot be selected, clicks pass through; padlock or right-click to unlock`
-          : ' — drag to move into/out of a group; double-click or right-click to rename');
+        + (libraryInternal
+          ? ' — inside a library item: transform-only, open the item JSON to edit it'
+          : locked
+            ? ` — locked${lockedVia ? ` via ${lockedVia}` : ''}: cannot be selected, clicks pass through; padlock or right-click to unlock`
+            : ' — drag to move into/out of a group; double-click or right-click to rename');
       const ownVisibility = nodeVisibility(node);
       const effective = effectiveVisibility(store.scene, id);
       const next = nextVisibility(ownVisibility);
@@ -612,9 +615,11 @@ export class SceneOutliner extends HTMLElement {
                 + `; activate for ${VISIBILITY_LABELS[next]}`)}">
               ${EYE_ICONS[ownVisibility]}</sed-button>
           </sed-tooltip>`;
-      const lockTitle = locked
-        ? `Locked${lockedVia ? ` via ${lockedVia}` : ''} — cannot be selected; click to unlock`
-        : 'Lock (cannot be selected; clicks pass through)';
+      const lockTitle = libraryInternal
+        ? 'Inside a library item — transform-only'
+        : locked
+          ? `Locked${lockedVia ? ` via ${lockedVia}` : ''} — cannot be selected; click to unlock`
+          : 'Lock (cannot be selected; clicks pass through)';
       const lock = `
           <sed-tooltip text="${escapeHtml(lockTitle)}">
             <sed-button variant="icon" toggle data-locked="${escapeHtml(id)}"
@@ -666,9 +671,11 @@ export class SceneOutliner extends HTMLElement {
               ${collapsible ? `aria-expanded="${!collapsed}"` : ''}
               aria-haspopup="menu">
               ${swatch}<span>${escapeHtml(label)}</span>
-              ${locked
-                ? `<span class="locked-badge" aria-label="locked${lockedVia ? ` via ${escapeHtml(lockedVia)}` : ''}">locked</span>`
-                : ''}
+              ${node.library
+                ? `<span class="locked-badge" aria-label="library item, variant ${escapeHtml(node.library.variantId)}">library</span>`
+                : locked
+                  ? `<span class="locked-badge" aria-label="locked${lockedVia ? ` via ${escapeHtml(lockedVia)}` : ''}">locked</span>`
+                  : ''}
               ${counts
                 ? `<span class="group-count-badge" aria-label="${escapeHtml(formatGroupCountBreakdown(counts))}">${escapeHtml(formatGroupCountBadge(counts))}</span>`
                 : ''}

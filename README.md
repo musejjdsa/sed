@@ -63,9 +63,11 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   duplicate-placement.js    duplicate lands in current view (tested)
   figure.js                 human scale figure sprites (tested)
   selection-area.js         selection coverage/surface area (tested)
+  library-item.js           library item schema/variants (tested)
 src/app/
   store.js                  state, selection, actions, undo history
   autosave.js               scene autosave to localStorage (tested)
+  library-storage.js        browser-local library (tested)
   diagnostics.js            action log ring buffer + formatting (tested)
   controller.js             per-pane pointer/keyboard: picking, dragging
   reference-image.js        load/downscale reference images, bake crop
@@ -784,6 +786,48 @@ total. Modifier volumes mixed into a larger selection are
 excluded (selecting one alone measures it); face selections show
 face area + footprint, clipped the same way. Pure model in
 selection-area.js (exact scanline footprint union).
+
+**Library items** (File menu): reusable objects/groups with
+metadata and variants, saved as JSON. **Export Library Item…**
+prompts name/category/tags/description/variant name for the
+selected object/group (the editor stamps createdAt/updatedAt),
+downloads `<name>.json` and saves the item to the browser-local
+library. **Add Library Variant…** captures the current subtree
+as another named variant (a door Closed / Open Inward / Open
+Outward). **Import Library Item(s)…** places an item file — or
+a whole pack — in the current view and saves it locally;
+**Insert from Library…** searches/filters the local library by
+name/category/tags, inserts, deletes, or exports every item as
+one pack file. File format (schemaVersion 1; newer versions are
+refused with a clear message):
+
+```json
+{ "schema": "sed-library-item", "schemaVersion": 1,
+  "metadata": { "id", "name", "category", "tags", "description",
+                "createdAt", "updatedAt" },
+  "materials": [ ...embedded material definitions... ],
+  "defaultVariant": "closed",
+  "variants": [ { "id", "name", "nodes": [ ...subtree... ] } ] }
+{ "schema": "sed-library-pack", "schemaVersion": 1,
+  "items": [ ...items... ] }
+```
+
+Variant nodes are ordinary scene subtrees (first node = root,
+root transform zeroed). Embedded materials merge into the scene
+library on import: exact matches reuse, name collisions import
+numbered rather than overwriting. A placed item is a
+**transform-only** instance group embedding the whole item (so
+variant switching works offline and survives scene export):
+move/rotate/scale it, switch **Variant** in the inspector
+(existing transform reapplies, one undo), duplicate/delete/
+hide/lock it — but its insides cannot be selected (Ctrl-drill
+included, Unlock All does not clear this) or edited, and
+Union/Cleanup/Cleave/Apply/ungroup/material edits refuse.
+To edit an item, open its JSON directly (File > Import…): the
+default variant loads as an editable scene and re-export
+preserves id/createdAt and the other variants, bumping
+updatedAt. Pure model in library-item.js; local storage in
+app/library-storage.js.
 
 **Wall In** (Model menu or inspector Actions, single object/group
 selected): generates wall/ceiling/floor boxes surrounding the

@@ -994,7 +994,11 @@ export const clearMasksPointingAt = (scene, ids) => {
 export const clearIntersectionsPointingAt = clearMasksPointingAt;
 
 // Local matrix of a node; world matrix walks up through parent groups.
-export const localMatrix = (node) => compose(node.position, node.rotationDeg);
+// Library instance groups carry per-axis scale (transform-only
+// configuration); ordinary nodes have none (scale baked).
+export const localMatrix = (node) => compose(
+  node.position, node.rotationDeg, node.scale ?? null,
+);
 
 export const worldMatrix = (scene, id) => {
   const chain = [];
@@ -1017,9 +1021,12 @@ export const worldPosition = (scene, id) => {
 const setFromWorldMatrix = (scene, id, matrix) => {
   const parentId = parentOf(scene, id);
   const local = parentId ? multiply(invert(worldMatrix(scene, parentId)), matrix) : matrix;
-  const { position, rotationDeg } = decompose(local);
+  const { position, rotationDeg, scale } = decompose(local);
   scene.nodes[id].position = position;
   scene.nodes[id].rotationDeg = rotationDeg;
+  // Preserve a library instance's scale through reparent/rotate
+  // round-trips; ordinary nodes never gain a scale field.
+  if (scene.nodes[id].scale) scene.nodes[id].scale = scale;
 };
 
 // Move a node by a world-space delta, whatever its parentage/rotation.
@@ -2160,6 +2167,10 @@ export const ungroupNode = (scene, groupId) => {
   repairSceneHierarchy(scene);
   const group = scene.nodes[groupId];
   if (!group || group.kind !== 'group') throw new Error('Select a group to ungroup');
+  if (group.library) {
+    throw new Error('Library items cannot be ungrouped — '
+      + 'open the item JSON to edit it');
+  }
   const children = [...(group.children ?? [])]
     .filter((id) => scene.nodes[id]);
   const worldMatrices = new Map(children.map((id) => [id, worldMatrix(scene, id)]));
@@ -2303,6 +2314,12 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
         children: [],
         position: [...source.position],
         rotationDeg: [...source.rotationDeg],
+        // A duplicated library instance keeps its item/variants
+        // (deep-cloned so the copies diverge independently).
+        ...(source.scale ? { scale: [...source.scale] } : {}),
+        ...(source.library
+          ? { library: JSON.parse(JSON.stringify(source.library)) }
+          : {}),
       };
       scene.nodes[copyId].children = (source.children ?? [])
         .map(copySubtree).filter(Boolean);
@@ -3819,6 +3836,7 @@ const roundedNode = (node) => {
   if (node.kind === 'figure') {
     copy.height = roundSerialized(node.height);
   }
+  if (node.scale) copy.scale = roundVec3(node.scale);
   if (node.kind === 'reference') {
     copy.width = roundSerialized(node.width);
     // aspect stays exact: it is the image's width/height ratio, and
@@ -4099,6 +4117,20 @@ const normalizeHierarchy = (scene) => {
     node.name = typeof node.name === 'string' && node.name ? node.name : id;
     node.position = vec3From(node.position);
     node.rotationDeg = vec3From(node.rotationDeg);
+    // Library instance scale: positive finite vec3 or dropped.
+    if (node.scale !== undefined) {
+      const scale = vec3From(node.scale);
+      if (scale.every((value) => value > 0)) node.scale = scale;
+      else delete node.scale;
+    }
+    // Library stamp: only a group carrying embedded variants is
+    // an instance; junk stamps drop (plain group again).
+    if (node.library !== undefined
+      && !(node.kind === 'group' && node.library
+        && Array.isArray(node.library.variants)
+        && node.library.variants.length)) {
+      delete node.library;
+    }
     if (node.kind === 'group' && !Array.isArray(node.children)) {
       node.children = [];
     }
@@ -4158,6 +4190,10 @@ export const deserializeSceneWithReport = (json) => {
       nextMaterialId: data.nextMaterialId ?? 1,
       meshes: {},
       nextMeshId: data.nextMeshId ?? 1,
+      // Editing scene opened from a library item: keep the source
+      // stamp so re-export preserves id/createdAt/variants.
+      ...(data.librarySource?.item
+        ? { librarySource: data.librarySource } : {}),
     };
   const repairReport = normalizeHierarchy(scene);
   for (const node of Object.values(scene.nodes)) {

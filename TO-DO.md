@@ -574,3 +574,20 @@ the rest in the order proposed.
   alone; isolation scope honoured. Face selections show face
   area + footprint, clipped likewise. Pure
   model/selection-area.js; tests in tests/selection-area.test.js.~~
+
+## Library items with variants — done in v1.73.0
+- ~~Schema-versioned item JSON (`sed-library-item`, schemaVersion 1;
+  newer refused clearly) with metadata (id/name/category/tags/
+  description, editor-stamped createdAt/updatedAt), embedded
+  materials (exact-reuse / numbered-collision merge) and named
+  variants as full subtrees; pack file (`sed-library-pack`) imports
+  en masse. File > Export Library Item… (metadata prompt) /
+  Add Library Variant… / Import Library Item(s)… / Insert from
+  Library… (browser-local library, search/category, delete, pack
+  export). Placed instances embed the item, are transform-only
+  (insides unselectable incl. Ctrl-drill, Unlock All does not clear;
+  destructive ops refuse), inspector Variant dropdown swaps subtree
+  under the existing transform/scale, one undo. Opening item JSON
+  directly edits a variant; re-export preserves id/createdAt/other
+  variants. Pure model/library-item.js + app/library-storage.js;
+  tests in tests/library-item.test.js.~~
