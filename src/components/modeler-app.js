@@ -17,6 +17,7 @@ import { ThreeView } from '../view/three-view.js';
 import {
   DEFAULT_LAYOUT, SEPARATOR_PX, clampColumnFraction, clampRowFractions,
   normalizeLayout, resetColumnFraction, resetRowPair, resizeRows,
+  walkthroughPaneId,
 } from '../view/layout.js';
 import { loadReferenceImageFile } from '../app/reference-image.js';
 import { isRenderMode } from '../view/render-modes.js';
@@ -30,7 +31,7 @@ import {
   applyWalkLook, chooseWalkSpawn, collectWalkTriangles,
   createWalkthrough, setWalkFly, setWalkScale, stepWalkScalePreset,
   stepWalkthrough, walkDimensions, walkEyePosition,
-  walkLookDirection, walkScaleLabel,
+  walkLookDirection, walkPlayerBox, walkScaleLabel,
 } from '../model/walkthrough.js';
 import {
   recordRecentCommand,
@@ -545,10 +546,11 @@ export class ModelerApp extends HTMLElement {
   }
 
   // --- walkthrough --------------------------------------------------------------
-  // First-person inside the scene: the chosen Perspective pane
-  // goes full-overlay, pointer lock drives mouse look, WASD +
-  // gravity/jump/collision run in the pure model
-  // (model/walkthrough.js). Exit (Esc / Alt+W / HUD button /
+  // First-person inside the scene, in the large (main) pane:
+  // pointer lock drives mouse look, WASD + gravity/jump/
+  // collision run in the pure model (model/walkthrough.js).
+  // The stacked panes stay visible beside it, each drawing the
+  // player box live. Exit (Esc / Alt+W / HUD button /
   // pointer-lock loss) restores every pane camera and the
   // layout from the pre-walk snapshot, like isolation.
   toggleWalkthrough() {
@@ -558,23 +560,30 @@ export class ModelerApp extends HTMLElement {
 
   enterWalkthrough() {
     if (this.walkthrough || !this.panes) return;
-    const pane = this.activePane().viewType === 'perspective'
-      ? this.activePane()
-      : this.panes.find((candidate) => candidate.viewType === 'perspective')
-        ?? this.panes[3];
+    // Always the large pane, regardless of the active pane or
+    // where Perspective currently sits; it switches to
+    // Perspective for the walk if needed (snapshot restores
+    // its view on exit) and keeps its own render mode.
+    const pane = this.panes[walkthroughPaneId(this.panes.length)];
     this.walkSnapshot = this.snapshotPaneView();
-    // Spawn from the pane's perspective orbit (kept even when
-    // the pane currently shows an ortho view): feet at its
-    // target on whatever supports them, facing its look way.
+    // Spawn from the large pane's current view: its perspective
+    // orbit target, or its ortho centre looking into the
+    // screen — feet there on whatever supports them, facing
+    // its look way.
     const { rig } = pane;
-    const target = rig.orbitTarget.toArray();
-    const cameraPosition = [
-      target[0] + rig.orbitRadius
-        * Math.sin(rig.orbitPhi) * Math.sin(rig.orbitTheta),
-      target[1] + rig.orbitRadius * Math.cos(rig.orbitPhi),
-      target[2] + rig.orbitRadius
-        * Math.sin(rig.orbitPhi) * Math.cos(rig.orbitTheta),
-    ];
+    const target = (pane.viewType === 'perspective'
+      ? rig.orbitTarget : rig.center).toArray();
+    const cameraPosition = pane.viewType === 'perspective'
+      ? [
+        target[0] + rig.orbitRadius
+          * Math.sin(rig.orbitPhi) * Math.sin(rig.orbitTheta),
+        target[1] + rig.orbitRadius * Math.cos(rig.orbitPhi),
+        target[2] + rig.orbitRadius
+          * Math.sin(rig.orbitPhi) * Math.cos(rig.orbitTheta),
+      ]
+      : target.map((value, axis) => (
+        value + rig.towardCameraDirection()[axis] * rig.frustumHeight
+      ));
     const triangles = collectWalkTriangles(
       this.store.scene, this.store.isolation,
     );
@@ -616,10 +625,19 @@ export class ModelerApp extends HTMLElement {
     rig.perspCamera.near = Math.max(
       0.001, 0.05 * walkDimensions(this.store.walkScale).scale,
     );
-    this.querySelector('[data-walkthrough-hud]').hidden = false;
+    // HUD lives inside the large pane's viewport for the walk
+    // (crosshair/bar over that pane only); the stacked panes
+    // stay visible beside it — pointer input there is
+    // swallowed while walking (wireWalkthroughInput), so
+    // nothing edits under the player.
+    const hud = this.querySelector('[data-walkthrough-hud]');
+    this.walkHudHome = hud.parentElement;
+    pane.element.viewport.append(hud);
+    hud.hidden = false;
     this.updateWalkHud();
     this.store.setWalkthroughActive(true);
     this.updateWalkCamera();
+    this.updateWalkPlayerOverlays();
     pane.view.resize();
     this.store.setStatus(
       `Walkthrough — ${walkScaleLabel(this.store.walkScale, this.store.unitSystem)}; `
@@ -650,7 +668,13 @@ export class ModelerApp extends HTMLElement {
     pane.view.cameraOverlayGroup.visible = true;
     pane.rig.perspCamera.fov = 45;
     pane.rig.perspCamera.near = 0.1;
-    this.querySelector('[data-walkthrough-hud]').hidden = true;
+    for (const other of this.panes) {
+      other.view.setWalkthroughPlayer(null);
+    }
+    const hud = this.querySelector('[data-walkthrough-hud]');
+    hud.hidden = true;
+    this.walkHudHome?.append(hud);
+    this.walkHudHome = null;
     if (document.pointerLockElement) document.exitPointerLock();
     this.store.setWalkthroughActive(false);
     this.restorePaneSnapshot(this.walkSnapshot);
@@ -723,6 +747,20 @@ export class ModelerApp extends HTMLElement {
     pane.rig.update();
   }
 
+  // Player box in every pane except the walkthrough pane
+  // itself, refreshed per frame so it tracks move/turn/scale
+  // (and fly height) live in the stacked views.
+  updateWalkPlayerOverlays() {
+    const walk = this.walkthrough;
+    if (!walk) return;
+    const box = walkPlayerBox(walk.state);
+    for (const pane of this.panes) {
+      pane.view.setWalkthroughPlayer(
+        pane.id === walk.paneId ? null : box,
+      );
+    }
+  }
+
   walkFrame(time) {
     const walk = this.walkthrough;
     if (!walk) return;
@@ -743,6 +781,7 @@ export class ModelerApp extends HTMLElement {
       sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
     }, dt, walk.triangles);
     this.updateWalkCamera();
+    this.updateWalkPlayerOverlays();
     const pane = this.panes[walk.paneId];
     pane.view.rebuildGrid(); // floor grid follows the player
     pane.view.requestRender();
@@ -753,6 +792,21 @@ export class ModelerApp extends HTMLElement {
   // never fire underneath. Alt+W toggles from the editor too
   // (W alone is the Move gizmo).
   wireWalkthroughInput() {
+    // While walking, the stacked panes (and sidebar/menus) are
+    // view-only: swallow pointer/wheel input outside the
+    // walkthrough pane so nothing activates, orbits or edits
+    // under the player. Capture on the app runs before pane
+    // activation/controllers. HUD buttons live inside the
+    // walkthrough pane, so Exit/scale still work.
+    for (const type of ['pointerdown', 'wheel', 'contextmenu']) {
+      this.addEventListener(type, (event) => {
+        if (!this.walkthrough) return;
+        const pane = this.panes[this.walkthrough.paneId];
+        if (pane.element.contains(event.target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }, { capture: true, passive: false });
+    }
     document.addEventListener('keydown', (event) => {
       if (!this.walkthrough) {
         if (event.altKey && !event.ctrlKey && !event.metaKey

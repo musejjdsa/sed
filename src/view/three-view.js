@@ -49,6 +49,7 @@ import {
   GRID_EXTENT_SCALE, gridViewState, needsGridRebuild,
 } from './grid-coverage.js';
 import { isRenderMode } from './render-modes.js';
+import { WALK_PLAYER_COLOR } from '../model/walkthrough.js';
 import { normalLinePositions } from './normals.js';
 import {
   perspectiveCameraColor, perspectiveCameraFrustum,
@@ -179,6 +180,14 @@ export class ThreeView {
     // Perspective pane updates ortho panes without touching
     // their model/selection geometry.
     this.cameraOverlayGroup = new THREE.Group();
+    // Walkthrough player box (model/walkthrough.js walkPlayerBox),
+    // drawn only in the panes that are not the walkthrough pane.
+    // Overlay-only: never in pickMeshes, never a scene node.
+    // Meshes are built once and re-transformed per update, so
+    // following the player every frame allocates nothing.
+    this.walkPlayerGroup = new THREE.Group();
+    this.walkPlayerGroup.visible = false;
+    this.walkPlayerParts = null;
     this.cameraLabelTextures = new Map(); // label+colour -> texture
     // Set by modeler-app: called when this pane's Perspective
     // camera aspect changes on resize, so ortho panes redraw
@@ -186,7 +195,7 @@ export class ThreeView {
     this.onCameraChange = null;
     this.scene.add(
       this.gridGroup, this.modelGroup, this.overlayGroup,
-      this.cameraOverlayGroup,
+      this.cameraOverlayGroup, this.walkPlayerGroup,
     );
 
     new ResizeObserver(() => this.resize()).observe(container);
@@ -198,6 +207,84 @@ export class ThreeView {
     if (!isRenderMode(mode) || mode === this.renderMode) return;
     this.renderMode = mode;
     this.rebuild();
+  }
+
+  // Show/hide the walkthrough player box in this pane. `box` is
+  // walkPlayerBox(state) or null (walkthrough pane itself, or
+  // not walking). Translucent fill + full-opacity edges + nose
+  // cone at eye height, depth-test off so the character reads
+  // through walls in the stacked views; distinct pink, above
+  // model/highlights, below the gizmo. Follows move/turn/scale
+  // live — modeler-app calls this every walk frame.
+  setWalkthroughPlayer(box) {
+    if (!box) {
+      if (this.walkPlayerGroup.visible) {
+        this.walkPlayerGroup.visible = false;
+        this.requestRender();
+      }
+      return;
+    }
+    if (!this.walkPlayerParts) {
+      const unitBox = new THREE.BoxGeometry(1, 1, 1);
+      const fill = new THREE.Mesh(unitBox, new THREE.MeshBasicMaterial({
+        color: WALK_PLAYER_COLOR, transparent: true, opacity: 0.16,
+        depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+      }));
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(unitBox),
+        new THREE.LineBasicMaterial({
+          color: WALK_PLAYER_COLOR, transparent: true, opacity: 1,
+          depthTest: false, depthWrite: false,
+        }),
+      );
+      const noseShaft = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(), new THREE.Vector3(),
+        ]),
+        edges.material,
+      );
+      const noseCone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.5, 1, 20),
+        new THREE.MeshBasicMaterial({
+          color: WALK_PLAYER_COLOR, transparent: true, opacity: 0.95,
+          depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+        }),
+      );
+      const eye = new THREE.Mesh(
+        new THREE.SphereGeometry(0.5, 16, 12), noseCone.material,
+      );
+      this.walkPlayerParts = { fill, edges, noseShaft, noseCone, eye };
+      for (const part of Object.values(this.walkPlayerParts)) {
+        part.renderOrder = RENDER_ORDER.walkPlayer;
+        part.frustumCulled = false;
+        this.walkPlayerGroup.add(part);
+      }
+    }
+    const { fill, edges, noseShaft, noseCone, eye } = this.walkPlayerParts;
+    for (const part of [fill, edges]) {
+      part.position.set(...box.center);
+      part.scale.set(...box.size);
+      // Local -Z is the facing way: rotation.y = -yaw maps it
+      // onto walkForward(yaw).
+      part.rotation.set(0, -box.yaw, 0);
+    }
+    const shaftPositions = noseShaft.geometry.getAttribute('position');
+    shaftPositions.setXYZ(0, ...box.eye);
+    shaftPositions.setXYZ(1, ...box.noseTip);
+    shaftPositions.needsUpdate = true;
+    const forward = toVector3(box.forward);
+    noseCone.position.copy(toVector3(box.noseBase))
+      .addScaledVector(forward, box.noseLength / 2);
+    noseCone.scale.set(
+      box.radius * 0.7, box.noseLength, box.radius * 0.7,
+    );
+    noseCone.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0), forward,
+    );
+    eye.position.set(...box.eye);
+    eye.scale.setScalar(box.radius * 0.28);
+    this.walkPlayerGroup.visible = true;
+    this.requestRender();
   }
 
   // Face + edge materials for one object in this pane's render mode.

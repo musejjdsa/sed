@@ -466,3 +466,27 @@ the rest in the order proposed.
   reference planes and direct children, and the inspector group
   header repeats the breakdown. Pure model in group-counts.js
   (cycle-safe); tests in tests/group-counts.test.js.~~
+
+## Walkthrough main pane + player box — done in v1.67.0
+- ~~Walkthrough always opens in the large (main) pane,
+  regardless of the active pane or where Perspective sits;
+  that pane switches to Perspective for the walk if needed,
+  keeps its render mode, and the pre-walk snapshot restores
+  every pane camera/layout/view on exit. No longer
+  full-overlay: the HUD scopes into the large pane and the
+  stacked panes stay visible (view-only while walking —
+  pointer/wheel input there is swallowed). Spawn derives from
+  the large pane's current view (orbit target, or ortho centre
+  looking into the screen). Pure pane choice in layout.js
+  (`walkthroughPaneId`).~~
+- ~~Player box in the other panes while walking: pink
+  translucent box (capsule diameter × player height, feet at
+  the player position, yaw-turned) with full-opacity edges,
+  eye marker and a nose cone at eye height pointing the
+  facing way (pitch does not tilt it), depth-test off so it
+  reads through walls, updated every frame for move/turn/
+  scale/fly. Overlay only — never pickable, saved or
+  exported; cleared on exit. Pure geometry in walkthrough.js
+  (`walkPlayerBox`), drawing in three-view.js
+  (`setWalkthroughPlayer`); tests in
+  tests/walkthrough.test.js.~~

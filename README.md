@@ -273,10 +273,16 @@ Import end it.
 
 **Walkthrough** (top-bar **Play** button, View menu, or `Alt+W`;
 `W` alone is the Move gizmo) drops you inside the scene
-first-person: the Perspective pane goes full-overlay, pointer
-lock drives mouse look (click the view to capture the mouse;
-drag-look works if pointer lock is refused), eye height 1.7m at
-player scale 1. **All Preferences > Walkthrough** sets the
+first-person in the large (main) pane — always that pane,
+whatever was active, switching it to Perspective for the walk
+if needed and keeping its render mode. The stacked panes stay
+visible beside it, each drawing the player as a pink box
+(capsule diameter × height, nose arrow at eye height showing
+the facing way) that tracks you live as you move, turn and
+rescale; they are view-only while walking. Pointer lock drives
+mouse look (click the view to capture the mouse; drag-look
+works if pointer lock is refused), eye height 1.7m at player
+scale 1. **All Preferences > Walkthrough** sets the
 player scale — presets (1/100, 1/20, 1/10, 1/4, 1/2, 1x, 2x,
 5x, 10x), any numeric scale, or a custom **Player height**
 (unit-aware length field: metres, or ft/in in Imperial) —
@@ -293,10 +299,12 @@ the layout.
 `WASD`/arrows move, `Space` jumps, `Shift` sprints, `F` toggles
 fly mode (`Space`/`C` up/down while flying), `Esc` (or `Alt+W`,
 or the HUD Exit button) returns to the editor with every pane
-camera and the layout restored exactly as before. You spawn at
-the perspective camera's target, feet on whatever supports them,
-facing the way the camera was looking — moved clear if that spot
-is inside geometry. Collision runs against the triangulated
+camera and the layout restored exactly as before (including
+the large pane's previous view). You spawn at the large pane's
+view centre/target, feet on whatever supports them, facing the
+way it was looking — moved clear if that spot is inside
+geometry. The player box is an overlay only: never picked,
+saved or exported. Collision runs against the triangulated
 faces of effectively-On objects (step up 0.45m, ceilings clamp
 jumps, the y = 0 ground plane is solid); Ghost/Off objects and
 reference planes do not collide, mask objects do not collide
