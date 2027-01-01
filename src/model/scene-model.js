@@ -952,6 +952,14 @@ export const intersectionSetsApplyingTo = (scene, id) => (
     .filter((set) => set.length)
 );
 
+// Modifier NODES (objects or groups, either kind) whose cut/clip
+// applies to object `id` — for naming them in readouts (the volume
+// helpers above flatten groups to their descendant objects).
+export const booleanModifiersApplyingTo = (scene, id) => [
+  ...modifiersApplyingTo(scene, id, 'mask'),
+  ...modifiersApplyingTo(scene, id, 'intersection'),
+];
+
 // True when node `id` is an Intersection volume or part of one.
 export const isIntersection = (scene, id) => (
   booleanAssignmentFor(scene, id)?.kind === 'intersection'
