@@ -230,9 +230,9 @@ test('wiring: picking/marquee/hover skip locked; padlock every row', () => {
       .length, 1,
   );
   assert.match(view, /effectiveLocked\(this\.store\.scene, id\)/);
-  // Reference pick + marquee pass effective lock.
+  // Reference + figure pick + marquee pass effective lock.
   assert.equal(
-    (view.match(/locked: effectiveLocked/g) ?? []).length, 2,
+    (view.match(/locked: effectiveLocked/g) ?? []).length, 4,
   );
   // Whole-item hover never outlines a locked item.
   assert.match(view, /hover\?\.kind === 'object'\s*\n\s*&& !effectiveLocked/);

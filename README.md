@@ -61,6 +61,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   visibility.js             tri-state On/Ghost/Off visibility (tested)
   locking.js                selection locks, group-effective (tested)
   duplicate-placement.js    duplicate lands in current view (tested)
+  figure.js                 human scale figure sprites (tested)
 src/app/
   store.js                  state, selection, actions, undo history
   autosave.js               scene autosave to localStorage (tested)
@@ -747,6 +748,25 @@ Circle (`K`) — all editable shared-vertex meshes — Duplicate
 take the first free numbered suffix (`Box (1)`, `Box (2)`, …),
 including group descendants and materials; duplicating `Box (1)`
 continues the series rather than appending another suffix.
+
+**Human scale figures** (Model > **Add Adult Figure** / **Add Child
+Figure**): a flat silhouette sprite standing with arms at its side,
+always facing the viewer in every pane (cylindrical billboard,
+2.5D-sprite style — it yaws to the camera, never tilts). Adult
+defaults to 5'11" (1.8034m), child to 4'8" (1.4224m), with child
+proportions (bigger head, shorter legs), not a scaled adult. A new
+figure lands standing on y = 0 at the active pane's view centre;
+successive figures step sideways so they don't stack. Select one
+to set its **Height** in the inspector (unit-aware, width follows
+the proportions, Reset Height restores the default). Wireframe
+panes draw the outline only; Solids/Rendered draw a solid fill
+with a distinct bright border (accent when selected). The Top
+view shows a footprint ellipse instead of a sliver. Figures select,
+move, duplicate, group, lock and hide/ghost like other items
+(Object mode picking; clicks pass through when locked/ghost), and
+persist in scene JSON/autosave. They are scale references, not
+solids: no Walkthrough collision, excluded from GLB export, and
+never boolean modifiers/targets.
 
 **Wall In** (Model menu or inspector Actions, single object/group
 selected): generates wall/ceiling/floor boxes surrounding the

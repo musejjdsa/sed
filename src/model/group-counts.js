@@ -1,7 +1,7 @@
 // Group member counts (pure, tested): how much a group holds,
 // for the outliner badge / hover breakdown and the inspector
 // group header. "Objects" are descendant nodes of kind 'object'
-// at any depth; subgroups and reference planes count separately
+// at any depth; subgroups, reference planes and figures count separately
 // so the headline number is never inflated by structure.
 
 const plural = (count, singular, pluralForm = `${singular}s`) => (
@@ -19,9 +19,11 @@ export const groupCounts = (scene, id) => {
     directObjects: 0,
     directGroups: 0,
     directReferences: 0,
+    directFigures: 0,
     totalObjects: 0,
     totalGroups: 0,
     totalReferences: 0,
+    totalFigures: 0,
     totalDescendants: 0,
   };
   const seen = new Set([id]);
@@ -43,6 +45,9 @@ export const groupCounts = (scene, id) => {
       } else if (child.kind === 'reference') {
         counts.totalReferences += 1;
         if (direct) counts.directReferences += 1;
+      } else if (child.kind === 'figure') {
+        counts.totalFigures += 1;
+        if (direct) counts.directFigures += 1;
       }
     }
   };
@@ -66,11 +71,15 @@ export const formatGroupCountBreakdown = (counts) => {
   if (counts.totalReferences) {
     parts.push(plural(counts.totalReferences, 'reference plane'));
   }
+  if (counts.totalFigures) {
+    parts.push(plural(counts.totalFigures, 'figure'));
+  }
   const direct = [
     counts.directObjects ? plural(counts.directObjects, 'object') : null,
     counts.directGroups ? plural(counts.directGroups, 'group') : null,
     counts.directReferences
       ? plural(counts.directReferences, 'reference plane') : null,
+    counts.directFigures ? plural(counts.directFigures, 'figure') : null,
   ].filter(Boolean);
   const directText = counts.directChildren
     ? `${plural(counts.directChildren, 'direct child', 'direct children')}`

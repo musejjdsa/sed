@@ -14,6 +14,9 @@ import {
 } from '../app/reference-image.js';
 import { normalizeCrop, referenceHeight } from '../model/reference.js';
 import {
+  FIGURE_DEFAULT_HEIGHTS, figureVariant, figureWidth,
+} from '../model/figure.js';
+import {
   booleanAssignmentFor, descendantsOf, elementsCentroidWorld,
   elementKindPlural,
   isParametricPrimitiveIntact, normalizePrimitiveParams,
@@ -414,7 +417,7 @@ export class InspectorPanel extends HTMLElement {
       const multiCentroid = selection.nodes.length > 1
         ? store.selectionCentroidWorld() : null;
       const hasMesh = selection.nodes.some(
-        (id) => scene.nodes[id]?.kind !== 'reference',
+        (id) => !['reference', 'figure'].includes(scene.nodes[id]?.kind),
       );
       this.innerHTML = `
         <h2>Inspector</h2>
@@ -457,10 +460,11 @@ export class InspectorPanel extends HTMLElement {
     const ownDescendants = new Set(descendantsOf(scene, node.id));
     const targetOptions = Object.values(scene.nodes)
       .filter((n) => n.id !== node.id && n.kind !== 'reference'
+        && n.kind !== 'figure'
         && !ownDescendants.has(n.id))
       .map((n) => `<sed-option value="${escapeHtml(n.id)}">`
         + `${escapeHtml(n.name)} (${escapeHtml(n.kind)})</sed-option>`).join('');
-    const maskField = node.kind !== 'reference' ? `
+    const maskField = node.kind !== 'reference' && node.kind !== 'figure' ? `
       <label class="field">
         <span>Mask for (cut in Rendered panes)</span>
         <sed-select data-mask-for aria-label="Mask for"
@@ -509,26 +513,28 @@ export class InspectorPanel extends HTMLElement {
     const inheritedAssignment = governing
       && governing.modifierId !== node.id ? governing : null;
     const maskedBy = Object.values(scene.nodes)
-      .filter((n) => n.kind !== 'reference' && n.maskFor === node.id)
+      .filter((n) => n.kind !== 'reference' && n.kind !== 'figure'
+        && n.maskFor === node.id)
       .map((n) => n.name);
     const intersectedBy = Object.values(scene.nodes)
-      .filter((n) => n.kind !== 'reference' && n.intersectFor === node.id)
+      .filter((n) => n.kind !== 'reference' && n.kind !== 'figure'
+        && n.intersectFor === node.id)
       .map((n) => n.name);
     // Baking makes a mask permanent: target mesh replaced by the
     // cut result, mask removed (one undo step). Offered on the mask
     // itself, and as bake-all on a masked object/group.
-    const bakeButtons = (node.kind !== 'reference'
+    const bakeButtons = (node.kind !== 'reference' && node.kind !== 'figure'
       && ((node.maskFor && scene.nodes[node.maskFor])
         || (node.intersectFor && scene.nodes[node.intersectFor])))
       || maskedBy.length || intersectedBy.length ? `
       <div class="button-grid">
-        ${node.kind !== 'reference' && node.maskFor && scene.nodes[node.maskFor]
+        ${node.kind !== 'reference' && node.kind !== 'figure' && node.maskFor && scene.nodes[node.maskFor]
           ? '<sed-button data-bake-mask title="Apply this mask to its target permanently and remove the mask">Bake Mask</sed-button>'
           : ''}
         ${maskedBy.length
           ? '<sed-button data-bake-all-masks title="Apply every mask on this target permanently and remove the masks">Bake All Masks</sed-button>'
           : ''}
-        ${node.kind !== 'reference' && node.intersectFor
+        ${node.kind !== 'reference' && node.kind !== 'figure' && node.intersectFor
           && scene.nodes[node.intersectFor]
           ? '<sed-button data-bake-intersection title="Apply this Intersection to its target permanently and remove the volume">Bake Intersection</sed-button>'
           : ''}
@@ -617,6 +623,26 @@ export class InspectorPanel extends HTMLElement {
         </div>
       </fieldset>`
       : '';
+    // Human scale figure: height is the size field (width
+    // follows the variant proportions); the sprite always faces
+    // the viewer, so there is no rotation/material/mask to edit.
+    const figureField = node.kind === 'figure' ? `
+      <fieldset>
+        <legend>${figureVariant(node) === 'child' ? 'Child' : 'Adult'} figure</legend>
+        <label class="field">
+          <span>Height (${unitLabel}) <span>width ${fmtLen(figureWidth(node))}${unitSystem === 'imperial' ? '' : ' m'}</span></span>
+          <sed-input type="text" unit="m" unit-system="${unitSystem}" data-figure-height
+            data-focus-key="figure-height"
+            aria-label="Figure height (${unitLabel})" value="${escapeHtml(fmtLen(node.height))}"></sed-input>
+        </label>
+        <div class="button-grid">
+          <sed-button data-figure-height-reset data-focus-key="figure-height-reset"
+            ${Math.abs(node.height - FIGURE_DEFAULT_HEIGHTS[figureVariant(node)]) <= 1e-12 ? 'disabled' : ''}
+            title="Back to the default height for this figure">Reset Height</sed-button>
+        </div>
+        <p class="hint">Billboard scale reference — always faces the viewer, does not collide in Walkthrough, excluded from GLB export.</p>
+      </fieldset>`
+      : '';
     const visibilityField = `
       <sed-checkbox data-node-locked data-focus-key="node-locked"
         ${node.locked ? 'checked' : ''}>Locked (cannot be selected; clicks pass through)</sed-checkbox>
@@ -643,17 +669,18 @@ export class InspectorPanel extends HTMLElement {
         : ''}
       ${section('transform', 'Transform', `
         ${lengthFields(`Position (${unitLabel})`, node.position, 'data-position-axis')}
-        ${vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
-        ${rotationFields()}
-        ${node.kind === 'reference' ? '' : scaleFields()}
+        ${node.kind === 'figure' ? '' : vectorFields('Rotation (degrees)', node.rotationDeg, 5, 'data-rotation-axis')}
+        ${node.kind === 'figure' ? '' : rotationFields()}
+        ${node.kind === 'reference' || node.kind === 'figure' ? '' : scaleFields()}
         ${moveButtons}`)}
       ${section('dimensions', 'Dimensions',
-        node.kind === 'reference' ? '' : dimensionFields())}
+        node.kind === 'reference' || node.kind === 'figure' ? '' : dimensionFields())}
       ${section('material', 'Material',
-        node.kind === 'reference' ? '' : materialLine())}
+        node.kind === 'reference' || node.kind === 'figure' ? '' : materialLine())}
       ${section('visibility', 'Visibility', visibilityField)}
       ${section('segments', 'Segments', primitiveField)}
       ${section('reference', 'Reference', referenceField)}
+      ${section('figure', 'Figure', figureField)}
       ${section('mask', 'Mask / Intersection', maskField
         + (inheritedAssignment
           ? `<p class="hint">Part of ${inheritedAssignment.kind === 'mask'
@@ -753,6 +780,17 @@ export class InspectorPanel extends HTMLElement {
     bindPivot();
     bindMoveButtons();
     bindSections();
+    this.querySelector('[data-figure-height]')
+      ?.addEventListener('change', (event) => {
+        const value = parseLen(event.target.value);
+        if (value !== null && store.setFigureHeight(node.id, value)) {
+          event.target.value = fmtLen(store.scene.nodes[node.id].height);
+        } else {
+          event.target.value = fmtLen(store.scene.nodes[node.id]?.height ?? node.height);
+        }
+      });
+    this.querySelector('[data-figure-height-reset]')
+      ?.addEventListener('click', () => store.resetFigureHeight(node.id));
     if (node.kind === 'reference') this.wireReference(node);
     restoreFocus();
   }

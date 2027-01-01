@@ -11,7 +11,7 @@
 
 import {
   createStarterScene, addBox, addSphere, addCylinder, addPlane,
-  addCircle, addReference,
+  addCircle, addReference, addFigure,
   groupNodes, ungroupNode, planReparent, reparentNodes,
   duplicateNode, duplicateLinkedNode,
   makeSingleUser, instanceCount, isInstance, syncSharedMeshes,
@@ -37,6 +37,9 @@ import {
   isParametricPrimitiveIntact, generateWallIn, nodeBoundsWorld,
 } from '../model/scene-model.js';
 import { planWallIn } from '../model/wall-in.js';
+import {
+  FIGURE_DEFAULT_HEIGHTS, figureVariant, normalizeFigure,
+} from '../model/figure.js';
 import {
   duplicatePlacement, unionBounds,
 } from '../model/duplicate-placement.js';
@@ -1622,6 +1625,75 @@ export class Store extends EventTarget {
 
   addCircle() { return this.addPrimitive(addCircle, 0); }
 
+  // Human scale figure: lands standing on y = 0 at the active
+  // pane's view centre (so it is in the current view wherever
+  // the camera is), successive figures stepping sideways along
+  // the view's right so an adult and a child don't stack.
+  addFigure(variant = 'adult') {
+    const kind = figureVariant({ variant });
+    const info = this.activePaneInfo?.()
+      ?? { center: [0, 0, 0] };
+    const center = info.center ?? [0, 0, 0];
+    const right = info.u ?? info.cameraRight ?? [1, 0, 0];
+    const horizontal = Math.hypot(right[0], right[2]) > 1e-9
+      ? [right[0], 0, right[2]] : [1, 0, 0];
+    const length = Math.hypot(...horizontal) || 1;
+    const existing = Object.values(this.scene.nodes)
+      .filter((node) => node.kind === 'figure').length;
+    const step = [0, 0.65, -0.65, 1.3, -1.3][existing % 5];
+    const position = [
+      center[0] + (horizontal[0] / length) * step,
+      0,
+      center[2] + (horizontal[2] / length) * step,
+    ];
+    const id = this.mutate((scene) => addFigure(scene, {
+      variant: kind, position,
+    }));
+    this.selectNodes([id]);
+    const node = this.scene.nodes[id];
+    this.setStatus(
+      `Added ${node.name} (${this.lengthText(node.height)} tall) `
+      + '— drag to position, set height in the inspector',
+    );
+    this.recordDiagnostic('Add figure', 'success',
+      `${node.name}: ${kind}, ${this.lengthText(node.height)} tall `
+      + `at [${position.map((c) => c.toFixed(2)).join(', ')}]`);
+    return id;
+  }
+
+  addAdultFigure() { return this.addFigure('adult'); }
+
+  addChildFigure() { return this.addFigure('child'); }
+
+  // Inspector height edit for a figure. One undo step; invalid
+  // or unchanged heights add no history. Width follows the
+  // variant proportions (figure.js).
+  setFigureHeight(id, height) {
+    const node = this.scene.nodes[id];
+    if (node?.kind !== 'figure'
+      || !Number.isFinite(height) || height <= 0) return false;
+    const next = normalizeFigure({ ...node, height }).height;
+    if (Math.abs(next - node.height) <= 1e-12) return false;
+    this.mutate((scene) => {
+      scene.nodes[id].height = next;
+    });
+    this.setStatus(
+      `${node.name}: height ${this.lengthText(next)}`,
+    );
+    this.recordDiagnostic('Figure height', 'success',
+      `${node.name} (${node.variant}) height `
+      + `${this.lengthText(node.height)} -> ${this.lengthText(next)}`);
+    return true;
+  }
+
+  resetFigureHeight(id) {
+    const node = this.scene.nodes[id];
+    if (node?.kind !== 'figure') return false;
+    return this.setFigureHeight(
+      id, FIGURE_DEFAULT_HEIGHTS[figureVariant(node)],
+    );
+  }
+
   addPrimitive(factory, y = 1) {
     const offset = (Object.keys(this.scene.nodes).length % 5) * 0.5;
     const id = this.mutate((scene) => factory(scene, { position: [offset, y, offset] }));
@@ -1723,11 +1795,11 @@ export class Store extends EventTarget {
   // the mask; Solids/Wireframe keep showing both for positioning.
   setMaskFor(maskId, targetId) {
     const mask = this.scene.nodes[maskId];
-    if (!mask || mask.kind === 'reference') return;
+    if (!mask || mask.kind === 'reference' || mask.kind === 'figure') return;
     // Reference planes can be neither masks nor mask targets, and
     // a group cannot mask its own descendant (part of its volume).
     if (targetId && (targetId === maskId || !this.scene.nodes[targetId]
-      || this.scene.nodes[targetId].kind === 'reference'
+      || ['reference', 'figure'].includes(this.scene.nodes[targetId].kind)
       || descendantsOf(this.scene, maskId).includes(targetId))) return;
     if ((mask.maskFor ?? null) === (targetId ?? null)) return;
     this.mutate((scene) => {
@@ -1778,7 +1850,7 @@ export class Store extends EventTarget {
   bakeAllMasks(targetId) {
     const target = this.scene.nodes[targetId];
     const maskCount = Object.values(this.scene.nodes)
-      .filter((node) => node.kind !== 'reference'
+      .filter((node) => node.kind !== 'reference' && node.kind !== 'figure'
         && node.maskFor === targetId).length;
     if (!target || !maskCount) {
       this.recordDiagnostic('Bake all masks', 'refused',
@@ -1814,9 +1886,9 @@ export class Store extends EventTarget {
   // volume; Solids/Wireframe ghost it.
   setIntersectFor(volumeId, targetId) {
     const volume = this.scene.nodes[volumeId];
-    if (!volume || volume.kind === 'reference') return;
+    if (!volume || volume.kind === 'reference' || volume.kind === 'figure') return;
     if (targetId && (targetId === volumeId || !this.scene.nodes[targetId]
-      || this.scene.nodes[targetId].kind === 'reference'
+      || ['reference', 'figure'].includes(this.scene.nodes[targetId].kind)
       || descendantsOf(this.scene, volumeId).includes(targetId))) return;
     if ((volume.intersectFor ?? null) === (targetId ?? null)) return;
     this.mutate((scene) => {
@@ -1866,7 +1938,7 @@ export class Store extends EventTarget {
   bakeAllIntersections(targetId) {
     const target = this.scene.nodes[targetId];
     const count = Object.values(this.scene.nodes)
-      .filter((node) => node.kind !== 'reference'
+      .filter((node) => node.kind !== 'reference' && node.kind !== 'figure'
         && node.intersectFor === targetId).length;
     if (!target || !count) {
       this.recordDiagnostic('Bake all Intersections', 'refused',

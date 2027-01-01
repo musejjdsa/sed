@@ -30,9 +30,11 @@ test('counts descendant objects, subgroups and references', () => {
     directObjects: 1,
     directGroups: 1,
     directReferences: 1,
+    directFigures: 0,
     totalObjects: 4,
     totalGroups: 2,
     totalReferences: 1,
+    totalFigures: 0,
     totalDescendants: 7,
   });
   assert.equal(groupCounts(scene(), 'g2').totalObjects, 3);

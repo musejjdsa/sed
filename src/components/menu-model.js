@@ -118,6 +118,10 @@ export const buildMenus = (state) => [
       item('add-plane', 'Add Plane', { shortcut: 'L' }),
       item('add-circle', 'Add Circle', { shortcut: 'K' }),
       item('add-reference', 'Add Reference Image…'),
+      // Human scale figures: billboard silhouettes (adult 5'11",
+      // child 4'8" by default) standing in the current view.
+      item('add-adult-figure', 'Add Adult Figure'),
+      item('add-child-figure', 'Add Child Figure'),
       // Wall In: generate wall/ceiling/floor boxes around the
       // selected object/group's world bounds (wall-in-dialog).
       item('wall-in', 'Wall In…', { disabled: !state.canWallIn }),
@@ -293,10 +297,10 @@ export const menuStateFromStore = (store) => {
     ? store.scene.nodes[selection.nodes[0]]
     : null;
   const maskedTarget = single && Object.values(store.scene.nodes)
-    .some((node) => node.kind !== 'reference'
+    .some((node) => node.kind !== 'reference' && node.kind !== 'figure'
       && node.maskFor === single.id);
   const intersectedTarget = single && Object.values(store.scene.nodes)
-    .some((node) => node.kind !== 'reference'
+    .some((node) => node.kind !== 'reference' && node.kind !== 'figure'
       && node.intersectFor === single.id);
   return {
     canUndo: store.undoStack.length > 0,
@@ -333,9 +337,9 @@ export const menuStateFromStore = (store) => {
       && selection.elements
         .filter((el) => el.kind === store.mode).length >= 3,
     canBakeMask: Boolean(single
-      && ((single.kind !== 'reference' && single.maskFor) || maskedTarget)),
+      && ((!['reference', 'figure'].includes(single.kind) && single.maskFor) || maskedTarget)),
     canBakeIntersection: Boolean(single
-      && ((single.kind !== 'reference' && single.intersectFor)
+      && ((!['reference', 'figure'].includes(single.kind) && single.intersectFor)
         || intersectedTarget)),
     canApplyTransforms: selection.nodes.length > 0,
     hasElements: selection.elements.length > 0,

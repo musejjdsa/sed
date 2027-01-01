@@ -220,9 +220,11 @@ export const buildGlbExport = (scene) => {
     triangles: 0,
     excludedHidden: 0,
     excludedReferences: 0,
+    excludedFigures: 0,
   };
   for (const node of Object.values(nodes)) {
     if (node?.kind === 'reference') summary.excludedReferences += 1;
+    else if (node?.kind === 'figure') summary.excludedFigures += 1;
     else if (node?.kind === 'object'
       && effectiveVisibility(scene, node.id) !== 'on') {
       summary.excludedHidden += 1;
@@ -239,7 +241,7 @@ export const buildGlbExport = (scene) => {
     const node = nodes[id];
     if (!node || visited.has(id)) return null;
     visited.add(id);
-    if (node.kind === 'reference') return null;
+    if (node.kind === 'reference' || node.kind === 'figure') return null;
     if (node.kind === 'group') {
       const children = (Array.isArray(node.children) ? node.children : [])
         .map(visit)

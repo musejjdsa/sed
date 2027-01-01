@@ -29,6 +29,10 @@
 //                   rotationDeg, maskFor, intersectFor, locked, visibility,
 //                   visible } — a group modifier's volume is the
 //                   union of its descendant objects
+//   figure node = { id, kind:'figure', name, variant:'adult'|'child',
+//                   height, position (ground point between the feet),
+//                   rotationDeg, locked, visibility, visible } — a
+//                   billboard human scale sprite (figure.js)
 //   reference node = { id, kind:'reference', name, position, rotationDeg,
 //                      width, aspect, image (data URL), opacity, depth,
 //                      side, showInPerspective, locked, visibility,
@@ -74,6 +78,9 @@ import {
 } from './visibility.js';
 import { nextDuplicateName } from './naming.js';
 import { planWallIn } from './wall-in.js';
+import {
+  FIGURE_DEFAULT_HEIGHTS, figureVariant, figureWidth, normalizeFigure,
+} from './figure.js';
 
 
 const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8', '#9a7ff2', '#f26464'];
@@ -557,6 +564,32 @@ export const addReference = (scene, {
   return id;
 };
 
+// Add a human scale figure (figure.js): billboard silhouette
+// standing on its position (the ground point between the feet).
+// Adult defaults to 5'11", child to 4'8"; height is editable in
+// the inspector afterwards.
+export const addFigure = (scene, {
+  name, variant = 'adult', height, position = [0, 0, 0],
+} = {}) => {
+  const id = allocId(scene);
+  const kind = figureVariant({ variant });
+  const label = kind === 'child' ? 'Child' : 'Adult';
+  scene.nodes[id] = normalizeFigure({
+    id,
+    kind: 'figure',
+    name: name ?? uniquePrimitiveName(scene, label),
+    variant: kind,
+    height: height ?? FIGURE_DEFAULT_HEIGHTS[kind],
+    position: [...position],
+    rotationDeg: [0, 0, 0],
+    locked: false,
+    visibility: 'on',
+    visible: true,
+  });
+  scene.roots.push(id);
+  return id;
+};
+
 export const parentOf = (scene, id) => Object.values(scene.nodes)
   .find((node) => node.kind === 'group'
     && Array.isArray(node.children) && node.children.includes(id))?.id ?? null;
@@ -623,15 +656,15 @@ export const validateSceneHierarchy = (scene) => {
       if (!Array.isArray(node.children)) issues.push(`group ${id} has no children array`);
       else node.children.forEach((child) => claim(child, id, [...stack, id]));
     }
-    if (node.kind !== 'reference' && node.maskFor
+    if (node.kind !== 'reference' && node.kind !== 'figure' && node.maskFor
       && (!nodes[node.maskFor] || node.maskFor === id
-        || nodes[node.maskFor].kind === 'reference'
+        || ['reference', 'figure'].includes(nodes[node.maskFor].kind)
         || descendantsOf({ nodes }, id).includes(node.maskFor))) {
       issues.push(`dangling mask target ${id}→${node.maskFor}`);
     }
-    if (node.kind !== 'reference' && node.intersectFor
+    if (node.kind !== 'reference' && node.kind !== 'figure' && node.intersectFor
       && (!nodes[node.intersectFor] || node.intersectFor === id
-        || nodes[node.intersectFor].kind === 'reference'
+        || ['reference', 'figure'].includes(nodes[node.intersectFor].kind)
         || descendantsOf({ nodes }, id).includes(node.intersectFor))) {
       issues.push(`dangling Intersection target ${id}→${node.intersectFor}`);
     }
@@ -697,13 +730,13 @@ export const repairSceneHierarchy = (scene) => {
     }
   }
   for (const node of Object.values(nodes)) {
-    if (node.kind === 'reference') continue;
+    if (node.kind === 'reference' || node.kind === 'figure') continue;
     // A modifier (object or group) cannot target itself, a
     // reference plane, a missing node, or its own descendant
     // (the target would be part of its own volume).
     const invalidTarget = (targetId) => !nodes[targetId]
       || targetId === node.id
-      || nodes[targetId].kind === 'reference'
+      || ['reference', 'figure'].includes(nodes[targetId].kind)
       || descendantsOf(scene, node.id).includes(targetId);
     if (node.maskFor && invalidTarget(node.maskFor)) {
       report.danglingMasksCleared.push(node.id);
@@ -829,14 +862,14 @@ export const ancestorsOf = (scene, id) => {
 // target (deleted, or the node itself) is no assignment.
 export const ownBooleanAssignment = (scene, id) => {
   const node = scene.nodes[id];
-  if (!node || node.kind === 'reference') return null;
+  if (!node || node.kind === 'reference' || node.kind === 'figure') return null;
   if (node.maskFor && node.maskFor !== id && scene.nodes[node.maskFor]
-    && scene.nodes[node.maskFor].kind !== 'reference') {
+    && !['reference', 'figure'].includes(scene.nodes[node.maskFor].kind)) {
     return { kind: 'mask', targetId: node.maskFor };
   }
   if (node.intersectFor && node.intersectFor !== id
     && scene.nodes[node.intersectFor]
-    && scene.nodes[node.intersectFor].kind !== 'reference') {
+    && !['reference', 'figure'].includes(scene.nodes[node.intersectFor].kind)) {
     return { kind: 'intersection', targetId: node.intersectFor };
   }
   return null;
@@ -942,7 +975,7 @@ export const booleanModifierTarget = (scene, id) => (
 export const clearMasksPointingAt = (scene, ids) => {
   const gone = new Set(ids);
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind === 'reference') continue;
+    if (node.kind === 'reference' || node.kind === 'figure') continue;
     if (node.maskFor && gone.has(node.maskFor)) node.maskFor = null;
     if (node.intersectFor && gone.has(node.intersectFor)) {
       node.intersectFor = null;
@@ -1056,7 +1089,8 @@ const applyWouldChangeNode = (node, mode) => {
 export const applyTransformsWouldChange = (scene, ids, mode) => (
   APPLY_TRANSFORM_MODES.includes(mode)
   && applyExpandedIds(scene, ids)
-    .some((id) => applyWouldChangeNode(scene.nodes[id], mode))
+    .some((id) => scene.nodes[id]?.kind !== 'figure'
+      && applyWouldChangeNode(scene.nodes[id], mode))
 );
 
 export const applyTransforms = (scene, ids, mode) => {
@@ -1067,7 +1101,10 @@ export const applyTransforms = (scene, ids, mode) => {
   if (!APPLY_TRANSFORM_MODES.includes(mode)) return result;
   for (const id of applyExpandedIds(scene, ids)) {
     const node = scene.nodes[id];
-    if (!node || !applyWouldChangeNode(node, mode)) continue;
+    // Figures billboard from their position; nothing to bake,
+    // and resetting the transform would move the figure.
+    if (!node || node.kind === 'figure'
+      || !applyWouldChangeNode(node, mode)) continue;
     const newPosition = mode === 'rotation' ? [...node.position] : [0, 0, 0];
     const newRotation = mode === 'position'
       ? [...node.rotationDeg] : [0, 0, 0];
@@ -1138,7 +1175,8 @@ const originAtPivot = (scene, id, pivot) => {
 export const setOriginToPivotWouldChange = (scene, ids, pivot) => (
   isVec3Point(pivot)
   && normalizeNodeSelection(scene, ids)
-    .some((id) => scene.nodes[id] && !originAtPivot(scene, id, pivot))
+    .some((id) => scene.nodes[id] && scene.nodes[id].kind !== 'figure'
+      && !originAtPivot(scene, id, pivot))
 );
 
 export const setOriginToPivot = (scene, ids, pivot) => {
@@ -1700,6 +1738,17 @@ const expandNodeBounds = (scene, id, bounds, visited = new Set()) => {
     }
     return bounds;
   }
+  if (node.kind === 'figure') {
+    // Billboard: width spans both horizontal axes (it turns to
+    // face each pane), height stands up from the feet.
+    const feet = worldPosition(scene, id);
+    const halfWidth = figureWidth(node) / 2;
+    expandBounds(bounds, [feet[0] - halfWidth, feet[1], feet[2] - halfWidth]);
+    expandBounds(bounds, [
+      feet[0] + halfWidth, feet[1] + node.height, feet[2] + halfWidth,
+    ]);
+    return bounds;
+  }
   if (node.kind === 'object') {
     const matrix = worldMatrix(scene, id);
     const vertices = node.mesh?.vertices ?? [];
@@ -1819,7 +1868,7 @@ export const generateWallIn = (scene, referenceId, options = {}) => {
 export const sceneBoundsWorld = (scene) => {
   const bounds = emptyBounds();
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind !== 'object' && node.kind !== 'reference') continue;
+    if (!['object', 'reference', 'figure'].includes(node.kind)) continue;
     if (effectiveVisibility(scene, node.id) !== 'on') continue;
     expandNodeBounds(scene, node.id, bounds);
   }
@@ -2110,10 +2159,10 @@ export const ungroupNode = (scene, groupId) => {
   clearMasksPointingAt(scene, [groupId]);
   if (assignment && assignment.targetId !== groupId) {
     const inheritors = assignment.kind === 'mask'
-      ? children.filter((id) => scene.nodes[id].kind !== 'reference'
+      ? children.filter((id) => !['reference', 'figure'].includes(scene.nodes[id].kind)
         && !ownBooleanAssignment(scene, id))
       : (children.length === 1
-        && scene.nodes[children[0]].kind !== 'reference'
+        && !['reference', 'figure'].includes(scene.nodes[children[0]].kind)
         && !ownBooleanAssignment(scene, children[0])
         ? children : []);
     for (const id of inheritors) {
@@ -2249,6 +2298,14 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
       };
       scene.nodes[copyId].children = (source.children ?? [])
         .map(copySubtree).filter(Boolean);
+    } else if (source.kind === 'figure') {
+      scene.nodes[copyId] = normalizeFigure({
+        ...source,
+        id: copyId,
+        name,
+        position: [...source.position],
+        rotationDeg: [...source.rotationDeg],
+      });
     } else if (source.kind === 'reference') {
       // Plain data only (image data URL shared by reference — strings
       // are immutable, so the copy can diverge safely).
@@ -2302,7 +2359,7 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
   // target was copied too, it modifies the copy instead.
   for (const newId of copiedIds.values()) {
     const copy = scene.nodes[newId];
-    if (copy.kind === 'reference') continue;
+    if (copy.kind === 'reference' || copy.kind === 'figure') continue;
     if (copy.maskFor && copiedIds.has(copy.maskFor)) {
       copy.maskFor = copiedIds.get(copy.maskFor);
     }
@@ -2500,7 +2557,8 @@ const bakeMasksInto = (scene, modifierIds, targetId, mode = 'mask') => {
     return assignment && assignment.kind === mode
       && assignment.targetId === targetId;
   });
-  if (!target || target.kind === 'reference' || !modifiers.length) return null;
+  if (!target || target.kind === 'reference' || target.kind === 'figure'
+    || !modifiers.length) return null;
   const volumeSets = modifiers
     .map((id) => modifierVolumeObjectIds(scene, id))
     .filter((set) => set.length);
@@ -2634,7 +2692,7 @@ export const bakeMask = (scene, maskId) => {
 // they also cut siblings outside this target. Null when none apply.
 export const bakeAllMasks = (scene, targetId) => {
   const maskIds = Object.values(scene.nodes)
-    .filter((node) => node.kind !== 'reference'
+    .filter((node) => node.kind !== 'reference' && node.kind !== 'figure'
       && node.maskFor === targetId)
     .map((node) => node.id);
   if (!maskIds.length) return null;
@@ -2660,7 +2718,7 @@ export const bakeIntersection = (scene, intersectionId) => {
 // none apply.
 export const bakeAllIntersections = (scene, targetId) => {
   const ids = Object.values(scene.nodes)
-    .filter((node) => node.kind !== 'reference'
+    .filter((node) => node.kind !== 'reference' && node.kind !== 'figure'
       && node.intersectFor === targetId)
     .map((node) => node.id);
   if (!ids.length) return null;
@@ -2770,7 +2828,8 @@ const absorbObjects = (scene, ids, objectIds, summary) => {
   // External modifiers that pointed at absorbed geometry now point
   // at the kept object, which contains that geometry.
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind === 'reference' || node.id === keepId) continue;
+    if (node.kind === 'reference' || node.kind === 'figure'
+      || node.id === keepId) continue;
     if (node.maskFor && goneTargets.has(node.maskFor)) {
       node.maskFor = keepId;
       summary.retargetedMaskIds.push(node.id);
@@ -2798,7 +2857,7 @@ export const mergeAndWeld = (scene, ids, epsilon = WELD_EPSILON) => {
   const keep = scene.nodes[keepId];
   const skippedIds = (ids ?? []).filter((id) => {
     const node = scene.nodes[id];
-    return node && node.kind === 'reference';
+    return node && (node.kind === 'reference' || node.kind === 'figure');
   });
 
   // Concatenate every mesh in the kept object's local space.
@@ -3109,7 +3168,7 @@ export const unionObjects = (scene, ids) => {
   const objectIds = unionObjectIds(scene, ids ?? []);
   const skippedIds = (ids ?? []).filter((id) => {
     const node = scene.nodes[id];
-    return node && node.kind === 'reference';
+    return node && (node.kind === 'reference' || node.kind === 'figure');
   });
   const [keepId, ...otherIds] = objectIds;
   const summary = {
@@ -3278,7 +3337,7 @@ export const cleanupObjects = (scene, ids) => {
   const collectReferences = (id) => {
     const node = scene.nodes[id];
     if (!node) return;
-    if (node.kind === 'reference') {
+    if (node.kind === 'reference' || node.kind === 'figure') {
       if (!skippedIds.includes(id)) skippedIds.push(id);
     } else if (node.kind === 'group') {
       (node.children ?? []).forEach(collectReferences);
@@ -3573,7 +3632,7 @@ export const cleaveObjects = (scene, ids, plane) => {
   const clearedMaskIds = [];
   const clearedIntersectionIds = [];
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind === 'reference') continue;
+    if (node.kind === 'reference' || node.kind === 'figure') continue;
     // A mask whose target is being cleaved can't follow both
     // halves; a cleaved mask keeps its target unless that target
     // is also being cleaved (same problem from the other side).
@@ -3748,6 +3807,9 @@ const roundedNode = (node) => {
   }
   if (node.kind === 'group' && Array.isArray(node.children)) {
     copy.children = [...node.children];
+  }
+  if (node.kind === 'figure') {
+    copy.height = roundSerialized(node.height);
   }
   if (node.kind === 'reference') {
     copy.width = roundSerialized(node.width);
@@ -3957,7 +4019,7 @@ const convertSpaceScene = (data) => {
 
   // Resolve modifier targets through the id maps (object or group).
   for (const node of Object.values(scene.nodes)) {
-    if (node.kind === 'reference') continue;
+    if (node.kind === 'reference' || node.kind === 'figure') continue;
     if (node.maskFor) {
       node.maskFor = objectIdBySpaceId.get(node.maskFor)
         ?? groupIdBySpaceId.get(node.maskFor)
@@ -4019,7 +4081,7 @@ const normalizeHierarchy = (scene) => {
   const nodes = {};
   for (const [id, node] of Object.entries(scene.nodes ?? {})) {
     if (!node || typeof node !== 'object') continue;
-    if (!['object', 'group', 'reference'].includes(node.kind)) continue;
+    if (!['object', 'group', 'reference', 'figure'].includes(node.kind)) continue;
     node.id = id;
     // Tri-state visibility; legacy visible:false -> 'off'.
     normalizeNodeVisibility(node);
@@ -4032,7 +4094,7 @@ const normalizeHierarchy = (scene) => {
     if (node.kind === 'group' && !Array.isArray(node.children)) {
       node.children = [];
     }
-    if (node.kind !== 'reference') {
+    if (node.kind !== 'reference' && node.kind !== 'figure') {
       node.maskFor = typeof node.maskFor === 'string' ? node.maskFor : null;
       node.intersectFor = typeof node.intersectFor === 'string'
         ? node.intersectFor : null;
@@ -4092,7 +4154,8 @@ export const deserializeSceneWithReport = (json) => {
   const repairReport = normalizeHierarchy(scene);
   for (const node of Object.values(scene.nodes)) {
     if (node.kind === 'reference') normalizeReference(node);
-    if (node.kind === 'reference') continue;
+    if (node.kind === 'figure') normalizeFigure(node);
+    if (node.kind === 'reference' || node.kind === 'figure') continue;
     // Space-export meshes can wind inward (its old wedge/pyramid/
     // cylinder primitives were inside-out), which flips lighting
     // normals and mask CSG inside/outside — reverse those to wind
@@ -4118,13 +4181,13 @@ export const deserializeSceneWithReport = (json) => {
     // planes or their own descendants, and a node is never both
     // a mask and an Intersection volume.
     if (!node.maskFor || node.maskFor === node.id || !scene.nodes[node.maskFor]
-      || scene.nodes[node.maskFor].kind === 'reference'
+      || ['reference', 'figure'].includes(scene.nodes[node.maskFor].kind)
       || descendantsOf(scene, node.id).includes(node.maskFor)) {
       node.maskFor = null;
     }
     if (!node.intersectFor || node.intersectFor === node.id
       || !scene.nodes[node.intersectFor]
-      || scene.nodes[node.intersectFor].kind === 'reference'
+      || ['reference', 'figure'].includes(scene.nodes[node.intersectFor].kind)
       || descendantsOf(scene, node.id).includes(node.intersectFor)
       || node.maskFor) {
       node.intersectFor = null;
