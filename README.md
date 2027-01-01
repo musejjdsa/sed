@@ -597,10 +597,14 @@ saved exactly as-is in Export/Import JSON and autosave, so a
 flipped object stays flipped; View > Normals shows the arrows.
 
 Materials (sidebar, expand the swatch row): a scene library of named materials (colour,
-roughness, metalness, opacity, emissive). Select one, then **Apply to
-Selection**: in Face mode it assigns the selected face(s); Edge/Vertex
-mode assigns the adjacent faces; Object mode sets each selected
-object's default material (groups expand) and clears face overrides.
+roughness, metalness, opacity, emissive) — select one there to edit it.
+Apply from the inspector **Material** dropdown, which shows the
+selection's effective material (Mixed / Default color when applicable)
+and applies the chosen material immediately: in Face mode it assigns
+the selected face(s); Edge/Vertex mode assigns the adjacent faces;
+Object mode sets each selected object's default material (groups
+expand) and clears face overrides. Default color clears back to the
+flat colour. Library instances refuse (transform-only).
 Editing a material updates every assigned face live; deleting one
 falls back to the object default (or the object's flat colour).
 Split/extrude/inset/cleave halves inherit the source face's material, the

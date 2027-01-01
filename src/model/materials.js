@@ -288,10 +288,14 @@ const descendantObjectIds = (scene, id) => {
 // vertices via their adjacent faces. Node selections set each
 // object's default (groups expand to descendant objects) and
 // clear face overrides, so the whole object shows the material.
+// A null materialId clears back to the default colour (face
+// overrides removed; object default removed, flat colour kept).
 // Returns { faces, objects } counts; both zero = nothing applied.
 export const applyMaterialToSelection = (scene, selection, materialId) => {
   ensureSceneMaterials(scene);
-  if (!scene.materials[materialId]) return { faces: 0, objects: 0 };
+  if (materialId !== null && !scene.materials[materialId]) {
+    return { faces: 0, objects: 0 };
+  }
   const elements = selection?.elements ?? [];
   if (elements.length) {
     let faces = 0;
@@ -315,7 +319,7 @@ export const applyMaterialToSelection = (scene, selection, materialId) => {
   for (const id of objectIds) {
     const node = scene.nodes[id];
     node.materialId = materialId;
-    node.color = scene.materials[materialId].color;
+    if (materialId) node.color = scene.materials[materialId].color;
     node.mesh.faceMaterials = node.mesh.faces.map(() => null);
     objects += 1;
   }

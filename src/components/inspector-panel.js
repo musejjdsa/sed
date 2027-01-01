@@ -49,7 +49,7 @@ export class InspectorPanel extends HTMLElement {
   set store(store) {
     this._store = store;
     store.addEventListener('change', ({ detail }) => {
-      if (!['scene', 'selection', 'pivot', 'units'].includes(detail.kind)) return;
+      if (!['scene', 'selection', 'pivot', 'units', 'materials'].includes(detail.kind)) return;
       // Don't clobber a value the user is typing or a slider being
       // dragged (opacity streams transient scene changes). The focused
       // element is the control host (its field lives in shadow DOM).
@@ -338,19 +338,52 @@ export class InspectorPanel extends HTMLElement {
         });
       });
     };
-    // Current material of the selection (Materials panel applies):
-    // one name, or Mixed when faces/objects disagree.
-    const materialLine = () => {
+    // Material dropdown: shows the selection's effective material
+    // (Mixed when faces/objects disagree, Default color when none)
+    // and applies the chosen material immediately — objects/groups
+    // set the default + clear overrides, faces/edges/vertices
+    // assign face overrides (store.applyMaterial). Library
+    // instances are transform-only, so a selection containing one
+    // gets a disabled dropdown.
+    const materialField = () => {
       const ids = selectionMaterialIds(scene, selection);
       if (!ids.length) return '';
-      if (ids.length > 1) {
-        return '<p class="hint">Material: Mixed</p>';
-      }
-      const material = ids[0] ? scene.materials?.[ids[0]] : null;
-      if (!material) return '<p class="hint">Material: Default color</p>';
-      return `<p class="hint material-readout">
-        <span class="swatch" style="background:${escapeHtml(material.color)}"></span>
-        Material: ${escapeHtml(material.name)}</p>`;
+      const mixed = ids.length > 1;
+      const current = mixed ? '__mixed' : (ids[0] ?? '');
+      const libraryLocked = store.selectionLibraryInstanceIds().length > 0;
+      const options = [
+        ...(mixed
+          ? ['<sed-option value="__mixed" disabled>Mixed</sed-option>']
+          : []),
+        '<sed-option value="">Default color</sed-option>',
+        ...Object.values(scene.materials ?? {}).map((material) => (
+          `<sed-option value="${escapeHtml(material.id)}">`
+          + `${escapeHtml(material.name)}</sed-option>`
+        )),
+      ].join('');
+      return `
+      <label class="field">
+        <span>Material</span>
+        <sed-select data-material-select data-focus-key="material-select"
+          aria-label="Material" value="${escapeHtml(current)}"
+          ${libraryLocked ? 'disabled' : ''}
+          title="Choosing a material applies it to the selection">
+          ${options}
+        </sed-select>
+      </label>
+      ${libraryLocked
+        ? '<p class="hint">Library items are transform-only — '
+          + 'open the item JSON to change its material.</p>'
+        : '<p class="hint">Applies to the selection immediately. '
+          + 'Edit materials in the Materials section below.</p>'}`;
+    };
+    const bindMaterial = () => {
+      this.querySelector('[data-material-select]')
+        ?.addEventListener('change', (event) => {
+          store.applyMaterial(event.target.value || null);
+          event.target.blur();
+          this.render();
+        });
     };
     // Custom pivot: rotate/scale centre override. XYZ are world
     // lengths in the current unit system; editing enables it.
@@ -446,7 +479,7 @@ export class InspectorPanel extends HTMLElement {
           ${moveButtons}`)}
         ${section('dimensions', 'Dimensions', dimensionFields())}
         ${section('area', 'Area', areaField())}
-        ${section('material', 'Material', materialLine())}
+        ${section('material', 'Material', materialField())}
         ${section('pivot', 'Pivot', pivotFields())}`;
       bindCentroidPosition();
       bindDimensions();
@@ -454,7 +487,8 @@ export class InspectorPanel extends HTMLElement {
       bindRotation();
       bindPivot();
       bindMoveButtons();
-      bindSections();
+      bindMaterial();
+    bindSections();
       restoreFocus();
       return;
     }
@@ -481,7 +515,7 @@ export class InspectorPanel extends HTMLElement {
         ${section('dimensions', 'Dimensions',
           hasMesh ? dimensionFields() : '')}
         ${section('area', 'Area', hasMesh ? areaField() : '')}
-        ${section('material', 'Material', materialLine())}
+        ${section('material', 'Material', materialField())}
         ${section('actions', 'Actions', unionButton + cleanupButton)}
         ${section('pivot', 'Pivot', pivotFields())}` : `
         <p class="hint">Nothing selected.</p>
@@ -496,7 +530,8 @@ export class InspectorPanel extends HTMLElement {
         bindRotation();
         bindMoveButtons();
       }
-      bindSections();
+      bindMaterial();
+    bindSections();
       restoreFocus();
       return;
     }
@@ -753,7 +788,7 @@ export class InspectorPanel extends HTMLElement {
         node.kind === 'reference' || node.kind === 'figure' ? '' : areaField())}
       ${section('material', 'Material',
         node.kind === 'reference' || node.kind === 'figure'
-          || node.library ? '' : materialLine())}
+          || node.library ? '' : materialField())}
       ${section('visibility', 'Visibility', visibilityField)}
       ${section('segments', 'Segments', primitiveField)}
       ${section('reference', 'Reference', referenceField)}
@@ -862,6 +897,7 @@ export class InspectorPanel extends HTMLElement {
     bindRotation();
     bindPivot();
     bindMoveButtons();
+    bindMaterial();
     bindSections();
     this.querySelector('[data-figure-height]')
       ?.addEventListener('change', (event) => {

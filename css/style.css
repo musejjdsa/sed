@@ -1851,13 +1851,6 @@ inspector-panel fieldset sed-file-button {
   }
 }
 
-.material-readout {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 10px;
-}
-
 /* Reference crop preview (inspector): image + draggable rectangle. */
 .crop-preview {
   position: relative;
