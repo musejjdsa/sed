@@ -2,7 +2,10 @@
 //
 // A scene carries `materials: { [id]: material }` and
 // `nextMaterialId`. A material is plain JSON:
-//   { id, name, color, roughness, metalness, opacity, emissive }
+//   { id, name, color, roughness, metalness, opacity, emissive,
+//     texture }  (texture: { image, name, size, aspect } | null —
+//     image + default tile size only; the offset/scale/rotation
+//     transform is per face, see textures.js)
 // Object nodes carry `materialId` (their default material, or null
 // for the legacy flat `color` fallback) and each mesh carries a
 // parallel `faceMaterials` array: a material id per face, or null
@@ -18,6 +21,9 @@
 // deletion and old readers still see a sensible colour).
 
 import { nextDuplicateName } from './naming.js';
+import {
+  cloneFaceTexture, normalizeFaceTextures, normalizeMaterialTexture,
+} from './textures.js';
 
 export const MATERIAL_DEFAULTS = {
   color: '#b8c4d8',
@@ -25,6 +31,7 @@ export const MATERIAL_DEFAULTS = {
   metalness: 0.05,
   opacity: 1,
   emissive: '#000000',
+  texture: null,
 };
 
 const clamp01 = (value, fallback) => (Number.isFinite(value)
@@ -51,6 +58,9 @@ export const normalizeMaterial = (raw, id) => ({
   metalness: clamp01(raw?.metalness, MATERIAL_DEFAULTS.metalness),
   opacity: clamp01(raw?.opacity, MATERIAL_DEFAULTS.opacity),
   emissive: normalizeColor(raw?.emissive) ?? MATERIAL_DEFAULTS.emissive,
+  // Only embedded data:image URLs survive (textures.js) — an
+  // imported scene can never point the renderer at a remote URL.
+  texture: normalizeMaterialTexture(raw?.texture),
 });
 
 // Parallel face-material array for a mesh: same length as faces,
@@ -85,6 +95,7 @@ export const ensureMaterialForColor = (scene, color) => {
     && material.metalness === MATERIAL_DEFAULTS.metalness
     && material.opacity === 1
     && material.emissive === MATERIAL_DEFAULTS.emissive
+    && !material.texture
   ));
   if (existing) return existing.id;
   const id = allocMaterialId(scene);
@@ -163,6 +174,7 @@ export const ensureSceneMaterials = (scene) => {
     if (node.mesh) {
       node.mesh.faceMaterials = normalizeFaceMaterials(node.mesh)
         .map((id) => (id && scene.materials[id] ? id : null));
+      node.mesh.faceTextures = normalizeFaceTextures(node.mesh);
     }
   }
   return scene;
@@ -354,4 +366,185 @@ export const selectionMaterialIds = (scene, selection) => {
     if (!node.mesh.faces.length) ids.add(node.materialId ?? null);
   }
   return [...ids];
+};
+
+// --- Texture copy/paste + per-face transform editing ---------------------------
+//
+// Mode-aware (settled design): Object mode copies whole objects
+// (default material + every face override + every per-face
+// texture transform); Face mode copies the selected faces;
+// Edge/Vertex mode copies their adjacent faces. Paste mirrors
+// the clipboard kind onto the current selection the same way,
+// so a face texture can land on a face of a different object —
+// world-space planar UVs (textures.js) make the neighbour line
+// up. The clipboard carries material snapshots, so pasting after
+// the source material was deleted (or into another scene) still
+// works: a missing material is recreated, an identical one
+// reused, a same-id-but-different one duplicated under a new id.
+
+const selectionFaceRefs = (scene, selection) => {
+  const refs = [];
+  const seen = new Set();
+  for (const element of selection?.elements ?? []) {
+    const node = scene.nodes[element.nodeId];
+    if (node?.kind !== 'object') continue;
+    for (const faceIndex of adjacentFaceIndices(node.mesh, element)) {
+      const key = `${element.nodeId}:${faceIndex}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      refs.push({ nodeId: element.nodeId, faceIndex });
+    }
+  }
+  return refs;
+};
+
+const selectionObjectIds = (scene, selection) => [...new Set(
+  (selection?.nodes ?? []).flatMap((id) => descendantObjectIds(scene, id)),
+)];
+
+const materialSnapshots = (scene, materialIds) => Object.fromEntries(
+  [...new Set(materialIds.filter(Boolean))]
+    .filter((id) => scene.materials[id])
+    .map((id) => [id, normalizeMaterial(scene.materials[id], id)]),
+);
+
+export const captureTextureClipboard = (scene, selection, mode) => {
+  ensureSceneMaterials(scene);
+  if (mode !== 'object' && (selection?.elements ?? []).length) {
+    const faces = selectionFaceRefs(scene, selection).map(
+      ({ nodeId, faceIndex }) => {
+        const node = scene.nodes[nodeId];
+        return {
+          materialId: faceMaterialId(scene, node, faceIndex),
+          transform: cloneFaceTexture(node.mesh.faceTextures?.[faceIndex]),
+        };
+      },
+    );
+    if (!faces.length) return null;
+    return {
+      kind: 'faces',
+      faces,
+      materials: materialSnapshots(
+        scene, faces.map((face) => face.materialId),
+      ),
+    };
+  }
+  const objects = selectionObjectIds(scene, selection).map((id) => {
+    const node = scene.nodes[id];
+    return {
+      materialId: node.materialId ?? null,
+      faceMaterials: normalizeFaceMaterials(node.mesh),
+      faceTextures: normalizeFaceTextures(node.mesh),
+    };
+  });
+  if (!objects.length) return null;
+  return {
+    kind: 'objects',
+    objects,
+    materials: materialSnapshots(scene, objects.flatMap((object) => [
+      object.materialId, ...object.faceMaterials,
+    ])),
+  };
+};
+
+const sameMaterialSnapshot = (a, b) => a.name === b.name
+  && a.color === b.color && a.roughness === b.roughness
+  && a.metalness === b.metalness && a.opacity === b.opacity
+  && a.emissive === b.emissive
+  && JSON.stringify(a.texture ?? null) === JSON.stringify(b.texture ?? null);
+
+// Clipboard material id -> scene material id, recreating any
+// material the scene no longer has (snapshot in the clipboard).
+const clipboardMaterialMap = (scene, clipboard) => {
+  const map = new Map();
+  for (const [id, snapshot] of Object.entries(clipboard?.materials ?? {})) {
+    const wanted = normalizeMaterial(snapshot, id);
+    const existing = scene.materials[id];
+    if (existing && sameMaterialSnapshot(existing, wanted)) {
+      map.set(id, id);
+      continue;
+    }
+    const identical = Object.values(scene.materials)
+      .find((material) => sameMaterialSnapshot(material, wanted));
+    if (identical) {
+      map.set(id, identical.id);
+      continue;
+    }
+    const created = createMaterial(scene, wanted);
+    map.set(id, created);
+  }
+  return map;
+};
+
+// Paste a texture clipboard onto the selection. One copied
+// face/object pastes onto every target; several zip in order
+// (extra targets keep their texture). Returns { faces, objects }
+// counts; both zero = nothing pasted.
+export const pasteTextureClipboard = (scene, selection, mode, clipboard) => {
+  ensureSceneMaterials(scene);
+  if (!clipboard) return { faces: 0, objects: 0 };
+  const materialMap = clipboardMaterialMap(scene, clipboard);
+  const remap = (id) => (id ? materialMap.get(id) ?? null : null);
+  if (clipboard.kind === 'faces') {
+    const targets = selectionFaceRefs(scene, selection);
+    let faces = 0;
+    targets.forEach(({ nodeId, faceIndex }, index) => {
+      const source = clipboard.faces.length === 1
+        ? clipboard.faces[0] : clipboard.faces[index];
+      if (!source) return;
+      const node = scene.nodes[nodeId];
+      node.mesh.faceTextures = normalizeFaceTextures(node.mesh);
+      node.mesh.faceMaterials[faceIndex] = remap(source.materialId);
+      node.mesh.faceTextures[faceIndex] = cloneFaceTexture(source.transform);
+      faces += 1;
+    });
+    return { faces, objects: 0 };
+  }
+  const targets = selectionObjectIds(scene, selection);
+  let objects = 0;
+  targets.forEach((id, index) => {
+    const source = clipboard.objects.length === 1
+      ? clipboard.objects[0] : clipboard.objects[index];
+    if (!source) return;
+    const node = scene.nodes[id];
+    node.materialId = remap(source.materialId);
+    if (node.materialId) node.color = scene.materials[node.materialId].color;
+    node.mesh.faceMaterials = node.mesh.faces.map(
+      (_, faceIndex) => remap(source.faceMaterials[faceIndex] ?? null),
+    );
+    node.mesh.faceTextures = node.mesh.faces.map(
+      (_, faceIndex) => cloneFaceTexture(source.faceTextures[faceIndex]),
+    );
+    objects += 1;
+  });
+  return { faces: 0, objects };
+};
+
+// Distinct per-face texture transforms across the element
+// selection (inspector readout): entries are transforms or null
+// (identity). Empty when no faces are selected.
+export const selectionFaceTextures = (scene, selection) => {
+  ensureSceneMaterials(scene);
+  const seen = new Map();
+  for (const { nodeId, faceIndex } of selectionFaceRefs(scene, selection)) {
+    const transform = cloneFaceTexture(
+      scene.nodes[nodeId].mesh.faceTextures?.[faceIndex],
+    );
+    seen.set(JSON.stringify(transform), transform);
+  }
+  return [...seen.values()];
+};
+
+// Set the texture transform on every selected face (edge/vertex
+// via adjacent faces). Returns how many faces were set.
+export const setSelectionFaceTexture = (scene, selection, transform) => {
+  ensureSceneMaterials(scene);
+  let faces = 0;
+  for (const { nodeId, faceIndex } of selectionFaceRefs(scene, selection)) {
+    const node = scene.nodes[nodeId];
+    node.mesh.faceTextures = normalizeFaceTextures(node.mesh);
+    node.mesh.faceTextures[faceIndex] = cloneFaceTexture(transform);
+    faces += 1;
+  }
+  return faces;
 };

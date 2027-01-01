@@ -77,6 +77,9 @@ import {
   effectiveVisibility, normalizeNodeVisibility, normalizeVisibility,
 } from './visibility.js';
 import { nextDuplicateName } from './naming.js';
+import {
+  cloneFaceTexture, faceTexturesEqual, normalizeFaceTextures,
+} from './textures.js';
 import { planWallIn } from './wall-in.js';
 import {
   FIGURE_DEFAULT_HEIGHTS, figureVariant, figureWidth, normalizeFigure,
@@ -489,6 +492,13 @@ export const regeneratePrimitive = (scene, id, patch) => {
   if (overrides.size === 1) {
     const [only] = overrides;
     mesh.faceMaterials = mesh.faces.map(() => only);
+  }
+  const transforms = normalizeFaceTextures(node.mesh);
+  if (transforms.length
+    && transforms.every((t) => faceTexturesEqual(t, transforms[0]))) {
+    mesh.faceTextures = mesh.faces.map(
+      () => cloneFaceTexture(transforms[0]),
+    );
   }
   node.mesh = mesh;
   node.primitive = next;
@@ -2438,6 +2448,7 @@ export const meshInWorld = (scene, id) => {
     faceMaterials: node.mesh.faces.map(
       (_, index) => node.mesh.faceMaterials?.[index] ?? null,
     ),
+    faceTextures: normalizeFaceTextures(node.mesh),
   };
 };
 
@@ -2517,6 +2528,9 @@ const splitSolidShells = (mesh) => {
       faces,
       faceMaterials: faceIndices.map(
         (index) => mesh.faceMaterials?.[index] ?? null,
+      ),
+      faceTextures: faceIndices.map(
+        (index) => cloneFaceTexture(mesh.faceTextures?.[index]),
       ),
     });
   }
@@ -2662,6 +2676,7 @@ const bakeMasksInto = (scene, modifierIds, targetId, mode = 'mask') => {
         vertices: welded.vertices.map((v) => transformPoint(inverse, v)),
         faces: welded.faces,
         faceMaterials: welded.faceMaterials,
+        faceTextures: normalizeFaceTextures(welded),
       };
       // Rigid transforms preserve winding; flip defensively so a
       // closed baked solid always winds outward.
@@ -2890,6 +2905,7 @@ export const mergeAndWeld = (scene, ids, epsilon = WELD_EPSILON) => {
   const vertices = [];
   const faces = [];
   const faceMaterials = [];
+  const faceTextures = [];
   for (const id of objectIds) {
     const node = scene.nodes[id];
     const toKeepLocal = id === keepId
@@ -2907,9 +2923,12 @@ export const mergeAndWeld = (scene, ids, epsilon = WELD_EPSILON) => {
       faceMaterials.push(id === keepId
         ? override
         : (override ?? node.materialId ?? null));
+      faceTextures.push(cloneFaceTexture(node.mesh.faceTextures?.[index]));
     });
   }
-  const welded = weldMesh({ vertices, faces, faceMaterials }, epsilon);
+  const welded = weldMesh(
+    { vertices, faces, faceMaterials, faceTextures }, epsilon,
+  );
   const changed = otherIds.length > 0
     || welded.weldedVertices > 0
     || welded.removedFaces > 0
@@ -3268,6 +3287,9 @@ export const unionObjects = (scene, ids) => {
               ? override
               : (override ?? node.materialId ?? null);
           }),
+          faceTextures: component.faceIndices.map(
+            (index) => cloneFaceTexture(world.faceTextures?.[index]),
+          ),
         },
       });
     }
@@ -3321,6 +3343,7 @@ export const unionObjects = (scene, ids) => {
     vertices: welded.vertices.map((v) => transformPoint(inverse, v)),
     faces: welded.faces,
     faceMaterials: welded.faceMaterials,
+    faceTextures: normalizeFaceTextures(welded),
   };
   if (signedVolume(mesh) < -1e-9) {
     mesh.faces = mesh.faces.map((face) => [...face].reverse());
@@ -3638,6 +3661,7 @@ export const cleaveObjects = (scene, ids, plane) => {
           vertices: welded.vertices.map((v) => transformPoint(inverse, v)),
           faces: welded.faces,
           faceMaterials: welded.faceMaterials,
+          faceTextures: normalizeFaceTextures(welded),
         };
         if (signedVolume(mesh) < -1e-9) {
           mesh.faces = mesh.faces.map((face) => [...face].reverse());
@@ -3784,6 +3808,7 @@ const roundedMesh = (mesh) => {
         faceMaterials: mesh.faces.map(
           (_, index) => mesh.faceMaterials?.[index] ?? null,
         ),
+        faceTextures: normalizeFaceTextures(mesh),
       };
     }
     seen.set(key, i);
@@ -3798,6 +3823,7 @@ const roundedMesh = (mesh) => {
         faceMaterials: mesh.faces.map(
           (_, index) => mesh.faceMaterials?.[index] ?? null,
         ),
+        faceTextures: normalizeFaceTextures(mesh),
       };
     }
   }
@@ -3807,6 +3833,15 @@ const roundedMesh = (mesh) => {
     faceMaterials: mesh.faces.map(
       (_, index) => mesh.faceMaterials?.[index] ?? null,
     ),
+    faceTextures: normalizeFaceTextures(mesh).map((transform) => (
+      transform
+        ? {
+          offset: transform.offset.map(roundSerialized),
+          scale: transform.scale.map(roundSerialized),
+          rotation: roundSerialized(transform.rotation),
+        }
+        : null
+    )),
   };
 };
 
@@ -3878,6 +3913,13 @@ export const serializeScene = (scene) => {
           roughness: roundSerialized(normalized.roughness),
           metalness: roundSerialized(normalized.metalness),
           opacity: roundSerialized(normalized.opacity),
+          texture: normalized.texture
+            ? {
+              ...normalized.texture,
+              size: roundSerialized(normalized.texture.size),
+              // aspect stays exact, like reference planes.
+            }
+            : null,
         }];
       }),
     ),
@@ -4146,18 +4188,24 @@ const normalizeHierarchy = (scene) => {
       const vertices = Array.isArray(node.mesh?.vertices)
         ? node.mesh.vertices.map((v) => vec3From(v))
         : [];
-      const faces = Array.isArray(node.mesh?.faces)
-        ? node.mesh.faces.filter((face) => Array.isArray(face)
+      const rawFaces = Array.isArray(node.mesh?.faces)
+        ? node.mesh.faces : [];
+      const keptIndices = rawFaces
+        .map((face, index) => ({ face, index }))
+        .filter(({ face }) => Array.isArray(face)
           && face.length >= 3
           && face.every((index) => Number.isInteger(index)
             && index >= 0 && index < vertices.length))
-          .map((face) => [...face])
-        : [];
+        .map(({ index }) => index);
+      const faces = keptIndices.map((index) => [...rawFaces[index]]);
       node.mesh = {
         vertices,
         faces,
-        faceMaterials: faces.map(
-          (_, index) => node.mesh?.faceMaterials?.[index] ?? null,
+        faceMaterials: keptIndices.map(
+          (index) => node.mesh?.faceMaterials?.[index] ?? null,
+        ),
+        faceTextures: keptIndices.map(
+          (index) => cloneFaceTexture(node.mesh?.faceTextures?.[index]),
         ),
       };
     }

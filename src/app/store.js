@@ -65,8 +65,10 @@ import {
   insetFaces, maxInsetAmount, extrudeFaces, createFace, joinFaces,
 } from '../model/operations.js';
 import {
-  applyMaterialToSelection, createMaterial, deleteMaterial,
-  duplicateMaterial, ensureSceneMaterials, updateMaterial,
+  applyMaterialToSelection, captureTextureClipboard, createMaterial,
+  deleteMaterial, duplicateMaterial, ensureSceneMaterials,
+  pasteTextureClipboard, selectionFaceTextures,
+  setSelectionFaceTexture, updateMaterial,
 } from '../model/materials.js';
 import { faceCenter, faceNormal } from '../model/mesh-data.js';
 import {
@@ -243,6 +245,9 @@ export class Store extends EventTarget {
     // material the Materials panel edits / Apply assigns.
     ensureSceneMaterials(this.scene);
     this.selectedMaterialId = Object.keys(this.scene.materials)[0] ?? null;
+    // Texture copy/paste clipboard (materials.js): material +
+    // per-face transform, mode-aware. Editor state, not serialized.
+    this.textureClipboard = null;
     // Set by modeler-app: () => ({ view, viewHeight, viewWidth,
     // aspect, center, u/v or camera basis }) for the active pane,
     // so a new reference plane can face that view, fitted to 90% of
@@ -4167,6 +4172,107 @@ export class Store extends EventTarget {
       : `Applied ${name} to ${result.faces} `
         + `face${result.faces === 1 ? '' : 's'}`);
     return result;
+  }
+
+  // --- texture copy/paste + per-face transform --------------------------------
+  // Ctrl+Shift+C / Ctrl+Shift+V (controller.js) and Edit menu.
+  // Object mode copies whole objects; Face mode the selected
+  // faces; Edge/Vertex their adjacent faces. Paste mirrors that
+  // onto the selection (materials.js capture/pasteTextureClipboard).
+
+  canCopyTexture() {
+    return this.mode === 'object'
+      ? this.selection.nodes.length > 0
+      : this.selection.elements.length > 0;
+  }
+
+  canPasteTexture() {
+    return Boolean(this.textureClipboard) && this.canCopyTexture();
+  }
+
+  copyTexture() {
+    const clipboard = captureTextureClipboard(
+      this.scene, this.selection, this.mode,
+    );
+    if (!clipboard) {
+      this.setStatus(this.mode === 'object'
+        ? 'Select an object first, then Copy Texture'
+        : 'Select a face first, then Copy Texture');
+      this.recordDiagnostic('Copy texture', 'refused', 'nothing selected');
+      return null;
+    }
+    this.textureClipboard = clipboard;
+    const count = clipboard.kind === 'faces'
+      ? clipboard.faces.length : clipboard.objects.length;
+    const noun = clipboard.kind === 'faces' ? 'face' : 'object';
+    this.setStatus(`Copied texture from ${count} ${noun}`
+      + `${count === 1 ? '' : 's'} — Ctrl+Shift+V pastes it`);
+    this.recordDiagnostic('Copy texture', 'success',
+      `${count} ${noun}(s), mode ${this.mode}`);
+    this.emit('selection');
+    return clipboard;
+  }
+
+  pasteTexture() {
+    if (!this.textureClipboard) {
+      this.setStatus('Copy a texture first (Ctrl+Shift+C)');
+      this.recordDiagnostic('Paste texture', 'refused', 'clipboard empty');
+      return null;
+    }
+    if (this.refuseLibraryEdit('Paste texture')) return null;
+    const before = serializeScene(this.scene);
+    const result = pasteTextureClipboard(
+      this.scene, this.selection, this.mode, this.textureClipboard,
+    );
+    if (!result.faces && !result.objects) {
+      this.setStatus(this.textureClipboard.kind === 'faces'
+        ? 'Select a face first, then Paste Texture'
+        : 'Select an object first, then Paste Texture');
+      this.recordDiagnostic('Paste texture', 'refused', 'no target selected');
+      return result;
+    }
+    if (serializeScene(this.scene) === before) {
+      this.setStatus('Texture already matches');
+      return result;
+    }
+    this.commitSnapshot(before);
+    this.emit('materials');
+    const count = result.faces || result.objects;
+    const noun = result.faces ? 'face' : 'object';
+    this.setStatus(`Pasted texture onto ${count} ${noun}`
+      + `${count === 1 ? '' : 's'}`);
+    this.recordDiagnostic('Paste texture', 'success',
+      `${count} ${noun}(s), mode ${this.mode}`);
+    return result;
+  }
+
+  // Distinct texture transforms on the selected faces (inspector
+  // Texture section readout; [] outside element selection).
+  selectedFaceTextures() {
+    return selectionFaceTextures(this.scene, this.selection);
+  }
+
+  // Inspector Texture fields: set offset/scale/rotation on every
+  // selected face as one undo step. Identity clears to null.
+  setFaceTexture(transform) {
+    if (this.refuseLibraryEdit('Texture transform')) return null;
+    const before = serializeScene(this.scene);
+    const faces = setSelectionFaceTexture(
+      this.scene, this.selection, transform,
+    );
+    if (!faces) {
+      this.setStatus('Select a face first');
+      return null;
+    }
+    if (serializeScene(this.scene) === before) return faces;
+    this.commitSnapshot(before);
+    this.setStatus(`Texture transform set on ${faces} face`
+      + `${faces === 1 ? '' : 's'}`);
+    this.recordDiagnostic('Texture transform', 'success',
+      `${faces} face(s): offset ${transform?.offset ?? [0, 0]}, `
+      + `scale ${transform?.scale ?? [1, 1]}, `
+      + `rotation ${transform?.rotation ?? 0}°`);
+    return faces;
   }
 
   // --- reference image planes ---------------------------------------------------

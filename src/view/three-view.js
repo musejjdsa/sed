@@ -64,6 +64,9 @@ import { nearestEdgePoint2D } from '../model/cleave.js';
 import { elementKey } from '../app/store.js';
 import { faceMaterial } from '../model/materials.js';
 import {
+  faceTextureUV, normalizeFaceTextures,
+} from '../model/textures.js';
+import {
   ACCENT, INTERSECTION_TINT, MASK_TINT, RENDER_ORDER,
   edgeOnHoverStyle, elementStyle,
   elementVisualState, objectEdgeColor, objectHoverStyle,
@@ -85,8 +88,14 @@ const toVector3 = ([x, y, z]) => new THREE.Vector3(x, y, z);
 // maps each rendered triangle back to its model face index for
 // picking; userData.materialIds is the group order (null = legacy
 // flat-colour fallback).
-const buildFaceGeometry = (scene, node) => {
+// UVs are world-space planar projections (textures.js): the
+// caller passes the node's world matrix, each face's world
+// normal picks the projection plane, and the per-face transform
+// (mesh.faceTextures) scales/rotates/offsets. Neighbouring
+// coplanar faces share one continuous texture space.
+const buildFaceGeometry = (scene, node, matrix) => {
   const mesh = node.mesh;
+  const faceTextures = normalizeFaceTextures(mesh);
   const byMaterial = new Map();
   mesh.faces.forEach((face, faceIndex) => {
     const materialId = faceMaterial(scene, node, faceIndex)?.id ?? null;
@@ -94,16 +103,28 @@ const buildFaceGeometry = (scene, node) => {
     byMaterial.get(materialId).push(faceIndex);
   });
   const positions = [];
+  const uvs = [];
   const triangleFaceIds = [];
   const materialIds = [];
   const groups = [];
   for (const [materialId, faceIndices] of byMaterial) {
     const start = triangleFaceIds.length * 3;
+    const texture = materialId
+      ? scene.materials[materialId]?.texture ?? null : null;
     for (const faceIndex of faceIndices) {
       const face = mesh.faces[faceIndex];
+      const worldNormal = transformDirection(
+        matrix, faceNormal(mesh, faceIndex),
+      );
+      const normalLength = Math.hypot(...worldNormal) || 1;
+      const unitNormal = worldNormal.map((c) => c / normalLength);
       for (const triangle of triangulateFace(mesh, face)) {
         for (const vi of triangle) {
           positions.push(...mesh.vertices[vi]);
+          uvs.push(...faceTextureUV(
+            transformPoint(matrix, mesh.vertices[vi]),
+            unitNormal, texture, faceTextures[faceIndex],
+          ));
         }
         triangleFaceIds.push(faceIndex);
       }
@@ -117,6 +138,7 @@ const buildFaceGeometry = (scene, node) => {
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.computeVertexNormals();
   for (const group of groups) {
     if (group.count) geometry.addGroup(group.start, group.count, group.materialIndex);
@@ -363,12 +385,17 @@ export class ThreeView {
       const material = materialId
         ? this.store.scene.materials[materialId] : null;
       const color = material?.color ?? node.color;
+      // A textured material shows its image (white base so the
+      // image is untinted; selection/ghost tints still multiply).
+      const map = material?.texture?.image
+        ? this.textureFor(material.texture.image) : null;
       if (this.renderMode === 'solids') {
-        const fill = new THREE.Color(color);
+        const fill = new THREE.Color(map ? '#ffffff' : color);
         if (ghost) fill.lerp(new THREE.Color(ghostTint), 0.45);
-        if (selected) fill.lerp(new THREE.Color('#ffffff'), 0.22);
+        if (selected && !map) fill.lerp(new THREE.Color('#ffffff'), 0.22);
         const opacity = ghost ? 0.38 : (material?.opacity ?? 1);
         return new THREE.MeshBasicMaterial({
+          map,
           color: fill,
           transparent: ghost || opacity < 1,
           opacity,
@@ -389,7 +416,8 @@ export class ThreeView {
         emissive.add(new THREE.Color(color).multiplyScalar(0.25));
       }
       return new THREE.MeshStandardMaterial({
-        color,
+        map,
+        color: map ? '#ffffff' : color,
         roughness: material?.roughness ?? 0.65,
         metalness: material?.metalness ?? 0.05,
         opacity,
@@ -555,6 +583,10 @@ export class ThreeView {
     return {
       vertices: node.mesh.vertices.map((v) => transformPoint(matrix, v)),
       faces: node.mesh.faces,
+      faceMaterials: node.mesh.faces.map(
+        (_, index) => node.mesh.faceMaterials?.[index] ?? null,
+      ),
+      faceTextures: normalizeFaceTextures(node.mesh),
     };
   }
 
@@ -595,15 +627,23 @@ export class ThreeView {
     }
     const positions = [];
     const normals = [];
+    const uvs = [];
     const triangleFaceIds = [];
     const materialIds = [];
     const geometry = new THREE.BufferGeometry();
     for (const [materialId, triangles] of byMaterial) {
       const start = triangleFaceIds.length * 3;
+      const texture = materialId
+        ? this.store.scene.materials[materialId]?.texture ?? null : null;
       for (const triangle of triangles) {
         for (const point of triangle.points) {
           positions.push(...point);
           normals.push(...triangle.normal);
+          // Boolean result is already world-space; the source
+          // face's transform rides the CSG triangles (csg.js).
+          uvs.push(...faceTextureUV(
+            point, triangle.normal, texture, triangle.faceTexture,
+          ));
         }
         triangleFaceIds.push(triangle.faceIndex);
       }
@@ -614,6 +654,7 @@ export class ThreeView {
     }
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geometry.userData.triangleFaceIds = triangleFaceIds;
     geometry.userData.materialIds = materialIds;
     const mesh = new THREE.Mesh(
@@ -713,6 +754,11 @@ export class ThreeView {
     if (!texture) {
       texture = new THREE.TextureLoader().load(image, () => this.requestRender());
       texture.colorSpace = THREE.SRGBColorSpace;
+      // Face textures tile (world-space UVs run past 0..1);
+      // reference planes sample inside 0..1, so repeat is safe
+      // for both users of the cache.
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.RepeatWrapping;
       texture.anisotropy = 4;
       this.textureCache.set(image, texture);
     }
@@ -990,9 +1036,14 @@ export class ThreeView {
     this.figureViews.clear();
     // Dispose cached textures no longer referenced by the scene
     // (plane deleted / image replaced / scene imported).
-    const liveImages = new Set(Object.values(this.store.scene.nodes)
-      .filter((n) => n.kind === 'reference' && n.image)
-      .map((n) => n.image));
+    const liveImages = new Set([
+      ...Object.values(this.store.scene.nodes)
+        .filter((n) => n.kind === 'reference' && n.image)
+        .map((n) => n.image),
+      ...Object.values(this.store.scene.materials ?? {})
+        .filter((material) => material.texture?.image)
+        .map((material) => material.texture.image),
+    ]);
     for (const [image, texture] of this.textureCache) {
       if (!liveImages.has(image)) {
         texture.dispose();
@@ -1071,7 +1122,9 @@ export class ThreeView {
           && !(isolated && !isolated.has(booleanModifierTarget(scene, id)));
         const ghostTint = isIntersection(scene, id)
           ? INTERSECTION_TINT : MASK_TINT;
-        const geometry = buildFaceGeometry(scene, node);
+        const geometry = buildFaceGeometry(
+          scene, node, worldMatrix(scene, id),
+        );
         const materials = this.materialsFor(node, selected, {
           ghost, ghostTint, visibilityGhost,
           materialIds: geometry.userData.materialIds,

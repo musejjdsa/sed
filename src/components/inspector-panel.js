@@ -385,6 +385,108 @@ export class InspectorPanel extends HTMLElement {
           this.render();
         });
     };
+    // Per-face texture transform (textures.js): offset/scale/
+    // rotation for the selected faces (edge/vertex via adjacent
+    // faces). The material carries image + default size; this
+    // transform is the face's own. Mixed transforms show blank
+    // fields; editing one applies it to every selected face.
+    const textureField = () => {
+      const transforms = store.selectedFaceTextures();
+      if (!transforms.length) return '';
+      const libraryLocked = store.selectionLibraryInstanceIds().length > 0;
+      const common = (pick) => {
+        const values = transforms.map(pick);
+        return values.every((value) => value === values[0])
+          ? values[0] : '';
+      };
+      const at = (transform, group, axis) => (
+        transform?.[group]?.[axis] ?? (group === 'scale' ? 1 : 0)
+      );
+      const numField = (label, attr, value, step) => `
+        <label><span>${label}</span>
+          <sed-input type="number" step="${step}" data-texture-${attr}
+            data-focus-key="texture-${attr}"
+            aria-label="Texture ${label}"
+            value="${escapeHtml(String(value))}"
+            ${libraryLocked ? 'disabled' : ''}></sed-input>
+        </label>`;
+      return `
+      <div class="vector-fields">
+        ${numField('Offset U', 'offset-u',
+          common((t) => at(t, 'offset', 0)), '0.05')}
+        ${numField('Offset V', 'offset-v',
+          common((t) => at(t, 'offset', 1)), '0.05')}
+      </div>
+      <div class="vector-fields">
+        ${numField('Scale U', 'scale-u',
+          common((t) => at(t, 'scale', 0)), '0.1')}
+        ${numField('Scale V', 'scale-v',
+          common((t) => at(t, 'scale', 1)), '0.1')}
+      </div>
+      <label class="field">
+        <span>Rotation (degrees)</span>
+        <sed-input type="number" step="5" data-texture-rotation
+          data-focus-key="texture-rotation"
+          aria-label="Texture rotation (degrees)"
+          value="${escapeHtml(String(common((t) => t?.rotation ?? 0)))}"
+          ${libraryLocked ? 'disabled' : ''}></sed-input>
+      </label>
+      <div class="button-grid">
+        <sed-button data-texture-copy
+          title="Copy material + texture transform (Ctrl+Shift+C)">Copy Texture</sed-button>
+        <sed-button data-texture-paste ${store.canPasteTexture() && !libraryLocked ? '' : 'disabled'}
+          title="Paste material + texture transform (Ctrl+Shift+V)">Paste Texture</sed-button>
+        <sed-button data-texture-reset ${libraryLocked ? 'disabled' : ''}
+          title="Back to offset 0, scale 1, rotation 0">Reset Transform</sed-button>
+      </div>
+      <p class="hint">${transforms.length > 1
+        ? 'Mixed transforms — editing a field applies it to all selected faces. '
+        : ''}World-space planar UVs: neighbours stay aligned.</p>`;
+    };
+    const bindTexture = () => {
+      const read = (attr, fallback) => {
+        const value = Number.parseFloat(
+          this.querySelector(`[data-texture-${attr}]`)?.value,
+        );
+        return Number.isFinite(value) ? value : fallback;
+      };
+      const apply = () => {
+        const [first] = store.selectedFaceTextures();
+        store.setFaceTexture({
+          offset: [
+            read('offset-u', first?.offset?.[0] ?? 0),
+            read('offset-v', first?.offset?.[1] ?? 0),
+          ],
+          scale: [
+            read('scale-u', first?.scale?.[0] ?? 1),
+            read('scale-v', first?.scale?.[1] ?? 1),
+          ],
+          rotation: read('rotation', first?.rotation ?? 0),
+        });
+        this.render();
+      };
+      for (const attr of [
+        'offset-u', 'offset-v', 'scale-u', 'scale-v', 'rotation',
+      ]) {
+        this.querySelector(`[data-texture-${attr}]`)
+          ?.addEventListener('change', apply);
+      }
+      this.querySelector('[data-texture-copy]')
+        ?.addEventListener('click', () => {
+          store.copyTexture();
+          this.render();
+        });
+      this.querySelector('[data-texture-paste]')
+        ?.addEventListener('click', () => {
+          store.pasteTexture();
+          this.render();
+        });
+      this.querySelector('[data-texture-reset]')
+        ?.addEventListener('click', () => {
+          store.setFaceTexture(null);
+          this.render();
+        });
+    };
     // Custom pivot: rotate/scale centre override. XYZ are world
     // lengths in the current unit system; editing enables it.
     // Buttons mirror the Model > Pivot submenu.
@@ -480,6 +582,7 @@ export class InspectorPanel extends HTMLElement {
         ${section('dimensions', 'Dimensions', dimensionFields())}
         ${section('area', 'Area', areaField())}
         ${section('material', 'Material', materialField())}
+        ${section('texture', 'Texture', textureField())}
         ${section('pivot', 'Pivot', pivotFields())}`;
       bindCentroidPosition();
       bindDimensions();
@@ -488,6 +591,7 @@ export class InspectorPanel extends HTMLElement {
       bindPivot();
       bindMoveButtons();
       bindMaterial();
+      bindTexture();
     bindSections();
       restoreFocus();
       return;

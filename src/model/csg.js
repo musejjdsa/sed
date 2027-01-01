@@ -15,7 +15,9 @@
 // cavity/intersection surface that came from a modifier volume
 // (picking treats it as object). materialId is the source face's
 // material override (null for modifier surface, which renders/bakes
-// as the target's default material).
+// as the target's default material). faceTexture is the source
+// face's per-face texture transform (textures.js), carried the
+// same way so cut/baked surfaces keep their texture alignment.
 // Rendering recomputes this from the live transforms on every
 // rebuild and never modifies the model meshes; meshFromTriangles
 // below converts a result back into an editable mesh for Bake Mask
@@ -23,6 +25,7 @@
 // becomes permanent.
 
 import { triangulatePolygon } from './mesh-data.js';
+import { cloneFaceTexture } from './textures.js';
 
 const EPSILON = 1e-5;
 const COPLANAR = 0;
@@ -88,17 +91,21 @@ const cleanRing = (vertices) => {
 };
 
 class Polygon {
-  constructor(vertices, faceIndex = -1, materialId = null) {
+  constructor(vertices, faceIndex = -1, materialId = null, faceTexture = null) {
     this.vertices = cleanRing(vertices);
     this.faceIndex = faceIndex;
     this.materialId = materialId;
+    this.faceTexture = cloneFaceTexture(faceTexture);
     this.plane = this.vertices.length >= 3
       ? planeFromPolygon(this.vertices)
       : null;
   }
 
   clone() {
-    const copy = new Polygon(this.vertices.map(clonePoint), this.faceIndex, this.materialId);
+    const copy = new Polygon(
+      this.vertices.map(clonePoint), this.faceIndex,
+      this.materialId, this.faceTexture,
+    );
     copy.plane = this.plane
       ? { normal: [...this.plane.normal], w: this.plane.w }
       : null;
@@ -160,9 +167,13 @@ const splitPolygon = (polygon, plane, coplanarFront, coplanarBack, front, back) 
   // Zero-area slivers (plane null after ring cleaning) carry no
   // surface; dropping them here keeps every later stage — BSP
   // seeding, clipping, triangulation — free of degenerate pieces.
-  const frontPiece = new Polygon(frontVerts, polygon.faceIndex, polygon.materialId);
+  const frontPiece = new Polygon(
+    frontVerts, polygon.faceIndex, polygon.materialId, polygon.faceTexture,
+  );
   if (frontPiece.plane) front.push(frontPiece);
-  const backPiece = new Polygon(backVerts, polygon.faceIndex, polygon.materialId);
+  const backPiece = new Polygon(
+    backVerts, polygon.faceIndex, polygon.materialId, polygon.faceTexture,
+  );
   if (backPiece.plane) back.push(backPiece);
 };
 
@@ -330,6 +341,7 @@ const meshToPolygons = (mesh, faceIndexOf = (i) => i, materialIdOf = null) => {
       faceIndexOf(faceIndex),
       materialIdOf ? materialIdOf(faceIndex)
         : (mesh.faceMaterials?.[faceIndex] ?? null),
+      mesh.faceTextures?.[faceIndex] ?? null,
     );
     if (polygon.plane) polygons.push(polygon);
   });
@@ -455,6 +467,7 @@ export const meshFromTriangles = (triangles, epsilon = 1e-5) => {
   const vertices = [];
   const faces = [];
   const faceMaterials = [];
+  const faceTextures = [];
   const seenFaces = new Set();
   // Spatial hash on epsilon-sized cells; a weld candidate can sit in
   // any of the 27 neighbouring cells, so check them all (rounding
@@ -496,9 +509,17 @@ export const meshFromTriangles = (triangles, epsilon = 1e-5) => {
     seenFaces.add(key);
     faces.push(face);
     faceMaterials.push(triangle?.materialId ?? null);
+    faceTextures.push(cloneFaceTexture(triangle?.faceTexture));
   }
-  const stitched = stitchTJunctions(vertices, faces, faceMaterials);
-  return { vertices, faces: stitched.faces, faceMaterials: stitched.faceMaterials };
+  const stitched = stitchTJunctions(
+    vertices, faces, faceMaterials, faceTextures,
+  );
+  return {
+    vertices,
+    faces: stitched.faces,
+    faceMaterials: stitched.faceMaterials,
+    faceTextures: stitched.faceTextures,
+  };
 };
 
 // BSP splitting leaves T-junctions: a vertex of one triangle lying
@@ -507,8 +528,16 @@ export const meshFromTriangles = (triangles, epsilon = 1e-5) => {
 // passes through an existing vertex into two, repeating until no
 // T-junctions remain (splits can expose new ones). Vertices are
 // bucketed in a uniform grid so each edge only tests nearby points.
-const stitchTJunctions = (vertices, faces, faceMaterials = []) => {
-  if (!vertices.length || !faces.length) return { faces, faceMaterials };
+const stitchTJunctions = (
+  vertices, faces, faceMaterials = [], faceTextures = [],
+) => {
+  if (!vertices.length || !faces.length) {
+    return {
+      faces,
+      faceMaterials,
+      faceTextures: faces.map((_, i) => cloneFaceTexture(faceTextures[i])),
+    };
+  }
   const bounds = bboxOfPoints(vertices);
   const extent = Math.max(...bounds.max.map((c, axis) => c - bounds.min[axis]));
   const cellSize = Math.max(extent / 32, 1e-9);
@@ -536,10 +565,14 @@ const stitchTJunctions = (vertices, faces, faceMaterials = []) => {
   };
   let current = faces;
   let currentMaterials = faces.map((_, i) => faceMaterials[i] ?? null);
+  let currentTextures = faces.map(
+    (_, i) => cloneFaceTexture(faceTextures[i]),
+  );
   for (let pass = 0; pass < 32; pass += 1) {
     let splits = 0;
     const next = [];
     const nextMaterials = [];
+    const nextTextures = [];
     current.forEach((face, faceIndex) => {
       let split = null;
       for (let edge = 0; edge < 3 && !split; edge += 1) {
@@ -564,28 +597,40 @@ const stitchTJunctions = (vertices, faces, faceMaterials = []) => {
       if (split) {
         next.push([split.a, split.v, split.c], [split.v, split.b, split.c]);
         nextMaterials.push(currentMaterials[faceIndex], currentMaterials[faceIndex]);
+        nextTextures.push(
+          cloneFaceTexture(currentTextures[faceIndex]),
+          cloneFaceTexture(currentTextures[faceIndex]),
+        );
         splits += 1;
       } else {
         next.push(face);
         nextMaterials.push(currentMaterials[faceIndex]);
+        nextTextures.push(cloneFaceTexture(currentTextures[faceIndex]));
       }
     });
     current = next;
     currentMaterials = nextMaterials;
+    currentTextures = nextTextures;
     if (!splits) break;
   }
   // Splitting can duplicate a neighbour; drop exact duplicates.
   const seen = new Set();
   const keptFaces = [];
   const keptMaterials = [];
+  const keptTextures = [];
   current.forEach((face, index) => {
     const key = face.join(',');
     if (seen.has(key)) return;
     seen.add(key);
     keptFaces.push(face);
     keptMaterials.push(currentMaterials[index]);
+    keptTextures.push(cloneFaceTexture(currentTextures[index]));
   });
-  return { faces: keptFaces, faceMaterials: keptMaterials };
+  return {
+    faces: keptFaces,
+    faceMaterials: keptMaterials,
+    faceTextures: keptTextures,
+  };
 };
 
 const polygonsToTriangles = (polygons) => {
@@ -611,6 +656,7 @@ const polygonsToTriangles = (polygons) => {
         normal: [...normal],
         faceIndex: polygon.faceIndex,
         materialId: polygon.materialId ?? null,
+        faceTexture: cloneFaceTexture(polygon.faceTexture),
       });
     }
   }

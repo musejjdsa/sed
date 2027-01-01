@@ -2880,6 +2880,18 @@ export class Controller {
       this.hooks.onToggleWalkthrough?.();
       return;
     }
+    // Texture copy/paste: Ctrl+Shift+C/V (plain Ctrl+C/V stay
+    // free for the browser; no other binding uses these).
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 'c') {
+      event.preventDefault();
+      store.copyTexture();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 'v') {
+      event.preventDefault();
+      store.pasteTexture();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && key === 'g') {
       event.preventDefault();
       if (event.shiftKey) store.ungroupSelected();

@@ -26,12 +26,26 @@
 //     right-handed, in metres — glTF's convention. Material
 //     colours convert sRGB hex -> linear factors, as glTF
 //     requires; opacity < 1 becomes alphaMode BLEND.
+//   * Textured materials embed their image (data:image only,
+//     textures.js) as a GLB image + repeat sampler, with
+//     TEXCOORD_0 from the same world-space planar UVs the
+//     editor renders — so a baked/exported surface keeps its
+//     texture alignment. Textured instances do not share a
+//     glTF mesh: world-space UVs differ per placement.
 
 import { triangulateFace } from './mesh-data.js';
 import {
   MATERIAL_DEFAULTS, faceMaterial, normalizeColor, normalizeMaterial,
 } from './materials.js';
 import { effectiveVisibility } from './visibility.js';
+import {
+  faceTextureUV, isTextureImageDataUrl, normalizeFaceTextures,
+} from './textures.js';
+import { faceNormal } from './mesh-data.js';
+import { transformDirection, transformPoint } from './mat4.js';
+// worldMatrix lives in scene-model, which does not import this
+// module, so there is no cycle.
+import { worldMatrix } from './scene-model.js';
 
 const GLB_MAGIC = 0x46546c67; // 'glTF'
 const CHUNK_JSON = 0x4e4f534a; // 'JSON'
@@ -65,6 +79,33 @@ const linearColor = (hex) => {
       ? srgb / 12.92
       : ((srgb + 0.055) / 1.055) ** 2.4;
   });
+};
+
+// Embedded texture image bytes from a data:image URL (the only
+// form normalizeMaterialTexture lets through). Manual base64 so
+// the exporter stays environment-free and unit-testable.
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+export const decodeDataImage = (image) => {
+  if (!isTextureImageDataUrl(image)) return null;
+  const [header, payload] = image.trim().split(',');
+  const mimeType = header.slice(5, header.indexOf(';'));
+  const clean = payload.replace(/=+$/, '');
+  const bytes = new Uint8Array(Math.floor(clean.length * 3 / 4));
+  let buffer = 0;
+  let bits = 0;
+  let at = 0;
+  for (const char of clean) {
+    const value = BASE64.indexOf(char);
+    if (value < 0) return null;
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes[at] = (buffer >> bits) & 0xff;
+      at += 1;
+    }
+  }
+  return { mimeType, bytes: bytes.subarray(0, at) };
 };
 
 // XYZ Euler degrees (R = Rx * Ry * Rz, matching mat4.compose)
@@ -120,15 +161,23 @@ const buildPrimitives = (scene, node, materialIndexFor) => {
     const material = faceMaterial(scene, node, faceIndex);
     const key = material ? `material:${material.id}` : 'legacy';
     if (!byMaterial.has(key)) byMaterial.set(key, { material, faces: [] });
-    byMaterial.get(key).faces.push(face);
+    byMaterial.get(key).faces.push({ face, faceIndex });
   });
+  const matrix = worldMatrix(scene, node.id);
+  const faceTextures = normalizeFaceTextures(mesh);
 
   const primitives = [];
   let triangles = 0;
   for (const { material, faces } of byMaterial.values()) {
     const positions = [];
     const normals = [];
-    for (const face of faces) {
+    const uvs = [];
+    for (const { face, faceIndex } of faces) {
+      const worldNormal = transformDirection(
+        matrix, faceNormal(mesh, faceIndex),
+      );
+      const normalLength = Math.hypot(...worldNormal) || 1;
+      const unitNormal = worldNormal.map((c) => c / normalLength);
       for (const triangle of triangulateFace(mesh, face)) {
         const corners = triangle.map((vi) => mesh.vertices[vi]);
         const normal = triangleNormal(...corners);
@@ -136,6 +185,10 @@ const buildPrimitives = (scene, node, materialIndexFor) => {
         for (const corner of corners) {
           positions.push(...corner);
           normals.push(...normal);
+          uvs.push(...faceTextureUV(
+            transformPoint(matrix, corner), unitNormal,
+            material?.texture ?? null, faceTextures[faceIndex],
+          ));
         }
         triangles += 1;
       }
@@ -144,6 +197,7 @@ const buildPrimitives = (scene, node, materialIndexFor) => {
     primitives.push({
       positions,
       normals,
+      uvs,
       // De-indexed, so indices are sequential; they are still
       // written so every primitive is indexed like a typical
       // glTF export.
@@ -154,7 +208,7 @@ const buildPrimitives = (scene, node, materialIndexFor) => {
   return primitives.length ? { primitives, triangles } : null;
 };
 
-const gltfMaterial = (material, node) => {
+const gltfMaterial = (material, node, textureIndex = null) => {
   // A null material is the legacy flat-colour fallback: object
   // colour with the library defaults, opaque.
   const source = material
@@ -164,7 +218,12 @@ const gltfMaterial = (material, node) => {
   return {
     name: material ? source.name : `Material ${source.color}`,
     pbrMetallicRoughness: {
-      baseColorFactor: [r, g, b, source.opacity],
+      // Textured: white factor so the image shows untinted
+      // (opacity still rides the alpha), like the editor.
+      baseColorFactor: textureIndex === null
+        ? [r, g, b, source.opacity] : [1, 1, 1, source.opacity],
+      ...(textureIndex === null
+        ? {} : { baseColorTexture: { index: textureIndex } }),
       metallicFactor: source.metalness,
       roughnessFactor: source.roughness,
     },
@@ -180,13 +239,34 @@ export const buildGlbExport = (scene) => {
   const nodes = scene?.nodes ?? {};
   const materials = [];
   const materialIndices = new Map(); // source key -> glTF index
+  const images = []; // { name, mimeType, bytes } packed later
+  const imageIndices = new Map(); // data URL -> glTF image index
+  const textures = []; // { sampler, source }
+  const textureIndexFor = (material) => {
+    const image = material?.texture?.image;
+    if (!image || !isTextureImageDataUrl(image)) return null;
+    if (!imageIndices.has(image)) {
+      const decoded = decodeDataImage(image);
+      if (!decoded) return null;
+      imageIndices.set(image, images.length);
+      images.push({
+        name: material.texture.name || material.name,
+        mimeType: decoded.mimeType,
+        bytes: decoded.bytes,
+      });
+      textures.push({ sampler: 0, source: images.length - 1 });
+    }
+    return imageIndices.get(image);
+  };
   const materialIndexFor = (material, node) => {
     const key = material
       ? `material:${material.id}`
       : `legacy:${normalizeColor(node?.color) ?? MATERIAL_DEFAULTS.color}`;
     if (!materialIndices.has(key)) {
       materialIndices.set(key, materials.length);
-      materials.push(gltfMaterial(material, node));
+      materials.push(gltfMaterial(
+        material, node, textureIndexFor(material),
+      ));
     }
     return materialIndices.get(key);
   };
@@ -195,7 +275,12 @@ export const buildGlbExport = (scene) => {
   const meshIndices = new Map(); // instance key -> glTF mesh index
   let triangleCount = 0;
   const meshIndexFor = (node) => {
-    const key = typeof node.meshId === 'string' && node.meshId
+    // World-space texture UVs are baked per placement, so a
+    // textured instance gets its own glTF mesh.
+    const textured = (node.mesh?.faces ?? []).some((_, faceIndex) => (
+      faceMaterial(scene, node, faceIndex)?.texture?.image
+    ));
+    const key = !textured && typeof node.meshId === 'string' && node.meshId
       ? `mesh:${node.meshId}`
       : `node:${node.id}`;
     if (meshIndices.has(key)) return meshIndices.get(key);
@@ -221,6 +306,7 @@ export const buildGlbExport = (scene) => {
     excludedHidden: 0,
     excludedReferences: 0,
     excludedFigures: 0,
+    textures: 0,
   };
   for (const node of Object.values(nodes)) {
     if (node?.kind === 'reference') summary.excludedReferences += 1;
@@ -316,7 +402,7 @@ export const buildGlbExport = (scene) => {
       buffer: 0,
       byteOffset,
       byteLength: bytes.byteLength,
-      target,
+      ...(target ? { target } : {}),
     });
     byteOffset += bytes.byteLength;
     return bufferViews.length - 1;
@@ -327,7 +413,8 @@ export const buildGlbExport = (scene) => {
       componentType: typedArray instanceof Uint32Array
         ? COMPONENT_UINT
         : COMPONENT_FLOAT,
-      count: typedArray.length / (type === 'VEC3' ? 3 : 1),
+      count: typedArray.length
+        / (type === 'VEC3' ? 3 : type === 'VEC2' ? 2 : 1),
       type,
     };
     if (withBounds) {
@@ -358,6 +445,10 @@ export const buildGlbExport = (scene) => {
           new Float32Array(primitive.normals),
           'VEC3', TARGET_ARRAY_BUFFER,
         ),
+        TEXCOORD_0: pushAccessor(
+          new Float32Array(primitive.uvs),
+          'VEC2', TARGET_ARRAY_BUFFER,
+        ),
       },
       indices: pushAccessor(
         new Uint32Array(primitive.indices),
@@ -367,10 +458,16 @@ export const buildGlbExport = (scene) => {
     })),
   }));
 
+  const gltfImages = images.map((image) => ({
+    name: image.name,
+    mimeType: image.mimeType,
+    bufferView: pushView(image.bytes, null),
+  }));
   summary.nodes = gltfNodes.length;
   summary.meshes = gltfMeshes.length;
   summary.materials = materials.length;
   summary.triangles = triangleCount;
+  summary.textures = textures.length;
 
   const gltf = {
     asset: { version: '2.0', generator: 'SED' },
@@ -379,6 +476,12 @@ export const buildGlbExport = (scene) => {
     ...(gltfNodes.length ? { nodes: gltfNodes } : {}),
     ...(gltfMeshes.length ? { meshes: gltfMeshes } : {}),
     ...(materials.length ? { materials } : {}),
+    ...(textures.length ? {
+      textures,
+      images: gltfImages,
+      // Repeat wrapping both axes: world-space UVs tile.
+      samplers: [{ wrapS: 10497, wrapT: 10497 }],
+    } : {}),
     ...(accessors.length ? { accessors, bufferViews } : {}),
     ...(byteOffset ? { buffers: [{ byteLength: byteOffset }] } : {}),
   };
