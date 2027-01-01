@@ -528,3 +528,9 @@ the rest in the order proposed.
   filter locked as a second gate. Undoable, persisted in scene
   JSON/autosave, legacy scenes default unlocked. Pure
   model/locking.js; tests in tests/locking.test.js.~~
+
+## Outliner lock TDZ fix — done in v1.69.1
+- ~~Row title template read `locked`/`lockedVia` before their
+  const declarations, throwing on outliner render; declarations
+  moved above the title, source-order regression test in
+  tests/locking.test.js.~~

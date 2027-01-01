@@ -247,3 +247,30 @@ test('wiring: picking/marquee/hover skip locked; padlock every row', () => {
   const controller = source('../src/app/controller.js');
   assert.match(controller, /effectiveLocked\(this\.store\.scene, element\.nodeId\)/);
 });
+
+test('regression v1.69.1: outliner row lock consts precede title (TDZ)', () => {
+  // The row title template interpolates locked/lockedVia; in
+  // v1.69.0 their const declarations sat below the title, so
+  // rendering any outliner row threw a TDZ ReferenceError.
+  const outliner = source('../src/components/scene-outliner.js');
+  const row = outliner.slice(
+    outliner.indexOf('const collapsed = entry.groupCollapsed'),
+    outliner.indexOf('const eyeTitle'),
+  );
+  const titleAt = row.indexOf('const title =');
+  assert.ok(titleAt > 0);
+  for (const decl of [
+    'const ownLocked = nodeLocked(node);',
+    'const locked = effectiveLocked(store.scene, id);',
+    'const lockedViaId = lockingNodeId(store.scene, id);',
+    'const lockedVia =',
+  ]) {
+    const at = row.indexOf(decl);
+    assert.ok(at >= 0, `missing ${decl}`);
+    assert.ok(at < titleAt, `${decl} must precede the title template`);
+    // Declared exactly once in the row builder.
+    assert.equal(row.indexOf(decl, at + 1), -1, `duplicate ${decl}`);
+  }
+  // The title still reports the lock state it now can read.
+  assert.match(row.slice(titleAt), /lockedVia \? ` via \$\{lockedVia\}`/);
+});
