@@ -1375,6 +1375,8 @@ export class ModelerApp extends HTMLElement {
       'add-cylinder': () => store.addCylinder(),
       'add-plane': () => store.addPlane(),
       'add-circle': () => store.addCircle(),
+      'add-adult-figure': () => store.addAdultFigure(),
+      'add-child-figure': () => store.addChildFigure(),
       'wall-in': () => this.querySelector('wall-in-dialog').open(),
       cleave: () => store.toggleCleave(),
       inset: () => (store.insetArmed ? store.commitInset() : store.armInset()),
@@ -1385,13 +1387,13 @@ export class ModelerApp extends HTMLElement {
       'bake-mask': () => {
         const [selectedId] = store.selection.nodes;
         const node = store.scene.nodes[selectedId];
-        if (node && node.kind !== 'reference' && node.maskFor) store.bakeMask(selectedId);
+        if (node && !['reference', 'figure'].includes(node.kind) && node.maskFor) store.bakeMask(selectedId);
         else if (node) store.bakeAllMasks(selectedId);
       },
       'bake-intersection': () => {
         const [selectedId] = store.selection.nodes;
         const node = store.scene.nodes[selectedId];
-        if (node && node.kind !== 'reference' && node.intersectFor) {
+        if (node && !['reference', 'figure'].includes(node.kind) && node.intersectFor) {
           store.bakeIntersection(selectedId);
         } else if (node) store.bakeAllIntersections(selectedId);
       },
@@ -1472,7 +1474,7 @@ export class ModelerApp extends HTMLElement {
   }
 
   // File > Export GLB: binary glTF 2.0 of the visible raw
-  // objects (Ghost/Off and reference planes excluded, masks
+  // objects (Ghost/Off, reference planes and figures excluded, masks
   // uncut — see src/model/gltf-export.js).
   exportGlb() {
     const { bytes, summary } = buildGlbExport(this.store.scene);
@@ -1483,11 +1485,12 @@ export class ModelerApp extends HTMLElement {
     link.download = 'sed-scene.glb';
     link.click();
     URL.revokeObjectURL(url);
-    const excluded = summary.excludedHidden + summary.excludedReferences;
+    const excluded = summary.excludedHidden + summary.excludedReferences
+      + summary.excludedFigures;
     this.store.setStatus(
       `Exported GLB: ${summary.objects} object(s), `
       + `${summary.triangles} triangle(s)`
-      + (excluded ? ` (${excluded} hidden/reference item(s) excluded)` : ''),
+      + (excluded ? ` (${excluded} hidden/reference/figure item(s) excluded)` : ''),
     );
     this.store.recordDiagnostic('Export GLB', 'success',
       `${summary.objects} object(s) in ${summary.groups} group(s), `
@@ -1496,7 +1499,8 @@ export class ModelerApp extends HTMLElement {
       + 'exported as sed-scene.glb'
       + (excluded
         ? `; excluded ${summary.excludedHidden} Ghost/Off object(s) and `
-          + `${summary.excludedReferences} reference plane(s)`
+          + `${summary.excludedReferences} reference plane(s) and `
+          + `${summary.excludedFigures} figure(s)`
         : ''));
   }
 }

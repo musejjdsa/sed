@@ -656,9 +656,22 @@ export class Controller {
     // hit, 'normal' planes compete by distance.
     if (mode === 'object') {
       const refHit = this.view.pickReference(ndc);
-      if (refHit && (!faceHit || refHit.depth === 'front'
-        || (refHit.depth === 'normal'
-          && refHit.distance < faceHit.point.distanceTo(this.rig.camera.position)))) {
+      const figureHit = this.view.pickFigure(ndc);
+      const faceDistance = faceHit
+        ? faceHit.point.distanceTo(this.rig.camera.position) : Infinity;
+      // A 'front' reference overlays everything; otherwise the
+      // nearest of figure / normal reference / object surface
+      // wins ('behind' references yield to both).
+      if (refHit?.depth === 'front') {
+        return { kind: 'object', nodeId: refHit.nodeId, index: -1, point: refHit.point };
+      }
+      if (figureHit && figureHit.distance < faceDistance
+        && (!refHit || refHit.depth === 'behind'
+          || figureHit.distance < refHit.distance)) {
+        return { kind: 'object', nodeId: figureHit.nodeId, index: -1, point: figureHit.point };
+      }
+      if (refHit && (!faceHit || (refHit.depth === 'normal'
+        && refHit.distance < faceDistance))) {
         return { kind: 'object', nodeId: refHit.nodeId, index: -1, point: refHit.point };
       }
     }

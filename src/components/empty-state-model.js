@@ -1,7 +1,7 @@
 // Empty-scene starter prompt (pure, tested).
 //
-// When the scene holds no content — no objects and no reference
-// planes (empty groups don't count as content) — each Perspective
+// When the scene holds no content — no objects, reference
+// planes or figures (empty groups don't count as content) — each Perspective
 // pane shows a faint centred prompt with the three ways to get
 // started. The action ids are the existing menu command ids, so
 // modeler-app dispatches them through runMenuCommand exactly like
@@ -14,11 +14,11 @@ export const EMPTY_STATE_ACTIONS = [
   { id: 'add-reference', label: 'Reference Image', hint: null },
 ];
 
-// Content = anything the user can see/model: objects and
-// reference planes. Groups alone (even nested) are structure,
+// Content = anything the user can see/model: objects,
+// reference planes and figures. Groups alone (even nested) are structure,
 // not content, so a scene of empty groups still prompts.
 export const isSceneEmpty = (scene) => !Object.values(scene?.nodes ?? {})
-  .some((node) => node?.kind === 'object' || node?.kind === 'reference');
+  .some((node) => ['object', 'reference', 'figure'].includes(node?.kind));
 
 // The prompt for one pane, or null when it should not show:
 // only Perspective panes prompt (ortho panes stay clean grid),

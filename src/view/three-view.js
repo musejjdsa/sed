@@ -34,6 +34,10 @@ import {
   referenceDisplaySize, referenceUV,
 } from '../model/reference.js';
 import { effectiveVisibility } from '../model/visibility.js';
+import {
+  figureBillboardBasis, figureDetailLinesMetres, figureOutlineMetres,
+  figureVariant, figureWidth, isFigurePickable,
+} from '../model/figure.js';
 import { effectiveLocked } from '../model/locking.js';
 import {
   isolationDisplayVisibility, isolatedNodeIds,
@@ -150,6 +154,8 @@ export class ThreeView {
     this.raycaster = new THREE.Raycaster();
     this.pickMeshes = []; // face meshes with userData.nodeId
     this.referencePickMeshes = []; // pickable reference planes only
+    this.figurePickMeshes = []; // pickable figure sprites/footprints
+    this.figureViews = new Map(); // id -> { group, sprite, footprint, feet }
     this.textureCache = new Map(); // image data URL -> THREE.Texture
     this.renderQueued = false;
     this.csgCache = new Map(); // world-geometry key -> subtractMeshes result
@@ -432,6 +438,10 @@ export class ThreeView {
     this.renderQueued = true;
     requestAnimationFrame(() => {
       this.renderQueued = false;
+      // Figures billboard per pane: re-aim at this camera right
+      // before drawing, so orbiting/panning/walking never leaves
+      // a sprite edge-on (rebuilds only happen on model changes).
+      this.updateFigureBillboards();
       this.renderer.render(this.scene, this.rig.camera);
     });
   }
@@ -810,6 +820,151 @@ export class ThreeView {
     return group;
   }
 
+  // One human scale figure: billboard silhouette sprite standing
+  // on its world feet point (built at the model root, like masked
+  // results, so parent rotation never tilts it — the sprite
+  // contains world +Y and faces this pane's camera, DOOM-style).
+  // Wireframe: outline + arm lines only. Solids/Rendered: solid
+  // fill with a distinct bright border (accent when selected).
+  // Top view: the sprite would project to a sliver, so a flat
+  // footprint ellipse marks the spot instead (updateFigureBillboards
+  // swaps them per camera). Ghost visibility: faint ghost fill/
+  // outline, clicks pass through.
+  buildFigure(node, selected, { visibilityGhost = false } = {}) {
+    const feet = worldPosition(this.store.scene, node.id);
+    const group = new THREE.Group();
+    group.position.set(...feet);
+    const sprite = new THREE.Group();
+    const outline = figureOutlineMetres(node);
+    const ghostCfg = this.store.ghostSettings;
+    const wireframe = this.renderMode === 'wireframe';
+    const fillColor = visibilityGhost
+      ? ghostCfg.color
+      : figureVariant(node) === 'child' ? '#3f7d74' : '#46617f';
+    const fill = new THREE.Color(fillColor);
+    if (selected && !visibilityGhost) fill.lerp(new THREE.Color('#ffffff'), 0.22);
+    const positions = [];
+    for (const triangle of triangulatePolygon(
+      outline.map(([x, y]) => [x, y, 0]),
+    )) {
+      for (const index of triangle) {
+        positions.push(outline[index][0], outline[index][1], 0);
+      }
+    }
+    const fillGeometry = new THREE.BufferGeometry();
+    fillGeometry.setAttribute(
+      'position', new THREE.Float32BufferAttribute(positions, 3),
+    );
+    const ghostFill = visibilityGhost && !wireframe
+      && !ghostCfg.outlineOnly && ghostCfg.opacity > 0;
+    const fillMesh = new THREE.Mesh(fillGeometry, new THREE.MeshBasicMaterial({
+      color: fill,
+      // Wireframe keeps the mesh for picking with an invisible
+      // material, like object faces there.
+      visible: !wireframe && (!visibilityGhost || ghostFill),
+      transparent: visibilityGhost,
+      opacity: visibilityGhost ? (ghostFill ? ghostCfg.opacity : 0) : 1,
+      side: THREE.DoubleSide,
+      depthTest: true,
+      depthWrite: !visibilityGhost && !wireframe,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    }));
+    fillMesh.userData.nodeId = node.id;
+    fillMesh.userData.figurePart = 'sprite';
+    const borderColor = visibilityGhost
+      ? ghostCfg.color
+      : selected ? ACCENT : wireframe ? '#aebadd' : '#e8f1ff';
+    const borderMaterial = new THREE.LineBasicMaterial({
+      color: borderColor,
+      transparent: true,
+      opacity: visibilityGhost ? ghostCfg.edgeOpacity : 1,
+      depthTest: true,
+      depthWrite: false,
+    });
+    const border = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(
+        outline.map(([x, y]) => new THREE.Vector3(x, y, 0)),
+      ),
+      borderMaterial,
+    );
+    border.renderOrder = RENDER_ORDER.modelEdges + 0.5;
+    const detailPositions = [];
+    for (const line of figureDetailLinesMetres(node)) {
+      for (let i = 0; i + 1 < line.length; i += 1) {
+        detailPositions.push(
+          new THREE.Vector3(line[i][0], line[i][1], 0),
+          new THREE.Vector3(line[i + 1][0], line[i + 1][1], 0),
+        );
+      }
+    }
+    const detail = new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(detailPositions),
+      borderMaterial,
+    );
+    detail.renderOrder = border.renderOrder;
+    sprite.add(fillMesh, border, detail);
+
+    // Footprint for the Top view: shoulder-width ellipse on the
+    // ground (depth ~0.45 of width), same fill/border treatment.
+    const footprint = new THREE.Group();
+    const radiusX = figureWidth(node) / 2;
+    const radiusZ = radiusX * 0.45;
+    const disc = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 40),
+      fillMesh.material,
+    );
+    disc.rotation.x = -Math.PI / 2;
+    disc.scale.set(radiusX, radiusZ, 1);
+    disc.position.y = 0.01;
+    disc.userData.nodeId = node.id;
+    disc.userData.figurePart = 'footprint';
+    const ringPoints = Array.from({ length: 40 }, (_, i) => {
+      const angle = (i / 40) * Math.PI * 2;
+      return new THREE.Vector3(
+        Math.cos(angle) * radiusX, 0.012, Math.sin(angle) * radiusZ,
+      );
+    });
+    const ring = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(ringPoints),
+      borderMaterial,
+    );
+    ring.renderOrder = border.renderOrder;
+    footprint.add(disc, ring);
+    footprint.visible = false;
+
+    group.add(sprite, footprint);
+    this.figureViews.set(node.id, { group, sprite, footprint, feet });
+    if (isFigurePickable(node, {
+      mode: this.store.mode,
+      visibility: this.displayVisibility(node.id),
+      locked: effectiveLocked(this.store.scene, node.id),
+    })) {
+      this.figurePickMeshes.push(fillMesh, disc);
+    }
+    return group;
+  }
+
+  // Aim every figure sprite at this pane's camera (cylindrical
+  // billboard: yaw only, never tilts). The Top view swaps the
+  // sprite for its footprint ellipse. Called before each render
+  // and before figure picking/hover, so the geometry under the
+  // cursor is the geometry on screen.
+  updateFigureBillboards() {
+    if (!this.figureViews.size) return;
+    const camera = this.rig.camera.position.toArray();
+    for (const entry of this.figureViews.values()) {
+      const basis = figureBillboardBasis(entry.feet, camera);
+      const topDown = this.rig.view === 'top' || basis.topDown;
+      entry.sprite.rotation.y = basis.yaw;
+      entry.sprite.visible = !topDown;
+      entry.footprint.visible = topDown;
+      entry.topDown = topDown;
+    }
+    this.scene.updateMatrixWorld(true);
+  }
+
   // Full rebuild from the model: node hierarchy, meshes, selection overlays.
   rebuild() {
     this.visibilityCache.clear(); // occluders may have moved
@@ -817,6 +972,8 @@ export class ThreeView {
     this.modelGroup.clear();
     this.pickMeshes = [];
     this.referencePickMeshes = [];
+    this.figurePickMeshes = [];
+    this.figureViews.clear();
     // Dispose cached textures no longer referenced by the scene
     // (plane deleted / image replaced / scene imported).
     const liveImages = new Set(Object.values(this.store.scene.nodes)
@@ -831,6 +988,7 @@ export class ThreeView {
     const { scene, isolation } = this.store;
     const isolated = isolation ? isolatedNodeIds(scene, isolation) : null;
     const maskedObjects = []; // world-space CSG results, added at root
+    const figureObjects = []; // world-space billboards, added at root
     const buildNode = (id) => {
       const node = scene.nodes[id];
       const object = new THREE.Group();
@@ -862,6 +1020,11 @@ export class ThreeView {
         node.children.forEach((child) => object.add(buildNode(child)));
       } else if (visibility === 'off') {
         // Not rendered, not pickable.
+      } else if (node.kind === 'figure') {
+        figureObjects.push(this.buildFigure(
+          node, this.store.isInSelection(id),
+          { visibilityGhost: visibility === 'ghost' },
+        ));
       } else if (node.kind === 'reference') {
         // Shown in every render mode; hidden when Off, or in
         // perspective panes the plane opts out of (isolation
@@ -926,6 +1089,7 @@ export class ThreeView {
     };
     scene.roots.forEach((id) => this.modelGroup.add(buildNode(id)));
     maskedObjects.forEach((object) => this.modelGroup.add(object));
+    figureObjects.forEach((object) => this.modelGroup.add(object));
     // Picking raycasts against matrixWorld; don't wait for the next render
     // frame to compute it or a fast click can miss freshly rebuilt meshes.
     this.scene.updateMatrixWorld(true);
@@ -1097,6 +1261,18 @@ export class ThreeView {
           for (const v of node.mesh.vertices) {
             points.push(this.project(toVector3(v).applyMatrix4(matrix)));
           }
+        } else if (node.kind === 'figure') {
+          found = true;
+          const feet = worldPosition(scene, id);
+          const halfWidth = figureWidth(node) / 2;
+          for (const point of [
+            feet,
+            [feet[0], feet[1] + node.height, feet[2]],
+            [feet[0] - halfWidth, feet[1], feet[2]],
+            [feet[0] + halfWidth, feet[1], feet[2]],
+            [feet[0], feet[1], feet[2] - halfWidth],
+            [feet[0], feet[1], feet[2] + halfWidth],
+          ]) points.push(this.project(toVector3(point)));
         } else if (node.kind === 'reference') {
           found = true;
           for (const corner of referenceCorners(node)) {
@@ -1548,6 +1724,35 @@ export class ThreeView {
           const verts = worldVerts(item.id);
           for (const [a, b] of edgesOf(item.mesh)) {
             positions.push(verts[a], verts[b]);
+          }
+        } else if (item?.kind === 'figure') {
+          this.updateFigureBillboards();
+          const entry = this.figureViews.get(item.id);
+          if (entry && !entry.topDown) {
+            const outline = figureOutlineMetres(item);
+            const cos = Math.cos(entry.sprite.rotation.y);
+            const sin = Math.sin(entry.sprite.rotation.y);
+            const world = outline.map(([x, y]) => new THREE.Vector3(
+              entry.feet[0] + x * cos, entry.feet[1] + y,
+              entry.feet[2] - x * sin,
+            ));
+            world.forEach((point, i) => {
+              positions.push(point, world[(i + 1) % world.length]);
+            });
+          } else if (entry) {
+            const radiusX = figureWidth(item) / 2;
+            const radiusZ = radiusX * 0.45;
+            const ring = Array.from({ length: 40 }, (_, i) => {
+              const angle = (i / 40) * Math.PI * 2;
+              return new THREE.Vector3(
+                entry.feet[0] + Math.cos(angle) * radiusX,
+                entry.feet[1] + 0.012,
+                entry.feet[2] + Math.sin(angle) * radiusZ,
+              );
+            });
+            ring.forEach((point, i) => {
+              positions.push(point, ring[(i + 1) % ring.length]);
+            });
           }
         } else if (item?.kind === 'reference') {
           const matrix = new THREE.Matrix4()
@@ -2034,6 +2239,29 @@ export class ThreeView {
     };
   }
 
+  // Raycast figure sprites (Object mode only — the pick list is
+  // built that way; locked/hidden figures never enter it). The
+  // Top view picks the footprint disc, other panes the sprite.
+  // Returns {nodeId, point, distance} or null.
+  pickFigure(ndc) {
+    if (!this.figurePickMeshes.length) return null;
+    this.updateFigureBillboards();
+    const part = this.rig.view === 'top' ? 'footprint' : 'sprite';
+    const meshes = this.figurePickMeshes
+      .filter((mesh) => mesh.userData.figurePart === part);
+    if (!meshes.length) return null;
+    this.raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), this.rig.camera);
+    const [hit] = this.withDoubleSide(
+      () => this.raycaster.intersectObjects(meshes, false),
+    );
+    if (!hit) return null;
+    return {
+      nodeId: hit.object.userData.nodeId,
+      point: hit.point,
+      distance: hit.distance,
+    };
+  }
+
   project(worldPoint) {
     const ndc = worldPoint.clone().project(this.rig.camera);
     return {
@@ -2180,6 +2408,21 @@ export class ThreeView {
         const origin = new THREE.Vector3(...referenceCenter(node))
           .applyMatrix4(matrix);
         candidates.push({ nodeId: node.id, ...this.project(origin), visible: true });
+      }
+      for (const node of Object.values(scene.nodes)) {
+        if (node.kind !== 'figure') continue;
+        if (!isFigurePickable(node, {
+          mode,
+          visibility: this.displayVisibility(node.id),
+          locked: effectiveLocked(scene, node.id),
+        })) continue;
+        const feet = worldPosition(scene, node.id);
+        const centre = [feet[0], feet[1] + node.height / 2, feet[2]];
+        candidates.push({
+          nodeId: node.id,
+          ...this.project(toVector3(centre)),
+          visible: true,
+        });
       }
       return {
         nodeIds: candidatesInRect(candidates, rect)

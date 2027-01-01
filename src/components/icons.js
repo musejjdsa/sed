@@ -63,6 +63,13 @@ export const REFERENCE_ICON = svg(`
   <path d="M4 17l5-4.5 3.5 3L16 12l4 3.5" fill="none" stroke="currentColor"
     stroke-width="1.8" stroke-linejoin="round"/>`);
 
+// Human scale figure rows: standing person outline.
+export const FIGURE_ICON = svg(`
+  <circle cx="12" cy="4.6" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <path d="M12 7.4v5.2M7.6 9.2 12 8.2l4.4 1M9.4 21l1.7-8.4h1.8L14.6 21"
+    fill="none" stroke="currentColor" stroke-width="1.8"
+    stroke-linecap="round" stroke-linejoin="round"/>`);
+
 export const EYE_ICON = svg(`
   <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"
     fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>

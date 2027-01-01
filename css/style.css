@@ -1457,7 +1457,7 @@ view-pane.walkthrough-pane {
     border: 1px solid rgb(255 255 255 / 0.25);
   }
 
-  & .reference-swatch {
+  & .reference-swatch, & .figure-swatch {
     display: inline-flex;
     align-items: center;
     justify-content: center;

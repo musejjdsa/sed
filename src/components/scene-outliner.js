@@ -59,7 +59,8 @@
 // the submenu; the panel is clamped inside the viewport.
 
 import {
-  EYE_GHOST_ICON, EYE_ICON, EYE_OFF_ICON, LOCK_ICON, REFERENCE_ICON,
+  EYE_GHOST_ICON, EYE_ICON, EYE_OFF_ICON, FIGURE_ICON, LOCK_ICON,
+  REFERENCE_ICON,
   UNLOCK_ICON,
 } from './icons.js';
 import {
@@ -527,15 +528,17 @@ export class SceneOutliner extends HTMLElement {
         ? `<span class="swatch" style="background:${escapeHtml(node.color)}"></span>`
         : node.kind === 'reference'
           ? `<span class="swatch reference-swatch">${REFERENCE_ICON}</span>`
+          : node.kind === 'figure'
+            ? `<span class="swatch figure-swatch">${FIGURE_ICON}</span>`
           : '<span class="swatch group-swatch"></span>';
       const collapsed = entry.groupCollapsed || entry.instanceCollapsed;
       const collapsible = node.kind === 'group' || entry.isInstanceParent;
       const collapseKind = node.kind === 'group' ? 'group' : 'instance';
       const children = entry.displayChildren.map(row).join('');
-      const maskTarget = node.kind !== 'reference' && node.maskFor
+      const maskTarget = node.kind !== 'reference' && node.kind !== 'figure' && node.maskFor
         ? store.scene.nodes[node.maskFor]
         : null;
-      const intersectTarget = node.kind !== 'reference' && node.intersectFor
+      const intersectTarget = node.kind !== 'reference' && node.kind !== 'figure' && node.intersectFor
         ? store.scene.nodes[node.intersectFor]
         : null;
       const label = maskTarget
@@ -569,6 +572,8 @@ export class SceneOutliner extends HTMLElement {
           ? `Intersection for ${intersectTarget.name} — hidden in Rendered panes, only the inside of its target shows there`
         : node.kind === 'reference'
           ? 'Reference plane — Shift-click to add to selection'
+          : node.kind === 'figure'
+            ? `${node.variant === 'child' ? 'Child' : 'Adult'} scale figure — Shift-click to add to selection`
           : `${node.kind === 'group' ? 'Group' : 'Object'} — Shift-click to add to selection`)
         + (node.kind === 'group'
           ? ` — ${formatGroupCountBreakdown(counts)}`

@@ -547,3 +547,17 @@ the rest in the order proposed.
   Pure model/duplicate-placement.js; activePaneInfo now carries
   view width/aspect plus ortho screen axes or the perspective
   camera basis. Tests in tests/duplicate-placement.test.js.~~
+
+## Human scale figures — done in v1.71.0
+- ~~Model > Add Adult Figure (5'11" / 1.8034m default) / Add Child
+  Figure (4'8" / 1.4224m, child proportions): billboard silhouette
+  sprite standing arms-at-side, always facing the viewer
+  (cylindrical yaw-only billboard per pane, re-aimed every render),
+  lands on y = 0 in the current view, successive figures step
+  sideways. Inspector Height field unit-aware + Reset Height,
+  width proportional. Wireframe outline only; Solids/Rendered
+  solid fill + distinct bright border (accent selected); Top view
+  footprint ellipse. Select/move/duplicate/group/lock/visibility
+  like other items, persisted JSON/autosave/undo. No Walkthrough
+  collision, excluded from GLB, never boolean modifier/target.
+  Pure model/figure.js; tests in tests/figure.test.js.~~
