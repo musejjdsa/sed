@@ -9,6 +9,7 @@ export const INSPECTOR_SECTIONS = Object.freeze([
   Object.freeze({ id: 'dimensions', label: 'Dimensions' }),
   Object.freeze({ id: 'area', label: 'Area' }),
   Object.freeze({ id: 'material', label: 'Material' }),
+  Object.freeze({ id: 'texture', label: 'Texture' }),
   Object.freeze({ id: 'visibility', label: 'Visibility' }),
   Object.freeze({ id: 'segments', label: 'Segments' }),
   Object.freeze({ id: 'reference', label: 'Reference' }),

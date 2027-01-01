@@ -5,6 +5,38 @@
 import {
   cloneMesh, faceNormal, isWatertight, signedVolume, triangulatePolygon,
 } from './mesh-data.js';
+import {
+  cloneFaceTexture, faceTexturesEqual, normalizeFaceTextures,
+} from './textures.js';
+
+// faceTextures rides parallel to faceMaterials through every
+// topology operation below: splits/extrudes/insets inherit the
+// source face's transform, merges keep it only when both faces
+// agreed (else identity), deletions drop it with the face.
+const faceTextureAt = (mesh, index) => cloneFaceTexture(
+  mesh.faceTextures?.[index],
+);
+
+// After faces.splice(faceIndex, 1, ...inserted) has already run:
+// rebuild faceTextures so each inserted face inherits the source
+// face's transform. The pre-splice face count is recovered from
+// the inserted count (normalizing against the new faces first
+// would pad the array to the wrong length).
+const spliceInheritedFaceTexture = (mesh, faceIndex, insertedCount) => {
+  const raw = Array.isArray(mesh.faceTextures) ? mesh.faceTextures : [];
+  const transform = cloneFaceTexture(raw[faceIndex]);
+  const beforeCount = mesh.faces.length - insertedCount + 1;
+  const textures = Array.from(
+    { length: Math.max(beforeCount, 0) },
+    (_, index) => cloneFaceTexture(raw[index]),
+  );
+  textures.splice(
+    faceIndex, 1,
+    ...Array.from({ length: insertedCount },
+      () => cloneFaceTexture(transform)),
+  );
+  mesh.faceTextures = textures;
+};
 
 // --- Snapping ---------------------------------------------------------------
 
@@ -76,6 +108,7 @@ export const splitFace = (mesh, faceIndex) => {
   next.faceMaterials.splice(
     faceIndex, 1, next.faceMaterials[faceIndex], next.faceMaterials[faceIndex],
   );
+  spliceInheritedFaceTexture(next, faceIndex, 2);
   return { mesh: next, newFaceIndices: [faceIndex, faceIndex + 1] };
 };
 
@@ -163,6 +196,7 @@ export const cleaveFace = (mesh, faceIndex, plane) => {
   next.faceMaterials.splice(
     faceIndex, 1, next.faceMaterials[faceIndex], next.faceMaterials[faceIndex],
   );
+  spliceInheritedFaceTexture(next, faceIndex, 2);
 
   // Which half sits on the positive side (centroid signed distance;
   // the chord endpoints themselves are on the plane).
@@ -293,6 +327,7 @@ export const cleaveFaceBetween = (mesh, faceIndex, first, second) => {
   next.faceMaterials.splice(
     faceIndex, 1, next.faceMaterials[faceIndex], next.faceMaterials[faceIndex],
   );
+  spliceInheritedFaceTexture(next, faceIndex, 2);
 
   // Left of the directed chord, seen from outside: sign of
   // ((q - p) x (centroid - p)) · normal for each half.
@@ -346,6 +381,7 @@ export const pruneOrphanVertices = (mesh) => {
       faceMaterials: mesh.faces.map(
         (_, index) => mesh.faceMaterials?.[index] ?? null,
       ),
+      faceTextures: normalizeFaceTextures(mesh),
     },
     removedVertices: mesh.vertices.length - vertices.length,
   };
@@ -485,8 +521,13 @@ const dissolveEdgeInPlace = (mesh, a, b) => {
   );
   mesh.faceMaterials[keep] = mesh.faceMaterials[first] === mesh.faceMaterials[second]
     ? mesh.faceMaterials[first] : null;
+  mesh.faceTextures = normalizeFaceTextures(mesh);
+  mesh.faceTextures[keep] = faceTexturesEqual(
+    mesh.faceTextures[first], mesh.faceTextures[second],
+  ) ? mesh.faceTextures[first] : null;
   mesh.faces.splice(drop, 1);
   mesh.faceMaterials.splice(drop, 1);
+  mesh.faceTextures.splice(drop, 1);
   return keep;
 };
 
@@ -538,6 +579,8 @@ export const deleteFaces = (mesh, faceIndices) => {
       .map((face) => [...face]),
     faceMaterials: mesh.faces
       .map((_, index) => mesh.faceMaterials?.[index] ?? null)
+      .filter((_, index) => !drop.has(index)),
+    faceTextures: normalizeFaceTextures(mesh)
       .filter((_, index) => !drop.has(index)),
   };
   const pruned = pruneOrphanVertices(next);
@@ -675,6 +718,7 @@ export const weldMesh = (mesh, epsilon = WELD_EPSILON) => {
       candidates.push({
         ring,
         material: mesh.faceMaterials?.[index] ?? null,
+        texture: faceTextureAt(mesh, index),
       });
     }
   });
@@ -721,6 +765,7 @@ export const weldMesh = (mesh, epsilon = WELD_EPSILON) => {
     )),
     faces: kept.map((candidate) => candidate.ring),
     faceMaterials: kept.map((candidate) => candidate.material),
+    faceTextures: kept.map((candidate) => candidate.texture),
   };
   const pruned = pruneOrphanVertices(next);
   return {
@@ -1149,19 +1194,23 @@ const cleanupPlanarVertexDissolve = (mesh, vertex, defaultMaterialId, {
     .find((id) => id !== null) ?? null;
   const nextFaces = [];
   const nextMaterials = [];
+  const nextTextures = [];
   mesh.faces.forEach((face, faceIndex) => {
     if (faceIndex === faces[0]) {
       nextFaces.push(ring);
       nextMaterials.push(keepMaterial);
+      nextTextures.push(faceTextureAt(mesh, faces[0]));
     }
     if (faces.includes(faceIndex)) return;
     nextFaces.push(face);
     nextMaterials.push(mesh.faceMaterials?.[faceIndex] ?? null);
+    nextTextures.push(faceTextureAt(mesh, faceIndex));
   });
   const after = cleanupEdgeCounts({ ...mesh, faces: nextFaces });
   if (cleanupIncidenceWorsened(before, after)) return false;
   mesh.faces = nextFaces;
   mesh.faceMaterials = nextMaterials;
+  mesh.faceTextures = nextTextures;
   return true;
 };
 
@@ -1186,6 +1235,13 @@ const cleanupSeamDissolve = (mesh, a, b, defaultMaterialId, {
     !== cleanupEffectiveMaterial(mesh, second, defaultMaterialId)) {
     return false;
   }
+  // A seam between differently-transformed textures is a real
+  // texture boundary; dissolving it would lose one transform.
+  if (!faceTexturesEqual(
+    mesh.faceTextures?.[first], mesh.faceTextures?.[second],
+  )) {
+    return false;
+  }
   if (!cleanupFacesCoplanar(mesh, first, second, extent, cache)) return false;
   const before = cleanupEdgeCounts(mesh);
   const trial = cloneMesh(mesh);
@@ -1197,6 +1253,7 @@ const cleanupSeamDissolve = (mesh, a, b, defaultMaterialId, {
   }
   mesh.faces = trial.faces;
   mesh.faceMaterials = trial.faceMaterials;
+  mesh.faceTextures = normalizeFaceTextures(trial);
   return true;
 };
 
@@ -1530,12 +1587,14 @@ const cleanupDissolveVertexInPlace = (mesh, vertex, defaultMaterialId) => {
   if (duplicates && !cleanupUsedVertices(trial).has(vertex)) {
     mesh.faces = trial.faces;
     mesh.faceMaterials = trial.faceMaterials;
+    mesh.faceTextures = normalizeFaceTextures(trial);
     return true;
   }
   if (cleanupCollinearDissolve(trial, vertex)
     || cleanupPlanarVertexDissolve(trial, vertex, defaultMaterialId)) {
     mesh.faces = trial.faces;
     mesh.faceMaterials = trial.faceMaterials;
+    mesh.faceTextures = normalizeFaceTextures(trial);
     return true;
   }
   // T-junction: dissolve coplanar seams incident to the vertex,
@@ -1553,6 +1612,7 @@ const cleanupDissolveVertexInPlace = (mesh, vertex, defaultMaterialId) => {
       || !cleanupUsedVertices(trial).has(vertex))) {
     mesh.faces = trial.faces;
     mesh.faceMaterials = trial.faceMaterials;
+    mesh.faceTextures = normalizeFaceTextures(trial);
     return true;
   }
   return false;
@@ -1880,14 +1940,17 @@ export const joinFaces = (mesh, faceIndices, {
   const insertAt = Math.min(...selectedOrder);
   const nextFaces = [];
   const nextMaterials = [];
+  const nextTextures = [];
   mesh.faces.forEach((face, faceIndex) => {
     if (faceIndex === insertAt) {
       nextFaces.push(ring);
       nextMaterials.push(materialOverride);
+      nextTextures.push(faceTextureAt(mesh, selectedOrder[0]));
     }
     if (selected.has(faceIndex)) return;
     nextFaces.push([...face]);
     nextMaterials.push(mesh.faceMaterials?.[faceIndex] ?? null);
+    nextTextures.push(faceTextureAt(mesh, faceIndex));
   });
   if (cleanupIncidenceWorsened(
     cleanupEdgeCounts(mesh),
@@ -1910,7 +1973,10 @@ export const joinFaces = (mesh, faceIndices, {
   });
   const faces = nextFaces.map((face) => face.map((vi) => remap.get(vi)));
   return {
-    mesh: { vertices, faces, faceMaterials: nextMaterials },
+    mesh: {
+      vertices, faces,
+      faceMaterials: nextMaterials, faceTextures: nextTextures,
+    },
     joinedFaceIndex: insertAt,
     ring: faces[insertAt],
     joinedFaces: selectedOrder.length,
@@ -2184,6 +2250,7 @@ export const insetFace = (mesh, faceIndex, amount) => {
     faceIndex, 1,
     ...Array.from({ length: frameFaces.length + 1 }, () => material),
   );
+  spliceInheritedFaceTexture(next, faceIndex, frameFaces.length + 1);
   return {
     mesh: next,
     innerFaceIndex: faceIndex,
@@ -2443,6 +2510,7 @@ export const createFace = (mesh, {
   const next = cloneMesh(mesh);
   next.faces.push(oriented);
   next.faceMaterials.push(null); // object default material
+  next.faceTextures = normalizeFaceTextures(next);
   return {
     mesh: next,
     faceIndex: next.faces.length - 1,
@@ -2480,6 +2548,7 @@ export const extrudeFace = (mesh, faceIndex, distance) => {
     ...Array.from({ length: sideFaces.length + 1 },
       () => next.faceMaterials[faceIndex]),
   );
+  spliceInheritedFaceTexture(next, faceIndex, sideFaces.length + 1);
   return { mesh: next, capFaceIndex: faceIndex };
 };
 

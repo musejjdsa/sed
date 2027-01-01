@@ -5,6 +5,10 @@
 // object actions in the Edit/Model menus.
 
 import { escapeHtml } from './escape-html.js';
+import { loadReferenceImageFile } from '../app/reference-image.js';
+import {
+  formatLength, parseLengthToMetres,
+} from '../model/units.js';
 
 export class ToolPanel extends HTMLElement {
   set store(store) {
@@ -29,7 +33,9 @@ export class ToolPanel extends HTMLElement {
       <sed-button variant="row" toggle data-material="${escapeHtml(material.id)}"
         ${material.id === store.selectedMaterialId ? 'pressed' : ''}
         aria-label="Select material ${escapeHtml(material.name)}">
-        <span class="swatch" style="background:${escapeHtml(material.color)}"></span>
+        <span class="swatch" style="${material.texture?.image
+          ? `background-image:url(&quot;${escapeHtml(material.texture.image)}&quot;);background-size:cover`
+          : `background:${escapeHtml(material.color)}`}"></span>
         <span class="material-name">${escapeHtml(material.name)}</span>
       </sed-button>`).join('');
     const slider = (field, label) => `
@@ -72,7 +78,42 @@ export class ToolPanel extends HTMLElement {
       ${slider('roughness', 'Roughness')}
       ${slider('metalness', 'Metalness')}
       ${slider('opacity', 'Opacity')}
-      ${colorField('emissive', 'Emissive')}` : ''}`;
+      ${colorField('emissive', 'Emissive')}
+      ${this.textureSection(selected)}` : ''}`;
+  }
+
+  // Material texture (textures.js): image + default tile size
+  // only — offset/scale/rotation are per face (Inspector >
+  // Texture). Upload embeds a data URL capped at 2048px, like
+  // reference planes (loadReferenceImageFile).
+  textureSection(material) {
+    const store = this._store;
+    const texture = material.texture ?? null;
+    const unitLabel = store.unitSystem === 'imperial' ? 'ft/in' : 'm';
+    return `
+      <fieldset class="material-texture">
+        <legend>Texture</legend>
+        ${texture ? `
+        <img class="material-texture-preview" alt=""
+          src="${escapeHtml(texture.image)}">
+        <p class="hint">${escapeHtml(texture.name || 'Embedded image')}
+          — tiles every ${escapeHtml(formatLength(texture.size, store.unitSystem))}${store.unitSystem === 'imperial' ? '' : ' m'}</p>
+        <label class="field">
+          <span>Default size (${unitLabel}, tile width)</span>
+          <sed-input type="text" unit="m" unit-system="${store.unitSystem}"
+            data-material-texture-size aria-label="Texture default size (${unitLabel})"
+            value="${escapeHtml(formatLength(texture.size, store.unitSystem))}"></sed-input>
+        </label>` : `
+        <p class="hint">No texture. Add an image; per-face
+          offset/scale/rotation live in Inspector &gt; Texture.</p>`}
+        <div class="button-grid">
+          <sed-file-button data-material-texture-file
+            accept="image/png,image/jpeg,image/webp,image/gif">
+            ${texture ? 'Replace image…' : 'Add image…'}</sed-file-button>
+          ${texture ? `<sed-button data-material-texture-remove
+            variant="danger">Remove</sed-button>` : ''}
+        </div>
+      </fieldset>`;
   }
 
   render() {
@@ -103,7 +144,9 @@ export class ToolPanel extends HTMLElement {
         ${material.id === store.selectedMaterialId ? 'pressed' : ''}
         aria-label="Select material ${escapeHtml(material.name)}"
         title="${escapeHtml(material.name)}">
-        <span class="swatch" style="background:${escapeHtml(material.color)}"></span>
+        <span class="swatch" style="${material.texture?.image
+          ? `background-image:url(&quot;${escapeHtml(material.texture.image)}&quot;);background-size:cover`
+          : `background:${escapeHtml(material.color)}`}"></span>
       </sed-button>`).join('');
     return `
       <div class="materials-row">
@@ -162,6 +205,47 @@ export class ToolPanel extends HTMLElement {
       });
       input?.addEventListener('change', () => { historyBegun = false; });
     }
+    this.querySelector('[data-material-texture-file]')
+      ?.addEventListener('change', async (event) => {
+        const [file] = event.detail.files;
+        if (!file) return;
+        try {
+          const { image, aspect } = await loadReferenceImageFile(file);
+          const current = store.scene.materials[materialId]?.texture;
+          store.updateMaterial(materialId, {
+            texture: {
+              image,
+              name: file.name,
+              size: current?.size ?? 2,
+              aspect,
+            },
+          });
+          store.setStatus(`Texture ${current ? 'replaced' : 'added'} on `
+            + `${store.scene.materials[materialId].name}`);
+        } catch (error) {
+          store.setStatus(`Texture image failed: ${error.message}`);
+        }
+      });
+    this.querySelector('[data-material-texture-remove]')
+      ?.addEventListener('click', () => {
+        store.updateMaterial(materialId, { texture: null });
+        store.setStatus(`Texture removed from `
+          + `${store.scene.materials[materialId].name}`);
+      });
+    this.querySelector('[data-material-texture-size]')
+      ?.addEventListener('change', (event) => {
+        const value = parseLengthToMetres(
+          event.target.value, store.unitSystem,
+        );
+        const texture = store.scene.materials[materialId]?.texture;
+        if (!texture || value === null || !(value > 0)) {
+          this.render();
+          return;
+        }
+        store.updateMaterial(materialId, {
+          texture: { ...texture, size: value },
+        });
+      });
     for (const field of ['roughness', 'metalness', 'opacity']) {
       const sliderEl = this.querySelector(`[data-material-${field}]`);
       sliderEl?.addEventListener('input', () => {

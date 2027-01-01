@@ -10,6 +10,7 @@
 
 import { snapInPlane, snapValue } from './operations.js';
 import { isWatertight, signedVolume } from './mesh-data.js';
+import { cloneFaceTexture } from './textures.js';
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -670,10 +671,11 @@ export const clipMeshByPlane = (mesh, plane) => {
   };
 
   const buildHalf = (sign) => {
-    const faces = []; // { ring, materialId } — cap faces get null
+    const faces = []; // { ring, materialId, faceTexture } — cap faces get null
     // (object default); clipped pieces inherit the source face's.
     mesh.faces.forEach((face, faceIndex) => {
       const materialId = mesh.faceMaterials?.[faceIndex] ?? null;
+      const faceTexture = cloneFaceTexture(mesh.faceTextures?.[faceIndex]);
       const ring = face.map(vertexItem);
       const ds = ring.map((item) => item.d);
       const coplanar = ds.every((d) => Math.abs(d) <= CLIP_EPS);
@@ -683,7 +685,7 @@ export const clipMeshByPlane = (mesh, plane) => {
         // means the solid (and the face) is on the negative side.
         const facing = dot(newellNormal(ring.map((item) => item.point)), normal);
         const owner = facing > 0 ? -1 : 1;
-        if (owner === sign) faces.push({ ring, materialId });
+        if (owner === sign) faces.push({ ring, materialId, faceTexture });
         return;
       }
       const crosses = ds.some((d) => d > CLIP_EPS)
@@ -692,7 +694,7 @@ export const clipMeshByPlane = (mesh, plane) => {
         // Entirely on one side (possibly touching): preserved
         // exactly, original vertex indices and all.
         if (ds.every((d) => sign * d >= -CLIP_EPS)) {
-          faces.push({ ring, materialId });
+          faces.push({ ring, materialId, faceTexture });
         }
         return;
       }
@@ -705,7 +707,7 @@ export const clipMeshByPlane = (mesh, plane) => {
         faces.failed = true;
         return;
       }
-      faces.push(...pieces.map((piece) => ({ ring: piece, materialId })));
+      faces.push(...pieces.map((piece) => ({ ring: piece, materialId, faceTexture })));
     });
     if (faces.failed) return null;
     if (!faces.length) return null;
@@ -796,11 +798,13 @@ export const clipMeshByPlane = (mesh, plane) => {
         turnSign = Math.sign(turn);
       });
       if (convex) {
-        faces.push({ ring: cap, materialId: null });
+        faces.push({ ring: cap, materialId: null, faceTexture: null });
       } else {
         const triangles = triangulateCapLoop(cap, normal);
         if (!triangles) return null;
-        faces.push(...triangles.map((ring) => ({ ring, materialId: null })));
+        faces.push(...triangles.map((ring) => ({
+          ring, materialId: null, faceTexture: null,
+        })));
       }
     }
 
@@ -824,8 +828,11 @@ export const clipMeshByPlane = (mesh, plane) => {
     [...retained].sort((a, b) => a - b).forEach((index) => addVertex(vertexItem(index)));
     const outFaces = faces.map(({ ring }) => ring.map(addVertex));
     const faceMaterials = faces.map(({ materialId }) => materialId);
+    const faceTextures = faces.map(
+      ({ faceTexture }) => cloneFaceTexture(faceTexture),
+    );
     return {
-      mesh: { vertices, faces: outFaces, faceMaterials },
+      mesh: { vertices, faces: outFaces, faceMaterials, faceTextures },
       capLoops: loops.length,
     };
   };
@@ -890,5 +897,6 @@ export const halfSpaceBoxMesh = (plane, sign, extent) => {
       [0, 4, 7, 3], [7, 6, 2, 3], [0, 1, 5, 4],
     ],
     faceMaterials: [null, null, null, null, null, null],
+    faceTextures: [null, null, null, null, null, null],
   };
 };

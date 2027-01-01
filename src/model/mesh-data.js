@@ -1,20 +1,35 @@
 // Editable mesh topology: shared vertices + polygon faces.
 // A mesh is plain JSON-serializable data:
 //   { vertices: [[x,y,z], ...], faces: [[i, j, k, ...], ...],
-//     faceMaterials: [materialId|null, ...] }  (parallel to faces;
+//     faceMaterials: [materialId|null, ...],   (parallel to faces;
 //     null inherits the object default — see materials.js)
+//     faceTextures: [transform|null, ...] }    (parallel to faces;
+//     per-face texture offset/scale/rotation, null = identity —
+//     see textures.js)
 // Faces wind counter-clockwise seen from outside, so their Newell normal
 // points outward. Because vertices are shared, pulling one vertex or edge
 // moves every adjacent face with it.
 
-export const createMesh = (vertices = [], faces = [], faceMaterials = []) => ({
+export const createMesh = (
+  vertices = [], faces = [], faceMaterials = [], faceTextures = [],
+) => ({
   vertices: vertices.map((v) => [...v]),
   faces: faces.map((f) => [...f]),
   faceMaterials: faces.map((_, index) => faceMaterials[index] ?? null),
+  faceTextures: faces.map((_, index) => {
+    const transform = faceTextures[index];
+    return transform
+      ? {
+        offset: [...(transform.offset ?? [0, 0])],
+        scale: [...(transform.scale ?? [1, 1])],
+        rotation: transform.rotation ?? 0,
+      }
+      : null;
+  }),
 });
 
 export const cloneMesh = (mesh) => createMesh(
-  mesh.vertices, mesh.faces, mesh.faceMaterials,
+  mesh.vertices, mesh.faces, mesh.faceMaterials, mesh.faceTextures,
 );
 
 // Axis-aligned box centred on the origin, 8 shared vertices, 6 quad faces.

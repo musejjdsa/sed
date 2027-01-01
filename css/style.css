@@ -1851,6 +1851,17 @@ inspector-panel fieldset sed-file-button {
   }
 }
 
+.material-texture-preview {
+  display: block;
+  width: 100%;
+  max-height: 140px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-bottom: 8px;
+  background: var(--panel-2);
+}
+
 /* Reference crop preview (inspector): image + draggable rectangle. */
 .crop-preview {
   position: relative;

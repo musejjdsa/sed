@@ -32,6 +32,7 @@ import {
   ensureSceneMaterials, normalizeMaterial,
 } from './materials.js';
 import { nextDuplicateName } from './naming.js';
+import { normalizeFaceTextures } from './textures.js';
 
 export const LIBRARY_ITEM_SCHEMA = 'sed-library-item';
 export const LIBRARY_PACK_SCHEMA = 'sed-library-pack';
@@ -86,7 +87,16 @@ const normalizeVariant = (raw, index) => {
       ? raw.nodes.filter((node) => node && typeof node === 'object'
         && typeof node.id === 'string'
         && ['object', 'group', 'reference', 'figure'].includes(node.kind))
-        .map((node) => clone(node))
+        .map((node) => {
+          const copy = clone(node);
+          // Per-face texture transforms normalize like a scene
+          // import; material textures normalize (data:image only)
+          // with the embedded materials below.
+          if (copy.kind === 'object' && copy.mesh) {
+            copy.mesh.faceTextures = normalizeFaceTextures(copy.mesh);
+          }
+          return copy;
+        })
       : [],
   };
 };
@@ -280,7 +290,9 @@ export const mergeLibraryMaterials = (scene, materials) => {
   const sameProps = (a, b) => baseName(a.name) === baseName(b.name)
     && a.color === b.color && a.roughness === b.roughness
     && a.metalness === b.metalness && a.opacity === b.opacity
-    && a.emissive === b.emissive;
+    && a.emissive === b.emissive
+    && JSON.stringify(a.texture ?? null)
+      === JSON.stringify(b.texture ?? null);
   for (const raw of materials ?? []) {
     const material = normalizeMaterial(raw, raw.id);
     const exact = Object.values(scene.materials)

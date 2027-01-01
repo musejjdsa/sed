@@ -91,6 +91,16 @@ export const buildMenus = (state) => [
         shortcut: 'Del', disabled: !state.hasSelection,
       }),
       sep(),
+      // Texture copy/paste (JED style): Object mode whole
+      // object, Face mode selected face, Edge/Vertex adjacent
+      // faces — material + per-face transform travel together.
+      item('copy-texture', 'Copy Texture', {
+        shortcut: 'Ctrl+Shift+C', disabled: !state.canCopyTexture,
+      }),
+      item('paste-texture', 'Paste Texture', {
+        shortcut: 'Ctrl+Shift+V', disabled: !state.canPasteTexture,
+      }),
+      sep(),
       // Selection locks: locked items/groups cannot be selected
       // (clicks pass through); unlock from the Scene list.
       item('lock-selection', 'Lock Selection', {
@@ -328,6 +338,8 @@ export const menuStateFromStore = (store) => {
     canJoinFaces: store.canJoinFacesSelected(),
     canWallIn: store.canWallInSelected(),
     canExportLibraryItem: store.canExportLibraryItem(),
+    canCopyTexture: store.canCopyTexture(),
+    canPasteTexture: store.canPasteTexture(),
     canAlign: store.canAlignSelected(),
     canDistribute: store.canDistributeSelected(),
     canMakeSingleUser: store.canMakeSingleUser(),

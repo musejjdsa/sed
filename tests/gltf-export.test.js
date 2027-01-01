@@ -49,7 +49,8 @@ const parseGlb = (bytes) => {
 const accessorData = ({ gltf, bin }, accessorIndex) => {
   const accessor = gltf.accessors[accessorIndex];
   const bufferView = gltf.bufferViews[accessor.bufferView];
-  const components = accessor.type === 'VEC3' ? 3 : 1;
+  const components = accessor.type === 'VEC3' ? 3
+    : accessor.type === 'VEC2' ? 2 : 1; // TEXCOORD_0
   const ArrayType = accessor.componentType === 5126
     ? Float32Array
     : Uint32Array;

@@ -51,6 +51,8 @@ const DISABLED_REASONS = {
   'split-face': 'Needs a selected face',
   'create-face': 'Needs 3+ selected vertices or edges',
   'join-faces': 'Needs 2+ selected faces in Face mode',
+  'copy-texture': 'Needs a selected object or face',
+  'paste-texture': 'Needs a copied texture and a selected object or face',
   'bake-mask': 'Needs a selected mask or masked target',
   'bake-intersection': 'Needs a selected Intersection volume or target',
   'apply-rotation': 'Needs a selection',
