@@ -62,6 +62,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   locking.js                selection locks, group-effective (tested)
   duplicate-placement.js    duplicate lands in current view (tested)
   figure.js                 human scale figure sprites (tested)
+  selection-area.js         selection coverage/surface area (tested)
 src/app/
   store.js                  state, selection, actions, undo history
   autosave.js               scene autosave to localStorage (tested)
@@ -767,6 +768,22 @@ move, duplicate, group, lock and hide/ghost like other items
 persist in scene JSON/autosave. They are scale references, not
 solids: no Walkthrough collision, excluded from GLB export, and
 never boolean modifiers/targets.
+
+**Selection area** (inspector **Area** section, object / group /
+multi-selection / selected faces): **Coverage** is the horizontal
+footprint — the union of the up-facing surfaces' projections, so
+overlapping or stacked items count shared floor once — beside
+total **Surface area** (every face; overlapping solids count both
+shells). Readouts follow the unit system (m² Metric, ft²
+Imperial). When Mask/Intersection modifiers apply, the
+boolean-applied numbers headline as **Coverage (clipped)** — what
+Rendered panes draw — with the raw modelled numbers beside them:
+selecting a tatame-mat group clipped by a Room Space Intersection
+reports the square footage inside the room and the unclipped
+total. Modifier volumes mixed into a larger selection are
+excluded (selecting one alone measures it); face selections show
+face area + footprint, clipped the same way. Pure model in
+selection-area.js (exact scanline footprint union).
 
 **Wall In** (Model menu or inspector Actions, single object/group
 selected): generates wall/ceiling/floor boxes surrounding the

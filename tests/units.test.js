@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  formatImperialLength, formatLength, formatLengthVector,
+  formatArea, formatImperialLength, formatLength, formatLengthVector,
   formatSpeed, formatVolume, normalizeUnitSystem,
   parseLengthToMetres, unitSystemShortLabel,
 } from '../src/model/units.js';
@@ -106,6 +106,10 @@ test('vectors, volume and speed follow the system', () => {
     `(1', 6", 0")`);
   assert.equal(formatVolume(2, 'metric'), '2 m³');
   assert.equal(formatVolume(FT ** 3, 'imperial'), '1 ft³');
+  assert.equal(formatArea(2.5, 'metric'), '2.5 m²');
+  assert.equal(formatArea(FT ** 2, 'imperial'), '1 ft²');
+  assert.equal(formatArea(1, 'imperial'), '10.764 ft²');
+  assert.equal(formatArea(0.0004, 'metric'), '0.0004 m²');
   assert.equal(formatSpeed(4.2, 'metric'), '4.2m/s');
   assert.equal(formatSpeed(FT, 'imperial'), '1 ft/s');
 });

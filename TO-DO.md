@@ -561,3 +561,16 @@ the rest in the order proposed.
   like other items, persisted JSON/autosave/undo. No Walkthrough
   collision, excluded from GLB, never boolean modifier/target.
   Pure model/figure.js; tests in tests/figure.test.js.~~
+
+## Selection area / square footage — done in v1.72.0
+- ~~Inspector **Area** section for object/group/multi/face
+  selections: **Coverage** (horizontal footprint union of
+  up-facing surfaces — overlaps/stacking counted once, exact
+  scanline polygon union) + total **Surface area**, unit-aware
+  m²/ft². Mask/Intersection modifiers measured both ways:
+  boolean-applied **Coverage (clipped)** headlines (what Rendered
+  panes draw) beside raw modelled numbers, modifier names noted;
+  modifier volumes excluded from mixed selections, measured
+  alone; isolation scope honoured. Face selections show face
+  area + footprint, clipped likewise. Pure
+  model/selection-area.js; tests in tests/selection-area.test.js.~~

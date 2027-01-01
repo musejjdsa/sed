@@ -171,6 +171,19 @@ export const formatVolume = (cubicMetres, system = DEFAULT_UNIT_SYSTEM) => {
   return `${Number(cubicMetres.toFixed(3))} m³`;
 };
 
+// Area readout: m² in Metric, ft² (square feet) in Imperial.
+// Three decimals trimmed, like volume; tiny nonzero areas keep
+// three significant figures instead of rounding to 0.
+export const formatArea = (squareMetres, system = DEFAULT_UNIT_SYSTEM) => {
+  if (!Number.isFinite(squareMetres)) return '';
+  const imperial = normalizeUnitSystem(system) === 'imperial';
+  const value = imperial ? squareMetres / (FT ** 2) : squareMetres;
+  const text = value !== 0 && Math.abs(value) < 0.001
+    ? String(Number(value.toPrecision(3)))
+    : String(Number(value.toFixed(3)));
+  return `${text} ${imperial ? 'ft²' : 'm²'}`;
+};
+
 // Speed readout (walkthrough): m/s in Metric, decimal ft/s in
 // Imperial (ft/in-per-second would be unreadable).
 export const formatSpeed = (metresPerSecond, system = DEFAULT_UNIT_SYSTEM) => {

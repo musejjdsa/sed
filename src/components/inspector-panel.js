@@ -27,8 +27,9 @@ import {
 } from '../model/group-counts.js';
 import { escapeHtml } from './escape-html.js';
 import {
-  formatLength, parseLengthToMetres, unitSystemShortLabel,
+  formatArea, formatLength, parseLengthToMetres, unitSystemShortLabel,
 } from '../model/units.js';
+import { selectionArea } from '../model/selection-area.js';
 import {
   VISIBILITY_LABELS, effectiveVisibility, nodeVisibility,
 } from '../model/visibility.js';
@@ -201,6 +202,53 @@ export class InspectorPanel extends HTMLElement {
           }
         });
       });
+    };
+    // Area readout (selection-area.js): horizontal coverage
+    // (footprint union of up-facing surfaces — overlaps count
+    // once) and total surface area. When Mask/Intersection
+    // modifiers apply, the boolean-applied numbers headline (what
+    // Rendered panes draw — mats clipped inside a Room Space) and
+    // the raw modelled numbers sit beside them.
+    const areaField = () => {
+      const area = selectionArea(scene, selection, {
+        isolatedIds: store.isolation ? store.isolatedNodeIdSet() : null,
+      });
+      if (!area) return '';
+      const fmt = (value) => formatArea(value, unitSystem);
+      const row = (label, value, headline = false) => `
+          <div class="area-row${headline ? ' area-headline' : ''}">
+            <span>${label}</span><strong>${fmt(value)}</strong>
+          </div>`;
+      const surfaceLabel = area.faceCount ? 'Face area' : 'Surface area';
+      const overlap = Math.max(
+        area.applied.coverageSum - area.applied.coverage,
+        area.raw.coverageSum - area.raw.coverage,
+      ) > 1e-9;
+      const notes = [
+        area.faceCount
+          ? 'Coverage is the selected faces’ horizontal footprint.'
+          : 'Coverage is the footprint union of up-facing surfaces'
+            + `${overlap ? ' — overlaps counted once' : ''}.`,
+        area.hasModifiers
+          ? `Clipped/cut by ${area.modifierNames.join(', ')}`
+            + ' (Mask/Intersection, as Rendered panes draw it).'
+          : '',
+        area.excludedModifierCount
+          ? `${area.excludedModifierCount} modifier volume`
+            + `${area.excludedModifierCount === 1 ? '' : 's'} excluded.`
+          : '',
+      ].filter(Boolean);
+      return `
+      <div class="area-readout">
+        ${area.hasModifiers ? `
+        ${row('Coverage (clipped)', area.applied.coverage, true)}
+        ${row('Coverage (raw)', area.raw.coverage)}
+        ${row(`${surfaceLabel} (clipped)`, area.applied.surface)}
+        ${row(`${surfaceLabel} (raw)`, area.raw.surface)}` : `
+        ${row('Coverage', area.applied.coverage, true)}
+        ${row(surfaceLabel, area.applied.surface)}`}
+        ${notes.map((note) => `<p class="hint">${escapeHtml(note)}</p>`).join('')}
+      </div>`;
     };
     const moveButtons = `
       <div class="button-grid">
@@ -397,6 +445,7 @@ export class InspectorPanel extends HTMLElement {
           ${rotationFields()}
           ${moveButtons}`)}
         ${section('dimensions', 'Dimensions', dimensionFields())}
+        ${section('area', 'Area', areaField())}
         ${section('material', 'Material', materialLine())}
         ${section('pivot', 'Pivot', pivotFields())}`;
       bindCentroidPosition();
@@ -431,6 +480,7 @@ export class InspectorPanel extends HTMLElement {
           ${moveButtons}`)}
         ${section('dimensions', 'Dimensions',
           hasMesh ? dimensionFields() : '')}
+        ${section('area', 'Area', hasMesh ? areaField() : '')}
         ${section('material', 'Material', materialLine())}
         ${section('actions', 'Actions', unionButton + cleanupButton)}
         ${section('pivot', 'Pivot', pivotFields())}` : `
@@ -675,6 +725,8 @@ export class InspectorPanel extends HTMLElement {
         ${moveButtons}`)}
       ${section('dimensions', 'Dimensions',
         node.kind === 'reference' || node.kind === 'figure' ? '' : dimensionFields())}
+      ${section('area', 'Area',
+        node.kind === 'reference' || node.kind === 'figure' ? '' : areaField())}
       ${section('material', 'Material',
         node.kind === 'reference' || node.kind === 'figure' ? '' : materialLine())}
       ${section('visibility', 'Visibility', visibilityField)}
