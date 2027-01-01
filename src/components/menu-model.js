@@ -81,6 +81,15 @@ export const buildMenus = (state) => [
         shortcut: 'Del', disabled: !state.hasSelection,
       }),
       sep(),
+      // Selection locks: locked items/groups cannot be selected
+      // (clicks pass through); unlock from the Scene list.
+      item('lock-selection', 'Lock Selection', {
+        disabled: !state.hasSelection,
+      }),
+      item('unlock-all', 'Unlock All', {
+        disabled: !state.hasLocked,
+      }),
+      sep(),
       item('group', 'Group', {
         shortcut: 'Ctrl+G', disabled: state.selectionCount < 2,
       }),
@@ -293,6 +302,7 @@ export const menuStateFromStore = (store) => {
     canUndo: store.undoStack.length > 0,
     canRedo: store.redoStack.length > 0,
     hasSelection: selection.nodes.length > 0,
+    hasLocked: store.hasLockedNodes(),
     selectionCount: store.selectedRootIds().length,
     singleGroup: single?.kind === 'group',
     canUngroup: selection.nodes.some(

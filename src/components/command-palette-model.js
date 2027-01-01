@@ -27,6 +27,8 @@ const DISABLED_REASONS = {
   'duplicate-linked': 'Needs a selection',
   'make-single-user': 'Needs an instance in the selection',
   delete: 'Needs a selection',
+  'lock-selection': 'Needs a selection',
+  'unlock-all': 'Nothing is locked',
   group: 'Needs at least two selected items',
   ungroup: 'Needs a selected group',
   'merge-weld': 'Needs mergeable objects in Object mode',

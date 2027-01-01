@@ -241,14 +241,16 @@ export const fitReference = ({ view, viewHeight, center, aspect } = {}) => {
 // hidden, and not in perspective panes it opts out of.
 export const isReferencePickable = (node, {
   mode = 'object', perspective = false, visibility = null,
+  locked = null,
 } = {}) => (
   node?.kind === 'reference'
   && mode === 'object'
   // Ghost/Off planes pass viewport clicks through (like locked);
-  // `visibility` lets the caller pass the effective (ancestor-
-  // combined) state, defaulting to the node's own.
+  // `visibility`/`locked` let the caller pass the effective
+  // (ancestor-combined) state, defaulting to the node's own — a
+  // plane inside a locked group is unpickable like a locked one.
   && (visibility ?? nodeVisibility(node)) === 'on'
-  && node.locked !== true
+  && (locked ?? node.locked) !== true
   && !(perspective && node.showInPerspective === false)
 );
 

@@ -59,6 +59,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   group-counts.js           group member counts for outliner/inspector (tested)
   reference.js              reference image planes: defaults, orientation
   visibility.js             tri-state On/Ghost/Off visibility (tested)
+  locking.js                selection locks, group-effective (tested)
 src/app/
   store.js                  state, selection, actions, undo history
   autosave.js               scene autosave to localStorage (tested)
@@ -200,7 +201,7 @@ selection — the whole scene when nothing is selected) act on the
 active pane / its view type. The top bar holds the
 menu bar (File: New Scene/Import/Export JSON/Export GLB; Edit: undo/duplicate/
 duplicate linked/make single user/delete/
-group/Merge & Weld/Boolean Union/Cleanup/Join Faces/Align; Model: add
+group/Lock Selection/Unlock All/Merge & Weld/Boolean Union/Cleanup/Join Faces/Align; Model: add
 primitives/reference, cleave/inset/extrude/split/create face/join faces/bake/
 Boolean Union/Cleanup/Align, Apply Transforms,
 Pivot, Flip Faces/Recalculate Outside; View: frame,
@@ -250,6 +251,24 @@ JSON and autosave; legacy `visible: false` migrates to Off. Mask
 cutting is display-independent: a Ghost/Off mask still cuts its
 target in Rendered panes, and a Ghost target shows its cut result
 ghosted.
+
+**Locks:** every Scene-list row (object, group, reference
+plane) has a padlock toggle, and the inspector's Visibility
+section has a **Locked** checkbox. A locked item cannot be
+selected in any mode — viewport clicks, hover, marquee and
+Ctrl-drill skip it and pass through to whatever is behind, its
+vertices/edges/faces are unpickable, and locking a selected
+item deselects it. Locking a group locks its whole subtree
+(descendants keep their own lock flags underneath, restored
+when the group unlocks); locked rows dim and carry a `locked`
+badge. Unlock from the row padlock or right-click **Unlock**
+(a row locked via its group names the group and unlocks it);
+**Edit > Lock Selection** locks the selection, **Edit >
+Unlock All** clears every lock. Locked items still render,
+cut/be cut as boolean modifiers, collide in Walkthrough, and
+move with an unlocked ancestor group — the lock bars selection
+only. Locks are undoable and saved in Export/Import JSON and
+autosave (reference planes' older lock flag is the same flag).
 
 **Isolate Selection** (View menu, `Alt+I`; `I` alone is Inset)
 hides everything except the selected object(s), group descendants,
@@ -969,8 +988,7 @@ the aspect ratio), opacity, depth (behind model / normal 3D
 occlusion / in front for tracing), side (front only / both), show in
 Perspective, flip horizontal/vertical, locked, visibility, and
 align-to-view buttons. Eye (On/Ghost/Off) and lock toggles sit on its Scene-list
-row; a locked plane ignores viewport clicks (select it in the list
-to unlock). Planes group, duplicate and delete like objects, are
+row; a locked plane ignores viewport clicks (unlock it in the list). Planes group, duplicate and delete like objects, are
 saved in Export/Import JSON (image embedded, downscaled to at most
 2048px), and old scenes with per-view reference images import as
 planes facing their views.

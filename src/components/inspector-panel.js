@@ -609,7 +609,6 @@ export class InspectorPanel extends HTMLElement {
           ${checkbox('perspective', 'Show in Perspective', node.showInPerspective)}
           ${checkbox('flip-h', 'Flip Horizontal', node.flipH)}
           ${checkbox('flip-v', 'Flip Vertical', node.flipV)}
-          ${checkbox('locked', 'Locked (clicks pass through)', node.locked)}
         </div>
         <p class="hint">Align to view (keeps position):</p>
         <div class="button-grid">
@@ -619,6 +618,8 @@ export class InspectorPanel extends HTMLElement {
       </fieldset>`
       : '';
     const visibilityField = `
+      <sed-checkbox data-node-locked data-focus-key="node-locked"
+        ${node.locked ? 'checked' : ''}>Locked (cannot be selected; clicks pass through)</sed-checkbox>
       <label class="field">
         <span>Visibility${effectiveVisibility(scene, node.id) !== nodeVisibility(node)
           ? ` <span>effective ${VISIBILITY_LABELS[effectiveVisibility(scene, node.id)]} via group</span>`
@@ -727,6 +728,12 @@ export class InspectorPanel extends HTMLElement {
       store.setVisibility(node.id, event.target.value);
       event.target.blur();
     });
+    // Locking deselects the node (locked = unselectable), so the
+    // inspector empties; unlock from the Scene list padlock.
+    this.querySelector('[data-node-locked]')
+      ?.addEventListener('change', (event) => {
+        store.setLocked(node.id, event.target.checked);
+      });
     this.querySelectorAll('[data-primitive-segments]').forEach((input) => {
       input.addEventListener('change', () => {
         const field = input.dataset.primitiveSegments;
@@ -802,7 +809,6 @@ export class InspectorPanel extends HTMLElement {
     toggle('[data-ref-perspective]', 'showInPerspective', 'show in Perspective');
     toggle('[data-ref-flip-h]', 'flipH', 'flip horizontal');
     toggle('[data-ref-flip-v]', 'flipV', 'flip vertical');
-    toggle('[data-ref-locked]', 'locked', 'locked');
     this.wireCrop(node);
     this.querySelectorAll('[data-ref-align]').forEach((button) => {
       button.addEventListener('click', () => {

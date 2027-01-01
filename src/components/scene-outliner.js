@@ -5,7 +5,10 @@
 // top-level ancestor. Every row carries the tri-state eye
 // (On -> Ghost -> Off -> On; model/visibility.js): Ghost/Off rows
 // stay selectable here while viewport clicks pass through them.
-// Reference rows also carry the lock toggle.
+// Every row also carries the lock toggle (padlock): a locked
+// item/group cannot be selected anywhere — viewport clicks pass
+// through it, this row only unlocks/renames/reorders it, and a
+// locked group locks its subtree effectively (locking.js).
 //
 // Rename: double-click a row, F2 with one node selected, or the
 // context menu's Rename opens an inline editor (Enter/blur commits,
@@ -62,6 +65,9 @@ import {
 import {
   VISIBILITY_LABELS, effectiveVisibility, nextVisibility, nodeVisibility,
 } from '../model/visibility.js';
+import {
+  effectiveLocked, lockingNodeId, nodeLocked,
+} from '../model/locking.js';
 
 import { escapeHtml } from './escape-html.js';
 import {
@@ -346,9 +352,12 @@ export class SceneOutliner extends HTMLElement {
     this._contextMenu = { id, x, y };
     // Right-click selects the row, unless it is already part of
     // a multi-selection — then the selection is preserved so
-    // Duplicate/Delete/Group act on all of it. selectNodes emits
-    // synchronously and render() picks up _contextMenu.
-    if (!store.selection.nodes.includes(id)) store.selectNodes([id]);
+    // Duplicate/Delete/Group act on all of it. A locked row is
+    // never selected; its menu is row-local (Unlock/Rename/…).
+    // selectNodes emits synchronously and render() picks up
+    // _contextMenu.
+    if (effectiveLocked(store.scene, id)) this.render();
+    else if (!store.selection.nodes.includes(id)) store.selectNodes([id]);
     else this.render();
     this.querySelector('[data-context-action]')?.focus();
   }
@@ -370,7 +379,16 @@ export class SceneOutliner extends HTMLElement {
     const nestInstances = store.nestInstancesInOutliner !== false;
     const instanceParentIds = nestInstances
       ? collectInstanceParentIds(store.scene) : [];
+    const locked = effectiveLocked(store.scene, id);
+    const viaId = lockingNodeId(store.scene, id);
     return {
+      locked,
+      lockLabel: locked
+        ? (viaId && viaId !== id
+          ? `Unlock (locked via ${store.scene.nodes[viaId].name})`
+          : 'Unlock')
+        : (store.selection.nodes.length > 1
+          ? 'Lock Selection' : 'Lock'),
       selectionCount: store.selection.nodes.length,
       rootCount: store.selectedRootIds().length,
       hasGroup: store.selection.nodes.some(
@@ -419,6 +437,12 @@ export class SceneOutliner extends HTMLElement {
       store.setVisibilityMany(
         store.selection.nodes, action.slice('visibility-'.length),
       );
+    } else if (action === 'toggle-lock') {
+      // Locked row: unlock it (clearing locked ancestors).
+      // Unlocked row: it is the selection (or part of it), so
+      // lock the whole selection.
+      if (effectiveLocked(store.scene, id)) store.toggleLocked(id);
+      else store.lockSelection();
     } else if (action === 'duplicate') store.duplicateSelected();
     else if (action === 'duplicate-linked') store.duplicateLinkedSelected();
     else if (action === 'make-single-user') store.makeSingleUserSelected();
@@ -539,8 +563,7 @@ export class SceneOutliner extends HTMLElement {
         : intersectTarget
           ? `Intersection for ${intersectTarget.name} — hidden in Rendered panes, only the inside of its target shows there`
         : node.kind === 'reference'
-          ? `Reference plane${node.locked ? ' (locked — viewport clicks pass through)' : ''}`
-            + ' — Shift-click to add to selection'
+          ? 'Reference plane — Shift-click to add to selection'
           : `${node.kind === 'group' ? 'Group' : 'Object'} — Shift-click to add to selection`)
         + (node.kind === 'group'
           ? ` — ${formatGroupCountBreakdown(counts)}`
@@ -554,9 +577,16 @@ export class SceneOutliner extends HTMLElement {
               + ` (${instances - 1} nested${collapsed ? ' hidden in list' : ''});`
               + ' Left/Right collapses/expands'
             : '')
-        + ' — drag to move into/out of a group; double-click or right-click to rename';
+        + (locked
+          ? ` — locked${lockedVia ? ` via ${lockedVia}` : ''}: cannot be selected, clicks pass through; padlock or right-click to unlock`
+          : ' — drag to move into/out of a group; double-click or right-click to rename');
       const ownVisibility = nodeVisibility(node);
       const effective = effectiveVisibility(store.scene, id);
+      const ownLocked = nodeLocked(node);
+      const locked = effectiveLocked(store.scene, id);
+      const lockedViaId = lockingNodeId(store.scene, id);
+      const lockedVia = lockedViaId && lockedViaId !== id
+        ? store.scene.nodes[lockedViaId].name : null;
       const next = nextVisibility(ownVisibility);
       const eyeTitle = `Visibility: ${VISIBILITY_LABELS[ownVisibility]}`
         + (effective !== ownVisibility
@@ -577,13 +607,19 @@ export class SceneOutliner extends HTMLElement {
                 + `; activate for ${VISIBILITY_LABELS[next]}`)}">
               ${EYE_ICONS[ownVisibility]}</sed-button>
           </sed-tooltip>`;
-      const lock = node.kind === 'reference' ? `
-          <sed-tooltip text="${node.locked ? 'Unlock (viewport clicks select it)' : 'Lock (viewport clicks pass through)'}">
-            <sed-button variant="icon" toggle data-ref-locked="${escapeHtml(id)}"
-              data-focus-key="lock-${escapeHtml(id)}" ${node.locked ? 'pressed' : ''}
-              aria-label="${node.locked ? 'Unlock' : 'Lock'} ${escapeHtml(node.name)}">
-              ${node.locked ? LOCK_ICON : UNLOCK_ICON}</sed-button>
-          </sed-tooltip>` : '';
+      const lockTitle = locked
+        ? `Locked${lockedVia ? ` via ${lockedVia}` : ''} — cannot be selected; click to unlock`
+        : 'Lock (cannot be selected; clicks pass through)';
+      const lock = `
+          <sed-tooltip text="${escapeHtml(lockTitle)}">
+            <sed-button variant="icon" toggle data-locked="${escapeHtml(id)}"
+              data-locked-state="${ownLocked ? 'own' : locked ? 'inherited' : 'off'}"
+              class="lock-toggle${locked ? ' lock-on' : ''}"
+              data-focus-key="lock-${escapeHtml(id)}" ${locked ? 'pressed' : ''}
+              aria-label="${escapeHtml(`${locked ? 'Unlock' : 'Lock'} ${node.name}`
+                + (lockedVia ? ` (locked via ${lockedVia})` : ''))}">
+              ${locked ? LOCK_ICON : UNLOCK_ICON}</sed-button>
+          </sed-tooltip>`;
       const toggles = eye + lock;
       const disclosure = collapsible ? `
           <sed-button variant="icon" data-disclosure="${escapeHtml(id)}"
@@ -619,11 +655,15 @@ export class SceneOutliner extends HTMLElement {
               data-collapsed="${collapsed}"
               data-focus-key="row-${escapeHtml(id)}"
               ${filtering ? `data-filter-match="${Boolean(entry.filterMatch)}"` : ''}
-              class="outliner-row${effective !== 'on' ? ` outliner-${effective}` : ''}${filtering && !entry.filterMatch ? ' outliner-filter-context' : ''}" ${selected ? 'pressed' : ''}
+              class="outliner-row${effective !== 'on' ? ` outliner-${effective}` : ''}${locked ? ' outliner-locked' : ''}${filtering && !entry.filterMatch ? ' outliner-filter-context' : ''}" ${selected ? 'pressed' : ''}
+              ${locked ? 'aria-disabled="true"' : ''}
               style="--depth:${depth}" title="${escapeHtml(title)}"
               ${collapsible ? `aria-expanded="${!collapsed}"` : ''}
               aria-haspopup="menu">
               ${swatch}<span>${escapeHtml(label)}</span>
+              ${locked
+                ? `<span class="locked-badge" aria-label="locked${lockedVia ? ` via ${escapeHtml(lockedVia)}` : ''}">locked</span>`
+                : ''}
               ${counts
                 ? `<span class="group-count-badge" aria-label="${escapeHtml(formatGroupCountBreakdown(counts))}">${escapeHtml(formatGroupCountBadge(counts))}</span>`
                 : ''}
@@ -732,6 +772,8 @@ export class SceneOutliner extends HTMLElement {
     if (event.button !== 0 || event.shiftKey || event.metaKey
       || event.ctrlKey || event.altKey || this._renamingId
       || this._drag) return;
+    // Locked rows don't drag (they can't be selected either).
+    if (effectiveLocked(this._store.scene, id)) return;
     const store = this._store;
     const ids = store.selection.nodes.includes(id)
       ? normalizeNodeSelection(store.scene, store.selection.nodes)
@@ -951,13 +993,22 @@ export class SceneOutliner extends HTMLElement {
       });
       button.addEventListener('click', (event) => {
         if (Date.now() < (this._suppressClickUntil ?? 0)) return;
+        if (effectiveLocked(store.scene, id)) {
+          const viaId = lockingNodeId(store.scene, id);
+          const via = viaId && viaId !== id
+            ? ` via ${store.scene.nodes[viaId].name}` : '';
+          store.setStatus(
+            `${store.scene.nodes[id].name} is locked${via} — padlock or right-click to unlock`,
+          );
+          return;
+        }
         if (event.shiftKey) store.toggleNode(id);
         else store.selectNodes([id]);
       });
       button.addEventListener('dblclick', (event) => {
         if (Date.now() < (this._suppressClickUntil ?? 0)) return;
         event.preventDefault();
-        store.selectNodes([id]);
+        if (!effectiveLocked(store.scene, id)) store.selectNodes([id]);
         this.startRename(id);
       });
       button.addEventListener('keydown', (event) => {
@@ -1003,7 +1054,7 @@ export class SceneOutliner extends HTMLElement {
           }
         } else if (event.key === 'F2') {
           event.preventDefault();
-          store.selectNodes([id]);
+          if (!effectiveLocked(store.scene, id)) store.selectNodes([id]);
           this.startRename(id);
         } else if (event.key === 'ContextMenu'
           || (event.shiftKey && event.key === 'F10')) {
@@ -1052,12 +1103,9 @@ export class SceneOutliner extends HTMLElement {
         store.cycleVisibility(button.dataset.visibility);
       });
     });
-    this.querySelectorAll('[data-ref-locked]').forEach((button) => {
+    this.querySelectorAll('[data-locked]').forEach((button) => {
       button.addEventListener('click', () => {
-        const id = button.dataset.refLocked;
-        const node = store.scene.nodes[id];
-        store.updateReference(id, { locked: !node.locked });
-        store.setStatus(`${node.name}: locked ${node.locked ? 'on' : 'off'}`);
+        store.toggleLocked(button.dataset.locked);
       });
     });
     this.wireContextMenu();

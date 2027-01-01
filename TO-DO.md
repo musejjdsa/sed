@@ -510,3 +510,21 @@ the rest in the order proposed.
   on the joined face, instances propagate, parametric params
   cleared. Tests in tests/join-faces.test.js (U-shape, chain,
   T-junction, collinear-kept, material, refusals, hole).~~
+
+## Selection locks — done in v1.69.0
+- ~~**Locks on items/groups** preventing selection: padlock
+  toggle on every Scene-list row (locked badge + dimmed row),
+  inspector Locked checkbox (Visibility section; reference
+  planes' older lock flag unified), right-click Lock/Unlock
+  (locked rows get a row-local menu: Rename/Unlock/collapse/
+  reorder, since they cannot be selected), Edit > Lock
+  Selection / Unlock All. Group lock is effective over the
+  subtree, own flags preserved underneath; unlocking an
+  inherited row clears the locked ancestors. Locked nodes are
+  skipped by viewport picking in every mode (object/element/
+  marquee/Ctrl-drill), never hover-highlighted, and clicks pass
+  through to items behind (kept out of the pick/occlusion set
+  like Ghost); locking deselects. Store selection routes all
+  filter locked as a second gate. Undoable, persisted in scene
+  JSON/autosave, legacy scenes default unlocked. Pure
+  model/locking.js; tests in tests/locking.test.js.~~

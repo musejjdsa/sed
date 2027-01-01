@@ -46,6 +46,10 @@ import {
   nodeVisibility, setNodeVisibility,
 } from '../model/visibility.js';
 import {
+  anyNodeLocked, effectiveLocked, lockChainOf, lockingNodeId,
+  nodeLocked, setNodeLocked,
+} from '../model/locking.js';
+import {
   splitFace, extrudeFace, dissolveEdges, deleteFaces, dissolveVertices,
   insetFaces, maxInsetAmount, extrudeFaces, createFace, joinFaces,
 } from '../model/operations.js';
@@ -556,6 +560,97 @@ export class Store extends EventTarget {
     return after;
   }
 
+  // --- selection locks (outliner padlock) -----------------------------------
+  // Own flag per node; a locked group locks its subtree
+  // effectively (model/locking.js). Locked nodes leave the
+  // selection (pruneSelection) and cannot re-enter it until
+  // unlocked — viewport picking skips them entirely, so clicks
+  // pass through to whatever is behind. One undo step per call.
+  isLocked(id) {
+    return effectiveLocked(this.scene, id);
+  }
+
+  hasLockedNodes() {
+    return anyNodeLocked(this.scene);
+  }
+
+  // Set one node's own lock. Locking a selected node deselects
+  // it (and anything under it); unlocking a node still under a
+  // locked group leaves it effectively locked (status says so).
+  setLocked(id, locked) {
+    const node = this.scene.nodes[id];
+    if (!node) return null;
+    if (nodeLocked(node) === Boolean(locked)) return nodeLocked(node);
+    const after = this.mutate((scene) => (
+      setNodeLocked(scene.nodes[id], locked)
+    ));
+    const via = lockingNodeId(this.scene, id);
+    const viaName = via && via !== id
+      ? this.scene.nodes[via].name : null;
+    this.setStatus(after
+      ? `${node.name}: locked — clicks pass through, unlock in the Scene list`
+      : `${node.name}: unlocked`
+        + (viaName ? ` (still locked via ${viaName})` : ''));
+    this.recordDiagnostic('Lock', 'success',
+      `${node.name} (${node.kind}) locked ${after ? 'on' : 'off'}`
+      + (viaName ? `, effective via ${viaName}` : ''));
+    return after;
+  }
+
+  // Padlock / context-menu toggle: an effectively locked row
+  // unlocks fully (own flag + every locked ancestor, so the row
+  // is selectable again); an unlocked row locks its own flag.
+  toggleLocked(id) {
+    const node = this.scene.nodes[id];
+    if (!node) return null;
+    if (!effectiveLocked(this.scene, id)) return this.setLocked(id, true);
+    const chain = lockChainOf(this.scene, id)
+      .filter((chainId) => nodeLocked(this.scene.nodes[chainId]));
+    this.mutate((scene) => {
+      for (const chainId of chain) setNodeLocked(scene.nodes[chainId], false);
+    });
+    const names = chain.map((chainId) => this.scene.nodes[chainId].name);
+    this.setStatus(names.length === 1
+      ? `${names[0]}: unlocked`
+      : `${node.name}: unlocked (${names.join(', ')})`);
+    this.recordDiagnostic('Lock', 'success',
+      `${node.name} (${node.kind}) unlocked; cleared ${names.join(', ')}`);
+    return false;
+  }
+
+  // Edit > Lock Selection: lock every selected root (element
+  // selections lock their owner objects). Selection clears.
+  lockSelection() {
+    const targets = this.selectedRootIds()
+      .filter((id) => !nodeLocked(this.scene.nodes[id]));
+    if (!targets.length) return false;
+    this.mutate((scene) => {
+      for (const id of targets) setNodeLocked(scene.nodes[id], true);
+    });
+    const names = targets.map((id) => this.scene.nodes[id].name);
+    this.setStatus(names.length === 1
+      ? `${names[0]}: locked — unlock in the Scene list`
+      : `${names.length} items locked — unlock in the Scene list`);
+    this.recordDiagnostic('Lock', 'success',
+      `locked ${names.join(', ')}`);
+    return true;
+  }
+
+  // Edit > Unlock All: clear every own lock in the scene.
+  unlockAll() {
+    const targets = Object.values(this.scene.nodes)
+      .filter((node) => nodeLocked(node)).map((node) => node.id);
+    if (!targets.length) return false;
+    this.mutate((scene) => {
+      for (const id of targets) setNodeLocked(scene.nodes[id], false);
+    });
+    this.setStatus(targets.length === 1
+      ? 'Unlocked 1 item' : `Unlocked ${targets.length} items`);
+    this.recordDiagnostic('Lock', 'success',
+      `unlocked all (${targets.length})`);
+    return true;
+  }
+
   // --- rename (outliner double-click / F2, inspector Name) ------------------
   // Names are labels only: duplicates are allowed (ids are the
   // identity), surrounding whitespace is trimmed, and an empty
@@ -641,6 +736,15 @@ export class Store extends EventTarget {
   // and no-op landings refuse with status + diagnostic and leave
   // history untouched. Returns the plan (ok/changed/reason).
   moveNodesToParent(ids, parentId = null, index = null) {
+    if (ids.some((id) => effectiveLocked(this.scene, id))) {
+      const lockedNames = ids
+        .filter((id) => effectiveLocked(this.scene, id))
+        .map((id) => this.scene.nodes[id]?.name ?? id);
+      this.setStatus(`Move refused — ${lockedNames.join(', ')} locked`);
+      this.recordDiagnostic('Move to group', 'refused',
+        `${lockedNames.join(', ')}: locked`);
+      return { ok: false, changed: false, ids: [], reason: 'locked' };
+    }
     const plan = planReparent(this.scene, ids, parentId, index);
     const names = plan.ids.map((id) => this.scene.nodes[id]?.name ?? id);
     const destinationName = parentId
@@ -1182,16 +1286,22 @@ export class Store extends EventTarget {
 
   // --- selection --------------------------------------------------------------
   selectNodes(ids, { additive = false } = {}) {
+    // Locked nodes (own flag or locked ancestor group) never
+    // enter the selection — every route (viewport, marquee,
+    // outliner, internal follow-ups) funnels through here.
+    const selectable = ids.filter(
+      (id) => this.scene.nodes[id] && !effectiveLocked(this.scene, id),
+    );
     const nodes = additive
-      ? [...this.selection.nodes, ...ids]
-      : [...ids];
+      ? [...this.selection.nodes, ...selectable]
+      : [...selectable];
     // An ancestor covers its subtree: never keep both, or move /
     // delete / duplicate would act on the descendant twice.
     const normalized = normalizeNodeSelection(this.scene, nodes);
     // Active = last node handed in that survives normalization
     // (the last one the user selected/touched; Align moves it).
     // An additive call with nothing new keeps the previous active.
-    const touched = [...ids].reverse()
+    const touched = [...selectable].reverse()
       .find((id) => normalized.includes(id));
     this.selection = makeSelection(
       normalized,
@@ -1209,6 +1319,7 @@ export class Store extends EventTarget {
   // list. `element` ({kind:'face'|'vertex'|'edge', ...}) optionally
   // sets the element selection at the same time.
   addNodeToSelection(id, element = null) {
+    if (!this.scene.nodes[id] || effectiveLocked(this.scene, id)) return;
     const covering = this.selection.nodes.find(
       (selected) => selected !== id
         && descendantsOf(this.scene, selected).includes(id),
@@ -1228,6 +1339,8 @@ export class Store extends EventTarget {
 
   toggleNode(id) {
     if (!this.scene.nodes[id]) return;
+    if (effectiveLocked(this.scene, id)
+      && !this.selection.nodes.includes(id)) return;
     let nodes;
     if (this.selection.nodes.includes(id)) {
       nodes = this.selection.nodes.filter((n) => n !== id);
@@ -1266,11 +1379,15 @@ export class Store extends EventTarget {
   // object(s): `nodes` mirrors the element owners so the outliner,
   // active-vertex rule and object actions stay in sync.
   selectElements(elements, { additive = false } = {}) {
-    const merged = additive
-      ? [...this.selection.elements, ...elements]
-      : [...elements];
+    const selectable = elements.filter(
+      (el) => !effectiveLocked(this.scene, el.nodeId),
+    );
+    const merged = (additive
+      ? [...this.selection.elements, ...selectable]
+      : [...selectable])
+      .filter((el) => !effectiveLocked(this.scene, el.nodeId));
     const owners = [...new Set(merged.map((el) => el.nodeId))];
-    const lastTouched = [...elements].reverse()
+    const lastTouched = [...selectable].reverse()
       .find((el) => owners.includes(el.nodeId))?.nodeId;
     const selection = makeSelection(
       owners,
@@ -1325,11 +1442,13 @@ export class Store extends EventTarget {
   }
 
   pruneSelection() {
-    const exists = (id) => Boolean(this.scene.nodes[id]);
+    const exists = (id) => Boolean(this.scene.nodes[id])
+      && !effectiveLocked(this.scene, id);
     const nodes = this.selection.nodes.filter(exists);
     const elements = this.selection.elements.filter((el) => {
       const node = this.scene.nodes[el.nodeId];
       if (node?.kind !== 'object') return false;
+      if (effectiveLocked(this.scene, el.nodeId)) return false;
       if (el.kind === 'vertex') return el.index < node.mesh.vertices.length;
       if (el.kind === 'face') return el.index < node.mesh.faces.length;
       return el.a < node.mesh.vertices.length && el.b < node.mesh.vertices.length;

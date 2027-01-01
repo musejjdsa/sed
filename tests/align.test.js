@@ -13,6 +13,7 @@ import {
   worldPosition,
 } from '../src/model/scene-model.js';
 import {
+  applyAlignInView, applyDistributeInView,
   planAlignInView, planDistributeInView,
 } from '../src/model/align.js';
 import { buildMenus, menuStateFromStore } from '../src/components/menu-model.js';
@@ -237,23 +238,24 @@ test('align: edge refusals — ancestor, locked mover; locked extreme ok', () =>
     name: 'Ref plane', aspect: 1, width: 2, position: [8, 2, 0],
   });
   store.scene.nodes[plane].locked = true;
-  store.setView('front');
-  store.selectNodes([moving, plane]);
-  // Align Left: plane's min X (7) is the extreme, so Moving
-  // moves to it and the locked plane stays: locked extreme
-  // is fine.
-  let plan = store.alignSelectedInView('horizontal-min');
+  // Locked nodes are unselectable (v1.69), so the locked-mover
+  // guard is exercised at plan level: Align Left, plane's min
+  // X (7) is the extreme, Moving moves to it, plane stays.
+  let plan = planAlignInView(
+    store.scene, [moving, plane], 'front', 'horizontal-min', moving,
+  );
   assert.equal(plan.ok, true);
   assert.deepEqual(plan.extremeIds, [plane]);
+  applyAlignInView(store.scene, plan);
   assert.equal(nodeBoundsWorld(store.scene, moving).min[0], 7);
-  // Now push Moving further right so Align Right would have
-  // to move the locked plane:
+  // Push Moving further right so Align Right would have to
+  // move the locked plane: refused.
   store.scene.nodes[moving].position = [20, 5, 10];
-  const history = store.undoStack.length;
-  plan = store.alignSelectedInView('horizontal-max');
+  plan = planAlignInView(
+    store.scene, [moving, plane], 'front', 'horizontal-max', moving,
+  );
   assert.equal(plan.ok, false, 'locked plane would have to move');
-  assert.match(store.status, /locked/);
-  assert.equal(store.undoStack.length, history);
+  assert.match(plan.reason, /locked/);
 });
 
 test('align: parent-adjusted move inside a rotated group lands exact', () => {
@@ -283,12 +285,13 @@ test('align: reference plane can move; locked mover refuses', () => {
   assert.deepEqual(centre(nodeBoundsWorld(store.scene, plane)).slice(0, 2), [0, 2]);
 
   store.scene.nodes[plane].locked = true;
-  store.selectNodes([a, plane]);
-  const history = store.undoStack.length;
-  const refused = store.alignSelectedInView('horizontal-min');
+  // Unselectable while locked (v1.69); plan-level guard refuses
+  // moving it.
+  const refused = planAlignInView(
+    store.scene, [a, plane], 'front', 'horizontal-min', plane,
+  );
   assert.equal(refused.ok, false);
-  assert.match(store.status, /locked/);
-  assert.equal(store.undoStack.length, history);
+  assert.match(refused.reason, /locked/);
 });
 
 test('align: refusals — perspective, <2 selected, element selection', () => {
@@ -554,17 +557,21 @@ test('distribute: locked interior reference refuses, locked end is fine', () => 
   });
   const c = addBox(store.scene, { name: 'C', position: [10, 0, 0] });
   store.scene.nodes[plane].locked = true;
-  store.setView('front');
-  store.selectNodes([a, plane, c]);
-  const history = store.undoStack.length;
-  assert.equal(store.distributeSelectedInView('horizontal').ok, false);
-  assert.match(store.status, /locked/);
-  assert.equal(store.undoStack.length, history);
+  // Unselectable while locked (v1.69); plan-level guard refuses
+  // a locked interior item.
+  const refused = planDistributeInView(
+    store.scene, [a, plane, c], 'front', 'horizontal',
+  );
+  assert.equal(refused.ok, false);
+  assert.match(refused.reason, /locked/);
 
   // Same locked plane as an outermost item: it never moves.
   store.scene.nodes[plane].position = [20, 0, 0];
-  const plan = store.distributeSelectedInView('horizontal');
+  const plan = planDistributeInView(
+    store.scene, [a, plane, c], 'front', 'horizontal',
+  );
   assert.equal(plan.ok, true);
+  applyDistributeInView(store.scene, plan);
   assert.equal(centre(nodeBoundsWorld(store.scene, plane))[0], 20);
   assert.equal(worldPosition(store.scene, c)[0], 10);
 });

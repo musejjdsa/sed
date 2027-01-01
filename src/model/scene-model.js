@@ -3,7 +3,7 @@
 //             materials: { [id]: material }, nextMaterialId: number }
 //   object node = { id, kind:'object', name, color, materialId, mesh,
 //                   meshId, position, rotationDeg, maskFor, intersectFor,
-//                   visibility,
+//                   locked, visibility,
 //                   visible, primitive? } — meshId names the shared
 //                   mesh data (scene.meshes library): nodes with the
 //                   same meshId are instances of one another and
@@ -26,7 +26,7 @@
 // likewise is not drawn in Rendered panes. A node is a mask or
 // an Intersection volume, never both (setting one clears the other).
 //   group  node = { id, kind:'group',  name, children:[id,...], position,
-//                   rotationDeg, maskFor, intersectFor, visibility,
+//                   rotationDeg, maskFor, intersectFor, locked, visibility,
 //                   visible } — a group modifier's volume is the
 //                   union of its descendant objects
 //   reference node = { id, kind:'reference', name, position, rotationDeg,
@@ -37,7 +37,9 @@
 //                      baked pair is the quad's offset/orientation
 //                      inside the node (Apply Transforms)
 // visibility is the tri-state eye ('on'|'ghost'|'off', see
-// visibility.js); visible is its synced boolean mirror.
+// visibility.js); visible is its synced boolean mirror. locked
+// (locking.js) bars selection; a locked group locks its subtree
+// effectively, own flags preserved underneath.
 // (see src/model/reference.js); height is width / aspect, derived.
 // A node's position/rotationDeg are local to its parent group (or world at
 // the root). All functions are pure-ish: they mutate the scene passed in
@@ -268,6 +270,7 @@ const addPrimitive = (scene, {
     rotationDeg: [0, 0, 0],
     maskFor: null,
     intersectFor: null,
+    locked: false,
     visibility: 'on',
     visible: true,
     ...(primitive ? { primitive: { ...primitive } } : {}),
@@ -1759,6 +1762,7 @@ export const generateWallIn = (scene, referenceId, options = {}) => {
     rotationDeg: [0, 0, 0],
     maskFor: null,
     intersectFor: null,
+    locked: false,
     visibility: 'on',
     visible: true,
   };
@@ -1796,6 +1800,7 @@ export const generateWallIn = (scene, referenceId, options = {}) => {
       rotationDeg: [0, 0, 0],
       maskFor: null,
       intersectFor: null,
+      locked: false,
       visibility: 'on',
       visible: true,
     };
@@ -2047,6 +2052,7 @@ export const groupNodes = (scene, ids) => {
     rotationDeg: [0, 0, 0],
     maskFor: null,
     intersectFor: null,
+    locked: false,
     visibility: 'on',
     visible: true,
   };
@@ -3864,6 +3870,7 @@ const convertSpaceScene = (data) => {
         ? groupMaskTarget : (groupMaskTarget?.id ?? null),
       intersectFor: typeof groupIntersectTarget === 'string'
         ? groupIntersectTarget : (groupIntersectTarget?.id ?? null),
+      locked: entry.locked === true,
       visibility: normalizeVisibility(entry.visibility, entry.visible),
       visible: normalizeVisibility(entry.visibility, entry.visible) !== 'off',
     };
@@ -3934,6 +3941,7 @@ const convertSpaceScene = (data) => {
           ? maskTarget : (maskTarget?.id ?? null),
         intersectFor: typeof intersectTarget === 'string'
           ? intersectTarget : (intersectTarget?.id ?? null),
+        locked: entry.locked === true,
         visibility: normalizeVisibility(entry.visibility, entry.visible),
         visible: normalizeVisibility(entry.visibility, entry.visible) !== 'off',
       };
@@ -4015,6 +4023,9 @@ const normalizeHierarchy = (scene) => {
     node.id = id;
     // Tri-state visibility; legacy visible:false -> 'off'.
     normalizeNodeVisibility(node);
+    // Selection lock (all kinds; legacy scenes: only reference
+    // planes carried it, objects/groups default unlocked).
+    node.locked = node.locked === true;
     node.name = typeof node.name === 'string' && node.name ? node.name : id;
     node.position = vec3From(node.position);
     node.rotationDeg = vec3From(node.rotationDeg);

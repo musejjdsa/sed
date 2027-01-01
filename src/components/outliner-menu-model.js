@@ -9,6 +9,7 @@
 import { VISIBILITY_LABELS } from '../model/visibility.js';
 
 // state: { selectionCount, rootCount, hasGroup, canMergeWeld,
+//          locked, lockLabel,
 //          canMakeSingleUser, visibility, siblingIndex,
 //          siblingCount, isGroup, groupCollapsed, hasAnyGroup,
 //          anyGroupCollapsed, anyGroupExpanded, moveTargets,
@@ -20,6 +21,69 @@ import { VISIBILITY_LABELS } from '../model/visibility.js';
 // Move Up/Bring to Front disable at the top, Down/Back at the end.
 export const buildOutlinerContextMenu = (state) => {
   const item = (id, label, extra = {}) => ({ id, label, ...extra });
+  // A locked row is not selected (it cannot be), so selection-
+  // acting items would hit the wrong nodes: its menu is Rename,
+  // Unlock, collapse and sibling reorder (all row-local) only.
+  if (state.locked) {
+    const lockedItems = [
+      item('rename', 'Rename', { shortcut: 'F2' }),
+      item('toggle-lock', state.lockLabel ?? 'Unlock'),
+    ];
+    if (state.isGroup || state.hasAnyGroup
+      || state.isInstanceParent || state.hasAnyInstanceParent) {
+      const filtering = Boolean(state.filtering);
+      lockedItems.push({ separator: true });
+      if (state.isGroup) {
+        lockedItems.push(item(
+          'toggle-collapse-group',
+          state.groupCollapsed ? 'Expand Group' : 'Collapse Group',
+          { disabled: filtering },
+        ));
+      }
+      if (state.isInstanceParent) {
+        lockedItems.push(item(
+          'toggle-collapse-instances',
+          state.instancesCollapsed ? 'Expand Instances' : 'Collapse Instances',
+          { disabled: filtering },
+        ));
+      }
+      if (state.hasAnyGroup) {
+        lockedItems.push(item('collapse-all-groups', 'Collapse All Groups', {
+          disabled: filtering || !state.anyGroupExpanded,
+        }));
+        lockedItems.push(item('expand-all-groups', 'Expand All Groups', {
+          disabled: filtering || !state.anyGroupCollapsed,
+        }));
+      }
+      if (state.hasAnyInstanceParent) {
+        lockedItems.push(item(
+          'collapse-all-instances', 'Collapse All Instances', {
+            disabled: filtering || !state.anyInstancesExpanded,
+          },
+        ));
+        lockedItems.push(item(
+          'expand-all-instances', 'Expand All Instances', {
+            disabled: filtering || !state.anyInstancesCollapsed,
+          },
+        ));
+      }
+    }
+    const atTopLocked = !(state.siblingIndex > 0);
+    const atBottomLocked = !(state.siblingIndex
+      < (state.siblingCount ?? 1) - 1);
+    lockedItems.push({ separator: true });
+    lockedItems.push(item('move-up', 'Move Up', { disabled: atTopLocked }));
+    lockedItems.push(item('move-down', 'Move Down', {
+      disabled: atBottomLocked,
+    }));
+    lockedItems.push(item('bring-to-front', 'Bring to Front', {
+      disabled: atTopLocked,
+    }));
+    lockedItems.push(item('send-to-back', 'Send to Back', {
+      disabled: atBottomLocked,
+    }));
+    return lockedItems;
+  }
   const items = [
     item('rename', 'Rename', { shortcut: 'F2' }),
     item('duplicate', 'Duplicate', { shortcut: 'Ctrl+D' }),
@@ -27,6 +91,7 @@ export const buildOutlinerContextMenu = (state) => {
     ...(state.canMakeSingleUser
       ? [item('make-single-user', 'Make Single User')] : []),
     item('delete', 'Delete', { shortcut: 'Del' }),
+    item('toggle-lock', state.lockLabel ?? 'Lock'),
     { separator: true },
   ];
   if (state.rootCount >= 2) {
