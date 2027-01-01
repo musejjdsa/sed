@@ -534,3 +534,16 @@ the rest in the order proposed.
   const declarations, throwing on outliner render; declarations
   moved above the title, source-order regression test in
   tests/locking.test.js.~~
+
+## Duplicate lands in current view — done in v1.70.0
+- ~~Plain + linked duplicate (object/group/reference plane,
+  multi-selection included) keeps the usual small offset only
+  when the copy's combined bounds centre stays inside the
+  active pane; otherwise the copies shift to the centre of the
+  current view (ortho depth / Top-view height / perspective
+  depth preserved, behind-camera lands on the orbit target),
+  status notes "placed in current view", selection lands on
+  the copies. One shared offset preserves relative layout.
+  Pure model/duplicate-placement.js; activePaneInfo now carries
+  view width/aspect plus ortho screen axes or the perspective
+  camera basis. Tests in tests/duplicate-placement.test.js.~~

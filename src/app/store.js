@@ -38,6 +38,9 @@ import {
 } from '../model/scene-model.js';
 import { planWallIn } from '../model/wall-in.js';
 import {
+  duplicatePlacement, unionBounds,
+} from '../model/duplicate-placement.js';
+import {
   appliedCropFields, fitReference, normalizeCrop, normalizeReference,
   referenceRotationForView,
 } from '../model/reference.js';
@@ -232,10 +235,12 @@ export class Store extends EventTarget {
     // material the Materials panel edits / Apply assigns.
     ensureSceneMaterials(this.scene);
     this.selectedMaterialId = Object.keys(this.scene.materials)[0] ?? null;
-    // Set by modeler-app: () => ({ view, viewHeight, center }) for
-    // the active pane, so a new reference plane can face that view,
-    // fitted to 90% of its visible height and centered on its view
-    // center. Null in standalone/test use (front, 9m, origin).
+    // Set by modeler-app: () => ({ view, viewHeight, viewWidth,
+    // aspect, center, u/v or camera basis }) for the active pane,
+    // so a new reference plane can face that view, fitted to 90% of
+    // its visible height and centered on its view center, and a
+    // duplicate can be kept inside the current view. Null in
+    // standalone/test use (front, 9m, origin).
     this.activePaneInfo = null;
     // Set by modeler-app: () => world direction from the scene
     // toward the active pane's camera, so a free-standing created
@@ -1898,16 +1903,37 @@ export class Store extends EventTarget {
     } else this.clearSelection();
   }
 
+  // One shared offset for every copy, from the selection's combined
+  // world bounds: the usual small offset, unless that would land
+  // the copies' centre outside the active pane — then they are
+  // shifted to the centre of the current view instead (depth /
+  // height preserved; duplicate-placement.js). No pane description
+  // (standalone/test use) keeps the default offset.
+  duplicateOffsetFor(ids) {
+    const bounds = unionBounds(
+      ids.map((id) => nodeBoundsWorld(this.scene, id)),
+    );
+    let info = null;
+    try {
+      info = this.activePaneInfo?.() ?? null;
+    } catch {
+      info = null;
+    }
+    return duplicatePlacement(bounds, info);
+  }
+
   duplicateSelected() {
     const ids = this.selectedRootIds();
     if (!ids.length) return;
+    const { offset, recentered } = this.duplicateOffsetFor(ids);
     const copies = this.mutate((scene) => ids.map(
-      (id) => duplicateNode(scene, id),
+      (id) => duplicateNode(scene, id, offset),
     ).filter(Boolean));
     this.selectNodes(copies);
-    this.setStatus(copies.length === 1
+    this.setStatus((copies.length === 1
       ? `Duplicated to ${this.scene.nodes[copies[0]].name}`
-      : `Duplicated ${copies.length} items`);
+      : `Duplicated ${copies.length} items`)
+      + (recentered ? ' (placed in current view)' : ''));
   }
 
   // Duplicate Linked (Alt+D): instances sharing mesh/materials/
@@ -1916,14 +1942,16 @@ export class Store extends EventTarget {
   duplicateLinkedSelected() {
     const ids = this.selectedRootIds();
     if (!ids.length) return;
+    const { offset, recentered } = this.duplicateOffsetFor(ids);
     const copies = this.mutate((scene) => ids.map(
-      (id) => duplicateLinkedNode(scene, id),
+      (id) => duplicateLinkedNode(scene, id, offset),
     ).filter(Boolean));
     this.selectNodes(copies);
-    this.setStatus(copies.length === 1
+    this.setStatus((copies.length === 1
       ? `Linked instance ${this.scene.nodes[copies[0]].name} `
         + '(edits propagate to all instances)'
-      : `Created ${copies.length} linked instances`);
+      : `Created ${copies.length} linked instances`)
+      + (recentered ? ' (placed in current view)' : ''));
     this.recordDiagnostic('Duplicate linked', 'success',
       copies.map((id) => this.scene.nodes[id].name).join(', '));
   }
