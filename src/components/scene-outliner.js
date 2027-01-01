@@ -549,6 +549,11 @@ export class SceneOutliner extends HTMLElement {
       const instanceParent = entry.instanceParentId
         ? store.scene.nodes[entry.instanceParentId]
         : null;
+      const ownLocked = nodeLocked(node);
+      const locked = effectiveLocked(store.scene, id);
+      const lockedViaId = lockingNodeId(store.scene, id);
+      const lockedVia = lockedViaId && lockedViaId !== id
+        ? store.scene.nodes[lockedViaId].name : null;
       const title = (instances > 1
         ? `${instanceParent
             ? `Instance of ${instanceParent.name} (shown nested under it; actual hierarchy unchanged)`
@@ -582,11 +587,6 @@ export class SceneOutliner extends HTMLElement {
           : ' — drag to move into/out of a group; double-click or right-click to rename');
       const ownVisibility = nodeVisibility(node);
       const effective = effectiveVisibility(store.scene, id);
-      const ownLocked = nodeLocked(node);
-      const locked = effectiveLocked(store.scene, id);
-      const lockedViaId = lockingNodeId(store.scene, id);
-      const lockedVia = lockedViaId && lockedViaId !== id
-        ? store.scene.nodes[lockedViaId].name : null;
       const next = nextVisibility(ownVisibility);
       const eyeTitle = `Visibility: ${VISIBILITY_LABELS[ownVisibility]}`
         + (effective !== ownVisibility
