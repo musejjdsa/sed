@@ -591,3 +591,15 @@ the rest in the order proposed.
   directly edits a variant; re-export preserves id/createdAt/other
   variants. Pure model/library-item.js + app/library-storage.js;
   tests in tests/library-item.test.js.~~
+
+## Figure plan view — done in v1.74.0
+- ~~Adult/child figures from directly above/below (Top view or
+  overhead/underneath Perspective) draw a plan representation
+  instead of the old footprint ellipse: shoulders ellipse, centred
+  head circle, two symmetric feet marks peeking past the shoulder
+  depth; child proportions carry over (bigger head, shorter feet).
+  Wireframe outline only, Solids/Rendered solid with distinct
+  border, accent when selected, ghost honoured; rings read from
+  below too, hover outlines all parts, shown representation picks.
+  Pure figurePlanParts in model/figure.js; tests in
+  tests/figure.test.js.~~

@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs';
 
 import {
   FIGURE_DEFAULT_HEIGHTS, figureBillboardBasis, figureDetailLines,
-  figureOutline, figureProportions, figureWidth, isFigurePickable,
+  figureOutline, figurePlanParts, figureProportions, figureWidth,
+  isFigurePickable,
   normalizeFigure,
 } from '../src/model/figure.js';
 import {
@@ -107,7 +108,7 @@ test('billboard basis faces the camera horizontally from any side', () => {
   const diag = figureBillboardBasis(feet, [4, 9, 6]);
   assert.ok(close(Math.hypot(...diag.forward), 1));
   assert.equal(diag.forward[1], 0);
-  // Directly overhead (Top view centre): footprint territory.
+  // Directly overhead (Top view centre): plan territory.
   assert.equal(figureBillboardBasis(feet, [1, 10, 2]).topDown, true);
 });
 
@@ -230,15 +231,19 @@ test('menu offers Add Adult/Child Figure', () => {
   assert.match(app, /'add-child-figure': \(\) => store\.addChildFigure\(\)/);
 });
 
-test('wiring: billboard render modes, footprint, picking, inspector height', () => {
+test('wiring: billboard render modes, plan view, picking, inspector height', () => {
   const view = source('../src/view/three-view.js');
   assert.match(view, /buildFigure\(/);
   assert.match(view, /updateFigureBillboards\(\)/);
   // Wireframe outline only; solid fill otherwise.
   assert.match(view, /visible: !wireframe/);
-  // Top view footprint swap.
+  // Top/Bottom plan swap: shoulders/head/feet, rings readable
+  // from below (depth-test off), shown representation picks.
   assert.match(view, /rig\.view === 'top'/);
-  assert.match(view, /footprint\.visible = topDown/);
+  assert.match(view, /plan\.visible = topDown/);
+  assert.match(view, /figurePlanParts\(node\)/);
+  assert.match(view, /planRingMaterial\.depthTest = false/);
+  assert.match(view, /mesh\.parent\?\.visible/);
   assert.match(view, /pickFigure\(ndc\)/);
   const controller = source('../src/app/controller.js');
   assert.match(controller, /pickFigure\(ndc\)/);
@@ -246,4 +251,64 @@ test('wiring: billboard render modes, footprint, picking, inspector height', () 
   assert.match(inspector, /data-figure-height/);
   assert.match(inspector, /unit-system="\$\{unitSystem\}"/);
   assert.match(inspector, /setFigureHeight/);
+});
+
+test('plan parts: shoulders ellipse, centred head, symmetric feet', () => {
+  for (const variant of ['adult', 'child']) {
+    const height = FIGURE_DEFAULT_HEIGHTS[variant];
+    const node = { variant, height };
+    const parts = figurePlanParts(node);
+    const p = figureProportions(variant);
+    // Shoulders span the sprite width, depth front-to-back.
+    assert.ok(close(parts.shoulders.radiusX * 2, figureWidth(node)));
+    assert.ok(close(parts.shoulders.radiusZ, p.shoulderDepthHalf * height));
+    assert.deepEqual(parts.shoulders.center, [0, 0]);
+    // Head is a centred circle inside the shoulders.
+    assert.deepEqual(parts.head.center, [0, 0]);
+    assert.ok(close(parts.head.radiusX, parts.head.radiusZ));
+    assert.ok(close(parts.head.radiusX, p.headHalfWidth * height));
+    assert.ok(parts.head.radiusX < parts.shoulders.radiusX);
+    // Feet: mirrored pair under the hips, longer than wide,
+    // peeking past the shoulder depth heel and toe (no facing,
+    // so top and bottom read the same).
+    assert.equal(parts.feet.length, 2);
+    const [left, right] = parts.feet;
+    assert.ok(close(left.center[0], -right.center[0]));
+    assert.equal(left.center[1], 0);
+    assert.equal(right.center[1], 0);
+    assert.ok(right.radiusZ > right.radiusX);
+    assert.ok(right.radiusZ > parts.shoulders.radiusZ);
+    assert.ok(close(right.radiusZ * 2, p.footLength * height));
+    assert.ok(right.center[0] + right.radiusX
+      <= parts.shoulders.radiusX + 1e-9);
+    // Outlines are closed loops on their ellipses, symmetric
+    // in both axes.
+    for (const part of [parts.shoulders, parts.head, ...parts.feet]) {
+      assert.ok(part.outline.length >= 24);
+      for (const [x, z] of part.outline) {
+        const norm = ((x - part.center[0]) / part.radiusX) ** 2
+          + ((z - part.center[1]) / part.radiusZ) ** 2;
+        assert.ok(close(norm, 1, 1e-9));
+      }
+      const xs = part.outline.map(([x]) => x);
+      const zs = part.outline.map(([, z]) => z);
+      assert.ok(close(Math.max(...xs) - part.center[0],
+        part.center[0] - Math.min(...xs)));
+      assert.ok(close(Math.max(...zs), -Math.min(...zs)));
+    }
+  }
+});
+
+test('plan proportions: child head relatively bigger, feet shorter', () => {
+  const adult = figurePlanParts({ variant: 'adult', height: 1 });
+  const child = figurePlanParts({ variant: 'child', height: 1 });
+  assert.ok(child.head.radiusX > adult.head.radiusX);
+  assert.ok(child.head.radiusX / child.shoulders.radiusX
+    > adult.head.radiusX / adult.shoulders.radiusX);
+  assert.ok(child.feet[0].radiusZ < adult.feet[0].radiusZ);
+  // Plan scales linearly with the height field.
+  const tall = figurePlanParts({ variant: 'adult', height: 2 });
+  assert.ok(close(tall.shoulders.radiusX, adult.shoulders.radiusX * 2));
+  assert.ok(close(tall.head.radiusX, adult.head.radiusX * 2));
+  assert.ok(close(tall.feet[1].center[0], adult.feet[1].center[0] * 2));
 });
