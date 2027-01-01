@@ -19,11 +19,13 @@ import {
   chooseWalkSpawn, collectWalkTriangles, createWalkthrough,
   formatWalkScale, normalizeWalkHeight, normalizeWalkScale,
   setWalkFly, setWalkScale, stepWalkScalePreset, stepWalkthrough,
-  walkDimensions, walkEyePosition, walkHeightForScale,
-  walkLookDirection, walkScaleForHeight, walkScaleLabel,
-  walkSupportY,
+  WALK_PLAYER_COLOR, walkDimensions, walkEyePosition,
+  walkHeightForScale, walkLookDirection, walkPlayerBox,
+  walkScaleForHeight, walkScaleLabel, walkSupportY,
 } from '../src/model/walkthrough.js';
-import { normalizeLayout } from '../src/view/layout.js';
+import {
+  LARGE_PANE, normalizeLayout, walkthroughPaneId,
+} from '../src/view/layout.js';
 import {
   PREFERENCE_CATEGORIES, normalizePreferenceCategory,
 } from '../src/components/preferences-model.js';
@@ -477,4 +479,97 @@ test('player scale: dedicated Walkthrough preferences section', () => {
   assert.match(app, /BracketLeft/);
   assert.match(app, /this\.layout\.walkScale = this\.store\.walkScale/);
   assert.match(app, /scale: this\.store\.walkScale/);
+});
+
+test('main pane: walkthrough always opens in the large pane', () => {
+  assert.equal(LARGE_PANE, 3);
+  assert.equal(walkthroughPaneId(), 3);
+  assert.equal(walkthroughPaneId(4), 3);
+  // Clamped for a hypothetical smaller pane set.
+  assert.equal(walkthroughPaneId(2), 1);
+  assert.equal(walkthroughPaneId(1), 0);
+  const app = source('../src/components/modeler-app.js');
+  // Pane choice ignores the active pane / Perspective location.
+  assert.match(app, /panes\[walkthroughPaneId\(this\.panes\.length\)\]/);
+  assert.doesNotMatch(app, /activePane\(\)\.viewType === 'perspective'/);
+  // Large pane switches to Perspective only if needed, render
+  // mode untouched (inherited), snapshot restores on exit.
+  assert.match(app, /if \(pane\.viewType !== 'perspective'\)/);
+  assert.match(app, /restorePaneSnapshot\(this\.walkSnapshot\)/);
+  // HUD scoped into the walkthrough pane, not full-screen, so
+  // the stacked panes stay visible beside it.
+  assert.match(app, /pane\.element\.viewport\.append\(hud\)/);
+  const css = source('../css/style.css');
+  assert.doesNotMatch(css, /view-pane\.walkthrough-pane \{\s*position: fixed/);
+  assert.match(css, /\.walkthrough-hud \{\s*position: absolute/);
+});
+
+test('player box: capsule diameter/height, feet, eye, nose', () => {
+  const state = createWalkthrough({ position: [2, 0.5, -3], yaw: 0 });
+  const box = walkPlayerBox(state);
+  assert.deepEqual(box.position, [2, 0.5, -3]);
+  assert.ok(near(box.size[0], 2 * WALK_RADIUS));
+  assert.ok(near(box.size[1], 1.8));
+  assert.ok(near(box.size[2], 2 * WALK_RADIUS));
+  assert.deepEqual(box.center, [2, 0.5 + 0.9, -3]);
+  assert.ok(near(box.eye[1], 0.5 + WALK_EYE_HEIGHT));
+  // Yaw 0 faces -Z: nose at eye height, past the front face.
+  assert.ok(near(box.noseBase[2], -3 - WALK_RADIUS));
+  assert.ok(near(box.noseTip[2], -3 - WALK_RADIUS - 0.5));
+  assert.ok(near(box.noseTip[1], box.eye[1]));
+  assert.ok(near(box.noseTip[0], 2));
+  // 8 corners, bottom ring at feet, top ring at head height,
+  // 12 box edges.
+  assert.equal(box.corners.length, 8);
+  assert.ok(box.corners.slice(0, 4).every((c) => near(c[1], 0.5)));
+  assert.ok(box.corners.slice(4).every((c) => near(c[1], 0.5 + 1.8)));
+  assert.equal(box.edges.length, 12);
+  const xs = box.corners.map((c) => c[0]);
+  assert.ok(near(Math.max(...xs) - Math.min(...xs), 2 * WALK_RADIUS));
+});
+
+test('player box: turns with yaw and scales with the player', () => {
+  // Yaw +90° faces +X: nose points +X, box extents swap axes
+  // in world space (still diameter square, corners rotated).
+  const turned = walkPlayerBox(createWalkthrough({
+    position: [0, 0, 0], yaw: Math.PI / 2,
+  }));
+  assert.ok(turned.forward[0] > 0.99 && near(turned.forward[2], 0, 1e-9));
+  assert.ok(near(turned.noseTip[0], WALK_RADIUS + 0.5));
+  assert.ok(near(turned.noseTip[2], 0, 1e-9));
+  // Front-right corner (index 0) sits ahead (+X) and right (+Z
+  // when facing +X) of the centre.
+  assert.ok(turned.corners[0][0] > 0 && turned.corners[0][2] > 0);
+  // Pitch does not tilt the nose (heading reads in Top view).
+  const pitched = walkPlayerBox(createWalkthrough({
+    position: [0, 0, 0], yaw: 0, pitch: 1,
+  }));
+  assert.ok(near(pitched.noseTip[1], pitched.eye[1]));
+  // 1/10 player: every dimension a tenth.
+  const small = walkPlayerBox(createWalkthrough({
+    position: [1, 0, 1], yaw: 0, scale: 0.1,
+  }));
+  assert.ok(near(small.size[0], 0.07));
+  assert.ok(near(small.size[1], 0.18));
+  assert.ok(near(small.eye[1], 0.17));
+  assert.ok(near(small.noseLength, 0.05));
+  assert.ok(near(small.noseTip[2], 1 - 0.035 - 0.05));
+});
+
+test('player box wiring: other panes only, live, overlay-only', () => {
+  const app = source('../src/components/modeler-app.js');
+  assert.match(app, /updateWalkPlayerOverlays/);
+  assert.match(app, /walkPlayerBox\(walk\.state\)/);
+  assert.match(app, /pane\.id === walk\.paneId \? null : box/);
+  // Cleared on exit; pointer input outside the walk pane is
+  // swallowed so the visible stacked panes stay view-only.
+  assert.match(app, /setWalkthroughPlayer\(null\)/);
+  assert.match(app, /pane\.element\.contains\(event\.target\)/);
+  const view = source('../src/view/three-view.js');
+  assert.match(view, /setWalkthroughPlayer\(box\)/);
+  assert.match(view, /WALK_PLAYER_COLOR/);
+  assert.match(view, /RENDER_ORDER\.walkPlayer/);
+  // Never pickable: the overlay group is not a pick list.
+  assert.doesNotMatch(view, /pickMeshes\.push\(fill\)/);
+  assert.ok(WALK_PLAYER_COLOR.startsWith('#'));
 });

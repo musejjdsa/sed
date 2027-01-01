@@ -1188,20 +1188,19 @@ diagnostics-panel {
   }
 }
 
-/* Walkthrough (modeler-app.js): the chosen Perspective pane
-   goes full-overlay and the HUD floats over it — crosshair,
-   hint bar, click-to-capture prompt when pointer lock is off. */
+/* Walkthrough (modeler-app.js): runs in the large (main) pane
+   in place — header hidden, HUD floats over that pane's
+   viewport only (crosshair, hint bar, click-to-capture prompt
+   when pointer lock is off) while the stacked panes stay
+   visible beside it showing the player box. */
 view-pane.walkthrough-pane {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
   background: var(--bg);
 
   & .pane-header { display: none; }
 }
 
 .walkthrough-hud {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 50;
   cursor: crosshair;

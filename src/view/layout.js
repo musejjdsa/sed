@@ -35,6 +35,15 @@ import {
 
 export const PANE_COUNT = 4;
 export const LARGE_PANE = 3;
+
+// Walkthrough always opens in the large (main) pane, whatever
+// pane was active or showing Perspective before; the stacked
+// panes stay visible beside it with the player box drawn in
+// them. Clamped so a hypothetical smaller pane set still
+// resolves to a real pane.
+export const walkthroughPaneId = (paneCount = PANE_COUNT) => (
+  Math.min(LARGE_PANE, Math.max(0, paneCount - 1))
+);
 export const SEPARATOR_PX = 6;
 // A pane may not be dragged smaller than this (px) — unless the whole
 // layout area is too small to honour it, in which case the minimum

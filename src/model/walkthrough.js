@@ -381,6 +381,56 @@ export const walkEyePosition = (state) => [
   state.position[2],
 ];
 
+// Player box for the non-walkthrough panes while walking: the
+// capsule as a box — diameter (2 × radius) wide/deep, full
+// player height, feet at `position`, turned to the player's
+// yaw — plus a nose arrow at eye height pointing the facing
+// way (horizontal; pitch does not tilt it, so Top view reads
+// the heading cleanly). Pure geometry: three-view draws it as
+// an overlay only, never a scene node, so it cannot be picked,
+// saved or exported. Corners are ordered bottom ring then top
+// ring, each front-right, front-left, back-left, back-right
+// in player space (front = facing).
+export const WALK_PLAYER_COLOR = '#ff3860';
+export const walkPlayerBox = (state) => {
+  const dims = walkDimensions(state.scale);
+  const forward = walkForward(state.yaw);
+  const right = walkRight(state.yaw);
+  const [x, feetY, z] = state.position;
+  const at = (rightOffset, upOffset, forwardOffset) => [
+    x + right[0] * rightOffset + forward[0] * forwardOffset,
+    feetY + upOffset,
+    z + right[2] * rightOffset + forward[2] * forwardOffset,
+  ];
+  const r = dims.radius;
+  const ring = (upOffset) => [
+    at(r, upOffset, r), at(-r, upOffset, r),
+    at(-r, upOffset, -r), at(r, upOffset, -r),
+  ];
+  const noseLength = 0.5 * dims.scale;
+  return {
+    position: [...state.position],
+    center: [x, feetY + dims.height / 2, z],
+    size: [2 * r, dims.height, 2 * r],
+    radius: r,
+    height: dims.height,
+    eyeHeight: dims.eyeHeight,
+    eye: walkEyePosition(state),
+    yaw: state.yaw,
+    forward,
+    right,
+    corners: [...ring(0), ...ring(dims.height)],
+    edges: [
+      [0, 1], [1, 2], [2, 3], [3, 0],
+      [4, 5], [5, 6], [6, 7], [7, 4],
+      [0, 4], [1, 5], [2, 6], [3, 7],
+    ],
+    noseBase: at(0, dims.eyeHeight, r),
+    noseTip: at(0, dims.eyeHeight, r + noseLength),
+    noseLength,
+  };
+};
+
 export const createWalkthrough = ({
   position = [0, 0, 0], yaw = 0, pitch = 0, fly = false,
   scale = DEFAULT_WALK_SCALE,
