@@ -434,6 +434,7 @@ export class SceneOutliner extends HTMLElement {
       librarySubtreeShown: isLibrarySubtreeShown(
         store.scene.nodes[id], store.autoExpandLibrarySubtrees === true,
       ),
+      hasTransformClipboard: store.canPasteTransforms(),
     };
   }
 
@@ -460,6 +461,14 @@ export class SceneOutliner extends HTMLElement {
       store.setShowLibrarySubtree(id, !isLibrarySubtreeShown(
         store.scene.nodes[id], store.autoExpandLibrarySubtrees === true,
       ));
+    } else if (action === 'copy-transforms') {
+      store.copyTransforms(id);
+    } else if (action === 'paste-transforms') {
+      // Right-click preserved any multi-selection, so Paste
+      // lands on the whole selection (one undo in the store).
+      store.pasteTransforms(
+        store.selection.nodes.length ? store.selection.nodes : [id],
+      );
     } else if (action === 'duplicate') store.duplicateSelected();
     else if (action === 'duplicate-linked') store.duplicateLinkedSelected();
     else if (action === 'make-single-user') store.makeSingleUserSelected();

@@ -1028,7 +1028,10 @@ session-only.
 Rename any object/group/reference plane by double-clicking its
 outliner row, pressing `F2` with it selected, right-clicking it
 (context menu: Rename, Duplicate, Duplicate Linked, Make Single
-User when applicable, Delete, Group/Ungroup, Move to Group /
+User when applicable, Delete, Copy Transforms / Paste Transforms
+— paste applies the copied position/rotation/scale to the whole
+selection as one undo, disabled until something is copied —
+Group/Ungroup, Move to Group /
 Move to Root, Frame,
 Visibility On/Ghost/Off, Collapse/Expand Group + All Groups,
 Move Up/Down and Bring to Front/Send

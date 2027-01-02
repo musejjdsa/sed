@@ -13,7 +13,7 @@ import { VISIBILITY_LABELS } from '../model/visibility.js';
 //          canMakeSingleUser, visibility, siblingIndex,
 //          siblingCount, isGroup, groupCollapsed, hasAnyGroup,
 //          anyGroupCollapsed, anyGroupExpanded, moveTargets,
-//          canMoveToRoot } — visibility
+//          canMoveToRoot, hasTransformClipboard } — visibility
 // is the right-clicked row's own state, checked in the submenu.
 // Merge & Weld appears only when applicable; Group/Ungroup only
 // when they can act (group -> Ungroup, multi-selected -> Group).
@@ -32,6 +32,11 @@ export const buildOutlinerContextMenu = (state) => {
         ? [item('toggle-library-subtree',
           state.librarySubtreeShown ? 'Hide Subtree' : 'Show Subtree')]
         : []),
+      { separator: true },
+      // Copying a locked row's transform is read-only; pasting
+      // onto it would modify it, so Paste stays disabled here.
+      item('copy-transforms', 'Copy Transforms'),
+      item('paste-transforms', 'Paste Transforms', { disabled: true }),
     ];
     if (state.isGroup || state.hasAnyGroup
       || state.isInstanceParent || state.hasAnyInstanceParent) {
@@ -100,6 +105,11 @@ export const buildOutlinerContextMenu = (state) => {
       ? [item('toggle-library-subtree',
         state.librarySubtreeShown ? 'Hide Subtree' : 'Show Subtree')]
       : []),
+    { separator: true },
+    item('copy-transforms', 'Copy Transforms'),
+    item('paste-transforms', 'Paste Transforms', {
+      disabled: !state.hasTransformClipboard,
+    }),
     { separator: true },
   ];
   if (state.rootCount >= 2) {
