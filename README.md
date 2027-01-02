@@ -888,7 +888,7 @@ move/rotate/scale it, switch **Variant** in the inspector
 (existing transform reapplies, one undo), duplicate/delete/
 hide/lock it — but its insides cannot be selected (Ctrl-drill
 included, Unlock All does not clear this) or edited, and
-Union/Cleanup/Cleave/Apply/ungroup/material edits refuse.
+Union/Cleanup/Cleave/Apply/ungroup/material edits refuse. In the Scene list it is one row by default (subtree hidden, search matches the instance only); right-click **Show Subtree** / **Hide Subtree** per instance, or All Preferences > General > Outliner > **Auto-expand Library Subtrees** (default off; an explicit per-instance choice wins).
 To edit an item, open its JSON directly (File > Import…): the
 default variant loads as an editable scene and re-export
 preserves id/createdAt and the other variants, bumping

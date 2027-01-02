@@ -19,6 +19,14 @@ approved to build until Sampson explicitly asks for that item.
   import accepts data:image only.~~
 - No full UV unwrap editor planned; face-transform model like JED/JKEdit.
 
+## Library subtree hidden by default — done in v1.79.0
+- ~~Placed library instance is one outliner row (shadow-DOM-like):
+  no chevron/internal rows, search matches instance only.
+  Right-click Show/Hide Subtree per instance (explicit
+  showLibrarySubtree in scene JSON); All Preferences >
+  General > Outliner Auto-expand Library Subtrees (default
+  off) applies where no explicit flag.~~
+
 ## Bump / relief presets — done in v1.77.0
 - ~~Optional material bump: preset dropdown (None, Orange Peel, Fine
   Grain, Coarse Grain, Brushed, Canvas / Woven, Leather, Concrete,
