@@ -67,6 +67,9 @@ import {
   faceTextureUV, normalizeFaceTextures,
 } from '../model/textures.js';
 import {
+  BUMP_TEXTURE_SIZE, generateBumpHeightfield, normalizeMaterialBump,
+} from '../model/bump.js';
+import {
   ACCENT, INTERSECTION_TINT, MASK_TINT, RENDER_ORDER,
   edgeOnHoverStyle, elementStyle,
   elementVisualState, objectEdgeColor, objectHoverStyle,
@@ -179,6 +182,7 @@ export class ThreeView {
     this.figurePickMeshes = []; // pickable figure sprites/plan discs
     this.figureViews = new Map(); // id -> { group, sprite, plan, feet }
     this.textureCache = new Map(); // image data URL -> THREE.Texture
+    this.bumpCache = new Map(); // 'preset|scale' -> THREE.DataTexture
     this.renderQueued = false;
     this.csgCache = new Map(); // world-geometry key -> subtractMeshes result
     this.gridState = null; // gridViewState the current grid was built for
@@ -415,8 +419,16 @@ export class ThreeView {
       if (selected) {
         emissive.add(new THREE.Color(color).multiplyScalar(0.25));
       }
+      // Procedural relief (bump.js): Rendered panes only — Solids
+      // is unlit flat colour with nothing to shade. Same UVs as
+      // the image texture, so it works untextured too and the
+      // per-face transform applies to both.
+      const bump = normalizeMaterialBump(material?.bump);
       return new THREE.MeshStandardMaterial({
         map,
+        bumpMap: bump && bump.strength > 0
+          ? this.bumpTextureFor(bump) : null,
+        bumpScale: bump?.strength ?? 1,
         color: map ? '#ffffff' : color,
         roughness: material?.roughness ?? 0.65,
         metalness: material?.metalness ?? 0.05,
@@ -765,6 +777,38 @@ export class ThreeView {
     return texture;
   }
 
+  // Procedural bump heightfield as a tiling DataTexture, cached
+  // per preset+scale (scale rides the texture repeat, so two
+  // materials sharing a preset at different scales need separate
+  // textures). Linear (no colour space): it is height, not colour.
+  bumpTextureFor(bump) {
+    const key = `${bump.preset}|${bump.scale}`;
+    let texture = this.bumpCache.get(key);
+    if (!texture) {
+      const heights = generateBumpHeightfield(bump.preset);
+      const data = new Uint8Array(BUMP_TEXTURE_SIZE * BUMP_TEXTURE_SIZE * 4);
+      for (let i = 0; i < heights.length; i += 1) {
+        data[i * 4] = heights[i];
+        data[i * 4 + 1] = heights[i];
+        data[i * 4 + 2] = heights[i];
+        data[i * 4 + 3] = 255;
+      }
+      texture = new THREE.DataTexture(
+        data, BUMP_TEXTURE_SIZE, BUMP_TEXTURE_SIZE,
+      );
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.RepeatWrapping;
+      texture.repeat.set(bump.scale, bump.scale);
+      texture.magFilter = THREE.LinearFilter;
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.generateMipmaps = true;
+      texture.anisotropy = 4;
+      texture.needsUpdate = true;
+      this.bumpCache.set(key, texture);
+    }
+    return texture;
+  }
+
   // One reference plane: unlit textured quad + border (accent when
   // selected, faint otherwise so a white image still shows its extent).
   // Flip is baked into the geometry UVs, not the shared texture, so
@@ -1048,6 +1092,18 @@ export class ThreeView {
       if (!liveImages.has(image)) {
         texture.dispose();
         this.textureCache.delete(image);
+      }
+    }
+    const liveBumps = new Set(
+      Object.values(this.store.scene.materials ?? {})
+        .map((material) => normalizeMaterialBump(material.bump))
+        .filter(Boolean)
+        .map((bump) => `${bump.preset}|${bump.scale}`),
+    );
+    for (const [key, texture] of this.bumpCache) {
+      if (!liveBumps.has(key)) {
+        texture.dispose();
+        this.bumpCache.delete(key);
       }
     }
     const { scene, isolation } = this.store;

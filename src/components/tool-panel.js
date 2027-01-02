@@ -9,6 +9,9 @@ import { loadReferenceImageFile } from '../app/reference-image.js';
 import {
   formatLength, parseLengthToMetres,
 } from '../model/units.js';
+import {
+  BUMP_PRESETS, bumpPreset, defaultMaterialBump, normalizeMaterialBump,
+} from '../model/bump.js';
 
 export class ToolPanel extends HTMLElement {
   set store(store) {
@@ -79,7 +82,8 @@ export class ToolPanel extends HTMLElement {
       ${slider('metalness', 'Metalness')}
       ${slider('opacity', 'Opacity')}
       ${colorField('emissive', 'Emissive')}
-      ${this.textureSection(selected)}` : ''}`;
+      ${this.textureSection(selected)}
+      ${this.bumpSection(selected)}` : ''}`;
   }
 
   // Material texture (textures.js): image + default tile size
@@ -113,6 +117,53 @@ export class ToolPanel extends HTMLElement {
           ${texture ? `<sed-button data-material-texture-remove
             variant="danger">Remove</sed-button>` : ''}
         </div>
+      </fieldset>`;
+  }
+
+  // Procedural bump / relief (bump.js): preset heightfield over
+  // the same world-space UVs as the image texture, so it works
+  // with or without one. Rendered panes only. 'Custom' (own
+  // image) is reserved and disabled for now.
+  bumpSection(material) {
+    const bump = normalizeMaterialBump(material.bump);
+    const preset = bump ? bumpPreset(bump.preset) : null;
+    const options = [
+      '<sed-option value="">None</sed-option>',
+      ...BUMP_PRESETS.map((entry) => (
+        `<sed-option value="${escapeHtml(entry.id)}">`
+        + `${escapeHtml(entry.label)}</sed-option>`
+      )),
+      '<sed-option value="custom" disabled>Custom (coming later)</sed-option>',
+    ].join('');
+    return `
+      <fieldset class="material-bump">
+        <legend>Bump / Relief</legend>
+        <label class="field">
+          <span>Preset</span>
+          <sed-select data-material-bump-preset
+            aria-label="Bump preset" value="${escapeHtml(bump?.preset ?? '')}">
+            ${options}
+          </sed-select>
+        </label>
+        ${bump ? `
+        <p class="hint">${escapeHtml(preset.description)}.
+          Rendered panes only.</p>
+        <label class="field">
+          <span>Strength <span data-material-bump-strength-out>${
+            Math.round(bump.strength * 100)}%</span></span>
+          <sed-slider min="0" max="1" step="0.01"
+            data-material-bump-strength aria-label="Bump strength"
+            value="${bump.strength}"></sed-slider>
+        </label>
+        <label class="field">
+          <span>Scale <span data-material-bump-scale-out>${
+            bump.scale}×</span></span>
+          <sed-slider min="0.25" max="12" step="0.25"
+            data-material-bump-scale aria-label="Bump scale"
+            value="${bump.scale}"></sed-slider>
+        </label>` : `
+        <p class="hint">Optional relief texture (orange peel,
+          grain, weave…) — no image needed.</p>`}
       </fieldset>`;
   }
 
@@ -246,6 +297,40 @@ export class ToolPanel extends HTMLElement {
           texture: { ...texture, size: value },
         });
       });
+    this.querySelector('[data-material-bump-preset]')
+      ?.addEventListener('change', (event) => {
+        const presetId = event.target.value;
+        store.updateMaterial(materialId, {
+          bump: presetId ? defaultMaterialBump(presetId) : null,
+        });
+        const material = store.scene.materials[materialId];
+        store.setStatus(presetId
+          ? `Bump ${bumpPreset(presetId)?.label ?? presetId} on ${material.name}`
+          : `Bump removed from ${material.name}`);
+        this.render();
+      });
+    for (const field of ['strength', 'scale']) {
+      const sliderEl = this.querySelector(`[data-material-bump-${field}]`);
+      sliderEl?.addEventListener('input', () => {
+        beginOnce();
+        const bump = normalizeMaterialBump(
+          store.scene.materials[materialId]?.bump,
+        );
+        if (!bump) return;
+        const value = Number.parseFloat(sliderEl.value);
+        const out = this.querySelector(
+          `[data-material-bump-${field}-out]`,
+        );
+        if (out) {
+          out.textContent = field === 'strength'
+            ? `${Math.round(value * 100)}%` : `${value}×`;
+        }
+        store.updateMaterial(materialId, {
+          bump: { ...bump, [field]: value },
+        }, { transient: true });
+      });
+      sliderEl?.addEventListener('change', () => { historyBegun = false; });
+    }
     for (const field of ['roughness', 'metalness', 'opacity']) {
       const sliderEl = this.querySelector(`[data-material-${field}]`);
       sliderEl?.addEventListener('input', () => {

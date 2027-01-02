@@ -3,9 +3,11 @@
 // A scene carries `materials: { [id]: material }` and
 // `nextMaterialId`. A material is plain JSON:
 //   { id, name, color, roughness, metalness, opacity, emissive,
-//     texture }  (texture: { image, name, size, aspect } | null —
-//     image + default tile size only; the offset/scale/rotation
-//     transform is per face, see textures.js)
+//     texture, bump }  (texture: { image, name, size, aspect } |
+//     null — image + default tile size only; the offset/scale/
+//     rotation transform is per face, see textures.js. bump:
+//     { preset, strength, scale } | null — procedural relief,
+//     see bump.js)
 // Object nodes carry `materialId` (their default material, or null
 // for the legacy flat `color` fallback) and each mesh carries a
 // parallel `faceMaterials` array: a material id per face, or null
@@ -24,6 +26,7 @@ import { nextDuplicateName } from './naming.js';
 import {
   cloneFaceTexture, normalizeFaceTextures, normalizeMaterialTexture,
 } from './textures.js';
+import { normalizeMaterialBump } from './bump.js';
 
 export const MATERIAL_DEFAULTS = {
   color: '#b8c4d8',
@@ -32,6 +35,7 @@ export const MATERIAL_DEFAULTS = {
   opacity: 1,
   emissive: '#000000',
   texture: null,
+  bump: null,
 };
 
 const clamp01 = (value, fallback) => (Number.isFinite(value)
@@ -61,6 +65,8 @@ export const normalizeMaterial = (raw, id) => ({
   // Only embedded data:image URLs survive (textures.js) — an
   // imported scene can never point the renderer at a remote URL.
   texture: normalizeMaterialTexture(raw?.texture),
+  // Procedural relief preset; unknown presets drop (bump.js).
+  bump: normalizeMaterialBump(raw?.bump),
 });
 
 // Parallel face-material array for a mesh: same length as faces,
@@ -96,6 +102,7 @@ export const ensureMaterialForColor = (scene, color) => {
     && material.opacity === 1
     && material.emissive === MATERIAL_DEFAULTS.emissive
     && !material.texture
+    && !material.bump
   ));
   if (existing) return existing.id;
   const id = allocMaterialId(scene);
@@ -451,7 +458,8 @@ const sameMaterialSnapshot = (a, b) => a.name === b.name
   && a.color === b.color && a.roughness === b.roughness
   && a.metalness === b.metalness && a.opacity === b.opacity
   && a.emissive === b.emissive
-  && JSON.stringify(a.texture ?? null) === JSON.stringify(b.texture ?? null);
+  && JSON.stringify(a.texture ?? null) === JSON.stringify(b.texture ?? null)
+  && JSON.stringify(a.bump ?? null) === JSON.stringify(b.bump ?? null);
 
 // Clipboard material id -> scene material id, recreating any
 // material the scene no longer has (snapshot in the clipboard).
