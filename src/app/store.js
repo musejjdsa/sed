@@ -43,6 +43,7 @@ import {
 import {
   duplicatePlacement, unionBounds,
 } from '../model/duplicate-placement.js';
+import { primitivePlacement } from '../model/add-placement.js';
 import {
   appliedCropFields, fitReference, normalizeCrop, normalizeReference,
   referenceRotationForView,
@@ -251,10 +252,15 @@ export class Store extends EventTarget {
     // Set by modeler-app: () => ({ view, viewHeight, viewWidth,
     // aspect, center, u/v or camera basis }) for the active pane,
     // so a new reference plane can face that view, fitted to 90% of
-    // its visible height and centered on its view center, and a
-    // duplicate can be kept inside the current view. Null in
+    // its visible height and centered on its view center, a
+    // duplicate can be kept inside the current view, and a new
+    // primitive/figure lands in the current view. Null in
     // standalone/test use (front, 9m, origin).
     this.activePaneInfo = null;
+    // Successive Add Box/Sphere/… count, so consecutive adds step
+    // sideways from the view centre instead of stacking exactly
+    // (add-placement.js). Editor state, not serialized.
+    this.primitiveAddSequence = 0;
     // Set by modeler-app: () => world direction from the scene
     // toward the active pane's camera, so a free-standing created
     // face can face the viewer. Null in standalone/test use.
@@ -1678,6 +1684,7 @@ export class Store extends EventTarget {
     this.clearIsolationForSceneReplace();
     this.beginHistory();
     this.scene = createStarterScene();
+    this.primitiveAddSequence = 0;
     ensureSceneMaterials(this.scene);
     this.selectedMaterialId = Object.keys(this.scene.materials)[0] ?? null;
     this.selection = emptySelection();
@@ -1690,6 +1697,9 @@ export class Store extends EventTarget {
   }
 
   // --- scene actions --------------------------------------------------------------
+  // Every Add primitive lands within the active pane's current
+  // view (add-placement.js): centred first, successive adds
+  // stepping sideways, grounded when the ground is in frame.
   addBox() { return this.addPrimitive(addBox); }
 
   addSphere() { return this.addPrimitive(addSphere); }
@@ -1698,9 +1708,13 @@ export class Store extends EventTarget {
 
   // Plane/Circle are ground primitives: they land on y = 0
   // (their mesh is the XZ plane), not centred at y = 1.
-  addPlane() { return this.addPrimitive(addPlane, 0); }
+  addPlane() {
+    return this.addPrimitive(addPlane, { centerY: 0, halfHeight: 0 });
+  }
 
-  addCircle() { return this.addPrimitive(addCircle, 0); }
+  addCircle() {
+    return this.addPrimitive(addCircle, { centerY: 0, halfHeight: 0 });
+  }
 
   // Human scale figure: lands standing on y = 0 at the active
   // pane's view centre (so it is in the current view wherever
@@ -1771,11 +1785,26 @@ export class Store extends EventTarget {
     );
   }
 
-  addPrimitive(factory, y = 1) {
-    const offset = (Object.keys(this.scene.nodes).length % 5) * 0.5;
-    const id = this.mutate((scene) => factory(scene, { position: [offset, y, offset] }));
+  addPrimitive(factory, { centerY = 1, halfHeight = 1 } = {}) {
+    let info = null;
+    try {
+      info = this.activePaneInfo?.() ?? null;
+    } catch {
+      info = null;
+    }
+    const position = primitivePlacement(info, {
+      centerY,
+      halfHeight,
+      sequence: this.primitiveAddSequence,
+    });
+    const id = this.mutate((scene) => factory(scene, { position }));
+    this.primitiveAddSequence += 1;
     this.selectNodes([id]);
     this.setStatus(`Added ${this.scene.nodes[id].name}`);
+    this.recordDiagnostic('Add primitive', 'success',
+      `${this.scene.nodes[id].name} at `
+      + `[${position.map((c) => c.toFixed(2)).join(', ')}]`
+      + (info ? ` in the ${info.view ?? 'active'} view` : ''));
     return id;
   }
 
@@ -4398,6 +4427,7 @@ export class Store extends EventTarget {
       this.clearIsolationForSceneReplace();
       this.beginHistory();
       this.scene = sceneFromLibraryItem(item);
+      this.primitiveAddSequence = 0;
       this.pruneMaterialSelection();
       this.clearSelection();
       const rootId = this.scene.roots[0];
@@ -4418,6 +4448,7 @@ export class Store extends EventTarget {
     this.clearIsolationForSceneReplace();
     this.beginHistory();
     this.scene = scene;
+    this.primitiveAddSequence = 0;
     this.pruneMaterialSelection();
     this.clearSelection();
     this.emit('scene');

@@ -30,6 +30,20 @@ approved to build until Sampson explicitly asks for that item.
   for scale); library items carry it.~~
 - Custom bump image still open (option disabled until then).
 
+## Add primitives in current view — done in v1.78.0
+- ~~Add Box/Sphere/Cylinder/Plane/Circle land within the active
+  pane's current view: first add centred, successive adds step
+  sideways along the view's right (alternating, step shrunk to
+  keep the whole 2m primitive in frame when narrow) instead of
+  stacking. Grounded (solids centre y = 1, Plane/Circle y = 0)
+  when the ground is in frame, lifted just enough to fit whole
+  near the frame edge; a view away from the ground centres the
+  primitive on the view. Ortho depth preserved from the view
+  centre, Top view grounds at centre x/z, Perspective at the
+  orbit target's x/z (frustum-checked, centred fallback).
+  Pure model/add-placement.js; tests in
+  tests/add-placement.test.js.~~
+
 ## 2. Apply Transforms — done in v1.33.0
 - ~~Apply Rotation: bake node rotation into vertices, reset rotation to 0.~~
 - ~~Apply All: rotation + position (scale already baked by inspector/gizmo).~~
