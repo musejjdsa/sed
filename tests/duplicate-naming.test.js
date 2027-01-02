@@ -75,9 +75,11 @@ test('group duplicate numbers the group and every descendant', () => {
 
   const linkedCopy = duplicateLinkedNode(scene, group);
   assert.equal(scene.nodes[linkedCopy].name, 'Assembly (2)');
+  // Linked group (v1.83.0): internal structure is shared, so
+  // internal names are kept, not numbered.
   assert.deepEqual(
     scene.nodes[linkedCopy].children.map((id) => scene.nodes[id].name),
-    ['Box (4)', 'Box (5)', 'Blueprint (2)'],
+    ['Box', 'Box', 'Blueprint'],
   );
 });
 

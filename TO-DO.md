@@ -3,6 +3,25 @@
 Surveyed with Sampson 2026-12-24. Ordered roughly by priority. Nothing here is
 approved to build until Sampson explicitly asks for that item.
 
+## Linked groups — done in v1.83.0
+- ~~Duplicate Linked on a group creates a linked group instance:
+  copies share linkedGroupId + per-node linkKeys, so structural
+  edits (add/remove/rename/reparent/reorder inside one copy)
+  propagate to all copies, on top of mesh/material sharing.
+  Root name/transform/visibility per-copy; internal names kept
+  on duplicate. Make Single User unlinks a copy; deleting one
+  of two copies unlinks the survivor; plain Duplicate stays
+  independent. Outliner ⛓ ×N badge. Sync on every store
+  mutation via subtree signatures (scene-model.js
+  syncLinkedGroups); tests in tests/linked-groups.test.js.~~
+
+## Serializer mesh dedupe — done in v1.82.0
+- ~~Shared meshes written once in a top-level `meshes` table keyed
+  by meshId; object nodes carry only the reference (all-null
+  per-face arrays omitted too). Import reconstructs shared
+  references; pre-1.82 inline-mesh files still import. Fuji rack
+  scene 748,505 → 373,533 bytes.~~
+
 ## Multi-scene library (IndexedDB) — done in v1.81.0
 - ~~Named scenes in IndexedDB (localStorage fallback), File >
   Scenes… dialog (open/new/duplicate/rename/delete/export,

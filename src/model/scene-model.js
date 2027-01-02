@@ -90,7 +90,7 @@ const PALETTE = ['#4f8ff7', '#f78c4f', '#57c785', '#c757a8', '#f7d154', '#54c8d8
 
 export const createScene = () => ({
   nodes: {}, roots: [], nextId: 1, materials: {}, nextMaterialId: 1,
-  meshes: {}, nextMeshId: 1,
+  meshes: {}, nextMeshId: 1, nextLinkedGroupId: 1, nextLinkKey: 1,
 });
 
 const allocId = (scene) => `n${scene.nextId++}`; // eslint-disable-line no-plusplus
@@ -238,11 +238,23 @@ export const isInstance = (scene, id) => instanceCount(scene, id) > 1;
 export const makeSingleUser = (scene, id) => {
   const node = scene.nodes[id];
   if (!node) return [];
+  // Linked group copy (or a node inside one, or a group holding
+  // one): unlink the whole copy — structure and meshes alike.
+  const linkedRoots = new Set();
+  const containing = linkedRootOf(scene, id);
+  if (containing) linkedRoots.add(containing);
+  for (const childId of descendantsOf(scene, id)) {
+    if (isLinkedGroupRoot(scene, childId)) linkedRoots.add(childId);
+  }
+  const made = [];
+  for (const rootId of linkedRoots) {
+    unlinkLinkedGroupCopy(scene, rootId);
+    made.push(rootId);
+  }
   const objectIds = node.kind === 'object'
     ? [id]
     : descendantsOf(scene, id)
       .filter((childId) => scene.nodes[childId]?.kind === 'object');
-  const made = [];
   for (const objectId of objectIds) {
     if (!isInstance(scene, objectId)) continue;
     const object = scene.nodes[objectId];
@@ -2300,6 +2312,17 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
   repairSceneHierarchy(scene);
   syncSharedMeshes(scene);
   if (!scene.nodes[id]) return null;
+  // Linked group: stamp the source subtree with a linked identity
+  // first so the copy inherits corresponding linkKeys. Library
+  // instances stay transform-only copies, never linked groups.
+  // A group already inside a linked copy duplicates as a new
+  // structural node of that copy (fields stripped below; sync
+  // assigns fresh linkKeys and clones it into the other copies).
+  const containingRoot = linkedRootOf(scene, id);
+  const linkedGroup = linked && scene.nodes[id].kind === 'group'
+    && !scene.nodes[id].library
+    && (!containingRoot || containingRoot === id);
+  if (linkedGroup) ensureLinkedIdentity(scene, id);
   const copiedIds = new Map(); // source id -> copy id
   const copiedMeshIds = new Map(); // source meshId -> fresh meshId (plain copy)
   const copying = new Set();
@@ -2312,10 +2335,14 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
     // Number against every current scene name. Copies already made
     // in this subtree are in scene.nodes, so group children advance
     // through the same first-free sequence instead of colliding.
-    const name = nextDuplicateName(
-      source.name,
-      Object.values(scene.nodes).map((node) => node.name),
-    );
+    // Linked-group internals keep their names (structure is
+    // shared); only the copy root is numbered.
+    const name = linkedGroup && sourceId !== id
+      ? source.name
+      : nextDuplicateName(
+        source.name,
+        Object.values(scene.nodes).map((node) => node.name),
+      );
     if (source.kind === 'group') {
       scene.nodes[copyId] = {
         ...source,
@@ -2402,6 +2429,16 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
       copy.intersectFor = copiedIds.get(copy.intersectFor);
     }
   }
+  if (!linkedGroup) {
+    // Plain copies are independent; linked object/reference/figure
+    // copies link by meshId only. Neither keeps group-link fields
+    // (a linked subgroup duplicated inside its own copy rekeys on
+    // the next sync instead — it kept the fields above because
+    // linkedGroup was true for that subgroup root).
+    for (const newId of copiedIds.values()) {
+      if (scene.nodes[newId]) stripLinkedFields(scene.nodes[newId]);
+    }
+  }
   if (parentId) scene.nodes[parentId].children.push(copyId);
   else scene.roots.push(copyId);
   translateNodeWorld(scene, copyId, offset);
@@ -2412,6 +2449,316 @@ export const duplicateNode = (scene, id, offset = [1, 0, 1], { linked = false } 
 export const duplicateLinkedNode = (scene, id, offset = [1, 0, 1]) => (
   duplicateNode(scene, id, offset, { linked: true })
 );
+
+// --- Linked groups -------------------------------------------------------------
+// Duplicate Linked on a GROUP makes a linked group instance: every
+// copy root and descendant carries the same linkedGroupId, and
+// corresponding descendants share a linkKey. Meshes already share
+// via meshId (geometry/material edits propagate); the link adds
+// STRUCTURE: add/remove/rename/reparent/reorder inside one copy
+// propagates to the others on the next syncLinkedGroups (the store
+// runs it after every mutation, comparing subtree signatures
+// captured before the mutation to find which copy was edited).
+// Per-copy: root name/transform/scale/visibility/lock/mask
+// assignment. Internal transforms/names/visibility are structure
+// and propagate. Deleting or ungrouping a whole copy removes just
+// that copy; when one copy remains it unlinks. Make Single User
+// unlinks a copy (and breaks its meshes out). Library instances
+// never become linked groups (variants stay per-copy).
+
+const allocLinkedGroupId = (scene) => {
+  if (!Number.isInteger(scene.nextLinkedGroupId)
+    || scene.nextLinkedGroupId < 1) scene.nextLinkedGroupId = 1;
+  return `lg-${scene.nextLinkedGroupId++}`; // eslint-disable-line no-plusplus
+};
+
+const allocLinkKey = (scene) => {
+  if (!Number.isInteger(scene.nextLinkKey) || scene.nextLinkKey < 1) {
+    scene.nextLinkKey = 1;
+  }
+  return `lk-${scene.nextLinkKey++}`; // eslint-disable-line no-plusplus
+};
+
+const stripLinkedFields = (node) => {
+  delete node.linkedGroupId;
+  delete node.linkKey;
+};
+
+// Root of a linked copy: carries linkedGroupId and no ancestor
+// carries the same id.
+export const isLinkedGroupRoot = (scene, id) => {
+  const node = scene.nodes[id];
+  if (!node?.linkedGroupId || node.kind !== 'group') return false;
+  let parentId = parentOf(scene, id);
+  while (parentId) {
+    if (scene.nodes[parentId]?.linkedGroupId === node.linkedGroupId) {
+      return false;
+    }
+    parentId = parentOf(scene, parentId);
+  }
+  return true;
+};
+
+export const linkedGroupRoots = (scene, linkedGroupId) => (
+  Object.keys(scene.nodes).filter((id) => (
+    scene.nodes[id].linkedGroupId === linkedGroupId
+    && isLinkedGroupRoot(scene, id)
+  ))
+);
+
+// Copies in this node's linked set (itself a root), else 0.
+export const linkedGroupCount = (scene, id) => {
+  if (!isLinkedGroupRoot(scene, id)) return 0;
+  return linkedGroupRoots(scene, scene.nodes[id].linkedGroupId).length;
+};
+
+// Outermost linked-copy root containing id (itself included), or null.
+export const linkedRootOf = (scene, id) => {
+  let found = null;
+  let current = id;
+  while (current) {
+    if (isLinkedGroupRoot(scene, current)) found = current;
+    current = parentOf(scene, current);
+  }
+  return found;
+};
+
+// Give a group subtree a linked identity (allocating a fresh
+// linkedGroupId unless it already roots one). Nested linked
+// identities are overwritten: the outer link owns the subtree.
+const ensureLinkedIdentity = (scene, rootId) => {
+  const root = scene.nodes[rootId];
+  if (!root || root.kind !== 'group' || root.library) return null;
+  const linkedGroupId = isLinkedGroupRoot(scene, rootId)
+    ? root.linkedGroupId : allocLinkedGroupId(scene);
+  const seen = new Set();
+  for (const nodeId of [rootId, ...descendantsOf(scene, rootId)]) {
+    const node = scene.nodes[nodeId];
+    node.linkedGroupId = linkedGroupId;
+    if (!node.linkKey || seen.has(node.linkKey)) {
+      node.linkKey = allocLinkKey(scene);
+    }
+    seen.add(node.linkKey);
+  }
+  return linkedGroupId;
+};
+
+// Unlink one copy: strip linked fields from its subtree. Mesh
+// sharing is makeSingleUser's job, not this one's.
+export const unlinkLinkedGroupCopy = (scene, rootId) => {
+  for (const nodeId of [rootId, ...descendantsOf(scene, rootId)]) {
+    if (scene.nodes[nodeId]) stripLinkedFields(scene.nodes[nodeId]);
+  }
+};
+
+const linkedSignature = (scene, rootId) => {
+  const subtree = new Set([rootId, ...descendantsOf(scene, rootId)]);
+  const targetRef = (targetId) => {
+    if (!targetId) return null;
+    return subtree.has(targetId)
+      ? `key:${scene.nodes[targetId]?.linkKey ?? targetId}` : targetId;
+  };
+  const sig = (id, isRoot) => {
+    const node = scene.nodes[id];
+    if (!node) return null;
+    const base = {
+      k: node.linkKey ?? null,
+      kind: node.kind,
+      children: node.kind === 'group'
+        ? (node.children ?? []).map((child) => sig(child, false)) : undefined,
+    };
+    if (isRoot) return base; // root name/transform/etc are per-copy
+    return {
+      ...base,
+      name: node.name,
+      position: node.position,
+      rotationDeg: node.rotationDeg,
+      scale: node.scale ?? null,
+      visibility: node.visibility,
+      locked: node.locked === true,
+      maskFor: targetRef(node.maskFor),
+      intersectFor: targetRef(node.intersectFor),
+      meshId: node.meshId ?? null,
+      materialId: node.materialId ?? null,
+      color: node.color ?? null,
+      primitive: node.primitive ?? null,
+      variant: node.variant ?? null,
+      height: node.height ?? null,
+      width: node.width ?? null,
+      aspect: node.aspect ?? null,
+      opacity: node.opacity ?? null,
+      depth: node.depth ?? null,
+      side: node.side ?? null,
+      flipH: node.flipH ?? null,
+      flipV: node.flipV ?? null,
+      crop: node.crop ?? null,
+      libraryVariant: node.library?.variantId ?? null,
+      libraryItem: node.library?.itemId ?? null,
+    };
+  };
+  return JSON.stringify(sig(rootId, true));
+};
+
+// Snapshot every linked copy's structure signature before a
+// mutation so syncLinkedGroups can tell which copy was edited.
+export const captureLinkedGroupState = (scene) => {
+  const state = new Map();
+  for (const id of Object.keys(scene.nodes ?? {})) {
+    if (isLinkedGroupRoot(scene, id)) {
+      state.set(id, {
+        linkedGroupId: scene.nodes[id].linkedGroupId,
+        signature: linkedSignature(scene, id),
+      });
+    }
+  }
+  return state;
+};
+
+const ROOT_PRESERVED = new Set([
+  'id', 'children', 'name', 'position', 'rotationDeg', 'scale',
+  'visibility', 'visible', 'locked', 'maskFor', 'intersectFor',
+]);
+
+const propagateLinkedStructure = (scene, sourceRootId, targetRootId) => {
+  const sourceIds = [sourceRootId, ...descendantsOf(scene, sourceRootId)];
+  const sourceByKey = new Map(
+    sourceIds.map((id) => [scene.nodes[id].linkKey, scene.nodes[id]]),
+  );
+  const sourceKeyById = new Map(
+    sourceIds.map((id) => [id, scene.nodes[id].linkKey]),
+  );
+  const targetByKey = new Map();
+  for (const id of [targetRootId, ...descendantsOf(scene, targetRootId)]) {
+    const node = scene.nodes[id];
+    if (node.linkKey && !targetByKey.has(node.linkKey)) {
+      targetByKey.set(node.linkKey, node);
+    }
+  }
+  // Remove counterparts the source no longer has.
+  for (const id of descendantsOf(scene, targetRootId)) {
+    const node = scene.nodes[id];
+    if (!node) continue;
+    if (!sourceByKey.has(node.linkKey)
+      || targetByKey.get(node.linkKey) !== node) {
+      detachNode(scene, id);
+      delete scene.nodes[id];
+    }
+  }
+  // Create/update counterparts.
+  const targetIdByKey = new Map();
+  for (const [linkKey, source] of sourceByKey) {
+    let target = targetByKey.get(linkKey);
+    if (target && target.kind !== source.kind && target.id !== targetRootId) {
+      detachNode(scene, target.id);
+      delete scene.nodes[target.id];
+      target = null;
+    }
+    if (!target) {
+      target = { id: allocId(scene), kind: source.kind, children: [] };
+      scene.nodes[target.id] = target;
+    }
+    const isRoot = target.id === targetRootId;
+    const preserved = isRoot ? ROOT_PRESERVED : new Set(['id', 'children']);
+    for (const key of Object.keys(target)) {
+      if (!preserved.has(key) && !(key in source)) delete target[key];
+    }
+    for (const [key, value] of Object.entries(source)) {
+      if (preserved.has(key)) continue;
+      if (key === 'mesh') target.mesh = value; // shared reference
+      else if (key === 'maskFor' || key === 'intersectFor') {
+        // Remapped below, once every counterpart id exists.
+        target[key] = value;
+      } else {
+        target[key] = value === undefined
+          ? undefined : JSON.parse(JSON.stringify(value));
+      }
+    }
+    targetIdByKey.set(linkKey, target.id);
+  }
+  // Children + internal modifier targets, by linkKey.
+  for (const [linkKey, source] of sourceByKey) {
+    const target = scene.nodes[targetIdByKey.get(linkKey)];
+    if (source.kind === 'group') {
+      target.children = (source.children ?? [])
+        .map((childId) => targetIdByKey.get(sourceKeyById.get(childId)))
+        .filter(Boolean);
+    }
+    if (target.id !== targetRootId) {
+      for (const field of ['maskFor', 'intersectFor']) {
+        const wanted = source[field];
+        target[field] = wanted && sourceKeyById.has(wanted)
+          ? targetIdByKey.get(sourceKeyById.get(wanted)) : (wanted ?? null);
+      }
+    }
+  }
+};
+
+// Reconcile linked groups after a mutation. `before` is a
+// captureLinkedGroupState snapshot; without one (import) copies
+// are left as stored. Returns the number of copies updated.
+export const syncLinkedGroups = (scene, before = null) => {
+  // Advance allocators past imported ids.
+  for (const node of Object.values(scene.nodes)) {
+    const lg = /^lg-(\d+)$/.exec(node.linkedGroupId ?? '');
+    if (lg) {
+      scene.nextLinkedGroupId = Math.max(
+        scene.nextLinkedGroupId ?? 1, Number(lg[1]) + 1,
+      );
+    }
+    const lk = /^lk-(\d+)$/.exec(node.linkKey ?? '');
+    if (lk) {
+      scene.nextLinkKey = Math.max(scene.nextLinkKey ?? 1, Number(lk[1]) + 1);
+    }
+  }
+  const rootsByGroup = new Map();
+  for (const id of Object.keys(scene.nodes)) {
+    if (!isLinkedGroupRoot(scene, id)) continue;
+    const lgId = scene.nodes[id].linkedGroupId;
+    if (!rootsByGroup.has(lgId)) rootsByGroup.set(lgId, []);
+    rootsByGroup.get(lgId).push(id);
+  }
+  // Orphans: linked fields on nodes under no root of their group
+  // (moved out of a copy) strip — they left the link.
+  const covered = new Set();
+  for (const roots of rootsByGroup.values()) {
+    for (const rootId of roots) {
+      covered.add(rootId);
+      descendantsOf(scene, rootId).forEach((id) => covered.add(id));
+    }
+  }
+  for (const node of Object.values(scene.nodes)) {
+    if (node.linkedGroupId && !covered.has(node.id)) {
+      stripLinkedFields(node);
+    }
+  }
+  if (!before) return 0;
+  let updated = 0;
+  for (const [lgId, roots] of rootsByGroup) {
+    const beforeRoots = [...before.entries()]
+      .filter(([, entry]) => entry.linkedGroupId === lgId)
+      .map(([rootId]) => rootId);
+    if (roots.length < 2) {
+      // Last copy standing after a deletion/ungroup unlinks.
+      if (beforeRoots.length >= 2 && roots.length === 1) {
+        unlinkLinkedGroupCopy(scene, roots[0]);
+      }
+      continue;
+    }
+    const changed = roots.filter((rootId) => before.has(rootId)
+      && before.get(rootId).signature !== linkedSignature(scene, rootId));
+    if (!changed.length) continue;
+    const sourceRootId = changed[0];
+    // New/moved-in nodes in the edited copy join the link;
+    // duplicated linkKeys (linked-duplicated subgroup) rekey.
+    ensureLinkedIdentity(scene, sourceRootId);
+    for (const rootId of roots) {
+      if (rootId === sourceRootId) continue;
+      propagateLinkedStructure(scene, sourceRootId, rootId);
+      updated += 1;
+    }
+  }
+  return updated;
+};
 
 export const deleteNode = (scene, id) => {
   repairSceneHierarchy(scene);
@@ -3788,7 +4135,7 @@ const faceArea2 = (vertices, face) => {
   return Math.hypot(nx, ny, nz);
 };
 
-const roundedMesh = (mesh) => {
+const roundedMeshFull = (mesh) => {
   if (!mesh || !Array.isArray(mesh.vertices) || !Array.isArray(mesh.faces)
     || !mesh.vertices.every((v) => Array.isArray(v))
     || !mesh.faces.every((f) => Array.isArray(f))) {
@@ -3845,6 +4192,23 @@ const roundedMesh = (mesh) => {
   };
 };
 
+// All-null per-face arrays carry no information (import defaults
+// them back), so they are omitted from the file entirely.
+const roundedMesh = (mesh) => {
+  const rounded = roundedMeshFull(mesh);
+  if (!rounded || typeof rounded !== 'object') return rounded;
+  const copy = { ...rounded };
+  if (Array.isArray(copy.faceMaterials)
+    && copy.faceMaterials.every((value) => value == null)) {
+    delete copy.faceMaterials;
+  }
+  if (Array.isArray(copy.faceTextures)
+    && copy.faceTextures.every((value) => value == null)) {
+    delete copy.faceTextures;
+  }
+  return copy;
+};
+
 const roundedNode = (node) => {
   const copy = {
     ...node,
@@ -3857,7 +4221,10 @@ const roundedNode = (node) => {
   if (!(copy.library && typeof copy.showLibrarySubtree === 'boolean')) {
     delete copy.showLibrarySubtree;
   }
-  if (node.kind === 'object' && node.mesh) copy.mesh = roundedMesh(node.mesh);
+  // Mesh geometry lives once in the top-level meshes table
+  // (keyed by meshId); the node keeps only the reference plus
+  // its small shared-data mirrors (materialId/color/primitive).
+  if (node.kind === 'object') delete copy.mesh;
   // Parametric segment counts persist only while the mesh still
   // matches the generator; a stale param set exports as the
   // plain mesh it now is.
@@ -3896,14 +4263,29 @@ export const serializeScene = (scene) => {
   repairSceneHierarchy(scene);
   ensureSceneMaterials(scene);
   syncSharedMeshes(scene);
-  // The mesh library is not written out: each node carries its
-  // mesh + meshId, and import re-shares nodes with equal meshId
-  // (first node wins), preserving instance identity without a
-  // second copy of every shared mesh in the file.
-  const { meshes, ...serializable } = scene;
+  // Mesh dedupe (v1.82.0): each shared mesh is written ONCE in a
+  // top-level meshes table keyed by meshId; object nodes carry
+  // only the meshId reference. Import re-shares the table entry
+  // onto every node naming it, preserving instance identity.
+  // Pre-1.82 files (mesh inline on every node, no table) still
+  // import — see deserializeSceneWithReport.
+  const { meshes: _liveMeshes, ...serializable } = scene;
+  const representative = new Map(); // meshId -> first node using it
+  for (const node of Object.values(scene.nodes)) {
+    if (node.kind === 'object' && node.meshId
+      && !representative.has(node.meshId)) {
+      representative.set(node.meshId, node);
+    }
+  }
+  const meshes = Object.fromEntries(
+    [...representative.entries()].map(([meshId, node]) => [meshId, {
+      mesh: roundedMesh(node.mesh),
+    }]),
+  );
   return JSON.stringify({
     version: 1,
     ...serializable,
+    meshes,
     nodes: Object.fromEntries(
       Object.entries(scene.nodes).map(([id, node]) => [id, roundedNode(node)]),
     ),
@@ -4188,6 +4570,14 @@ const normalizeHierarchy = (scene) => {
     if (!(node.library && typeof node.showLibrarySubtree === 'boolean')) {
       delete node.showLibrarySubtree;
     }
+    // Linked-group fields: well-formed ids only, both or neither.
+    if (!(typeof node.linkedGroupId === 'string'
+      && /^lg-[A-Za-z0-9_-]+$/.test(node.linkedGroupId)
+      && typeof node.linkKey === 'string'
+      && /^lk-[A-Za-z0-9_-]+$/.test(node.linkKey))) {
+      delete node.linkedGroupId;
+      delete node.linkKey;
+    }
     if (node.kind === 'group' && !Array.isArray(node.children)) {
       node.children = [];
     }
@@ -4237,7 +4627,11 @@ const normalizeHierarchy = (scene) => {
 };
 
 export const deserializeSceneWithReport = (json) => {
-  const data = typeof json === 'string' ? JSON.parse(json) : json;
+  // Clone object input: normalization mutates nodes in place, and
+  // callers (scene-library migration) keep the original verbatim.
+  const data = typeof json === 'string'
+    ? JSON.parse(json)
+    : JSON.parse(JSON.stringify(json ?? null));
   const isSpaceExport = Array.isArray(data?.objects);
   if (!isSpaceExport
     && (data?.version !== 1 || typeof data.nodes !== 'object' || !Array.isArray(data.roots))) {
@@ -4253,11 +4647,28 @@ export const deserializeSceneWithReport = (json) => {
       nextMaterialId: data.nextMaterialId ?? 1,
       meshes: {},
       nextMeshId: data.nextMeshId ?? 1,
+      nextLinkedGroupId: data.nextLinkedGroupId ?? 1,
+      nextLinkKey: data.nextLinkKey ?? 1,
       // Editing scene opened from a library item: keep the source
       // stamp so re-export preserves id/createdAt/variants.
       ...(data.librarySource?.item
         ? { librarySource: data.librarySource } : {}),
     };
+  // Mesh dedupe table (v1.82.0): object nodes reference geometry
+  // by meshId; hand each node its table mesh before normalization
+  // (syncSharedMeshes below re-shares one object per meshId).
+  // Pre-1.82 files carry the mesh inline on the node and have no
+  // table — those nodes already have their mesh and pass through.
+  // A node naming a missing table entry normalizes to an empty
+  // mesh, same as junk inline mesh data.
+  if (!isSpaceExport && data.meshes && typeof data.meshes === 'object') {
+    for (const node of Object.values(scene.nodes ?? {})) {
+      if (node?.kind !== 'object' || node.mesh) continue;
+      const entry = data.meshes[node.meshId];
+      const mesh = entry?.mesh ?? entry;
+      if (mesh && Array.isArray(mesh.vertices)) node.mesh = mesh;
+    }
+  }
   const repairReport = normalizeHierarchy(scene);
   for (const node of Object.values(scene.nodes)) {
     if (node.kind === 'reference') normalizeReference(node);
@@ -4313,6 +4724,9 @@ export const deserializeSceneWithReport = (json) => {
   // to shared default materials, clear dangling assignments.
   ensureSceneMaterials(scene);
   syncSharedMeshes(scene);
+  // Linked groups: advance allocators, strip orphan fields
+  // (copies themselves are left exactly as stored).
+  syncLinkedGroups(scene);
   if (data.references && typeof data.references === 'object') {
     // A legacy Perspective-view image has no plane orientation; it
     // migrates as a front-facing plane rather than being lost.

@@ -190,7 +190,7 @@ test('serialization: params round-trip; stale/junk params drop on import', () =>
 
   // Hand-edited vertex: params no longer match, import drops them.
   const data = JSON.parse(serializeScene(scene));
-  data.nodes[id].mesh.vertices[0][1] = 0.5;
+  data.meshes[data.nodes[id].meshId].mesh.vertices[0][1] = 0.5;
   assert.equal(deserializeScene(JSON.stringify(data)).nodes[id].primitive,
     undefined);
 

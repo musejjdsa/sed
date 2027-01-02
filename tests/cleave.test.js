@@ -537,8 +537,8 @@ test('store cleave: arm rules, two clicks split, undo restores exact mesh', () =
   assert.match(store.status, /Cleaved a face of Cube/);
   // Undo removes the edge AND both inserted vertices entirely.
   store.undo();
-  assert.equal(JSON.stringify(store.scene), sceneBefore,
-    'exact pre-cleave scene restored');
+  assert.deepEqual(JSON.parse(JSON.stringify(store.scene)),
+    JSON.parse(sceneBefore), 'exact pre-cleave scene restored');
   store.redo();
   assert.equal(store.scene.nodes[cube].mesh.faces.length, 7, 'redo re-cleaves');
 });

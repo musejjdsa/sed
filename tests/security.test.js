@@ -28,10 +28,10 @@ test('crafted material id is rekeyed, assignments remapped', () => {
   delete data.materials[firstId];
   for (const node of Object.values(data.nodes)) {
     if (node.materialId === firstId) node.materialId = evilId;
-    if (node.mesh) {
-      node.mesh.faceMaterials = node.mesh.faceMaterials
-        .map((id, i) => (i === 0 ? evilId : id));
-    }
+  }
+  for (const entry of Object.values(data.meshes ?? {})) {
+    entry.mesh.faceMaterials = entry.mesh.faces
+      .map((_, i) => (i === 0 ? evilId : null));
   }
   const loaded = deserializeScene(JSON.stringify(data));
   for (const id of Object.keys(loaded.materials)) {

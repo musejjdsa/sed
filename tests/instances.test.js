@@ -143,7 +143,8 @@ test('group linked duplicate links children; plain group copy keeps internal sha
 test('export/import + autosave round-trip preserve sharing identity; legacy migrates', () => {
   const { scene, a, b } = linkedPair();
   const json = serializeScene(scene);
-  assert.ok(!json.includes('"meshes"'));
+  assert.equal(Object.keys(JSON.parse(json).meshes).length, 1,
+    'shared mesh written once in the meshes table');
   const restored = deserializeScene(json);
   assert.equal(restored.nodes[a].meshId, restored.nodes[b].meshId);
   assert.equal(restored.nodes[a].mesh, restored.nodes[b].mesh);
@@ -154,7 +155,12 @@ test('export/import + autosave round-trip preserve sharing identity; legacy migr
 
   // Legacy scene without meshId: each object its own mesh.
   const legacy = JSON.parse(json);
-  for (const node of Object.values(legacy.nodes)) delete node.meshId;
+  for (const node of Object.values(legacy.nodes)) {
+    // Pre-1.82 shape: mesh inline on the node, no table/meshId.
+    if (node.meshId) node.mesh = legacy.meshes[node.meshId].mesh;
+    delete node.meshId;
+  }
+  delete legacy.meshes;
   delete legacy.nextMeshId;
   const migrated = deserializeScene(JSON.stringify(legacy));
   assert.notEqual(migrated.nodes[a].meshId, migrated.nodes[b].meshId);
