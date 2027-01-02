@@ -5,10 +5,11 @@
 // Export mode prompts name / category / tags / description /
 // variant name (prefilled from the item being re-exported or the
 // selection); the editor stamps createdAt/updatedAt itself.
-// Picker mode lists the browser-local library with search +
-// category filter; Insert places the item, Delete removes it
-// from the local library, Export Pack downloads every item as
-// one pack JSON. The app owns storage/downloads via events:
+// Picker mode lists built-in items plus the browser-local
+// library with search + category filter; Insert places the
+// item, Delete removes a local item (built-ins are marked and
+// cannot be deleted), Export Pack downloads the user's own
+// items as one pack JSON. The app owns storage/downloads via events:
 // 'library-export' { metadata, variantName },
 // 'library-insert' { itemId }, 'library-delete' { itemId },
 // 'library-export-pack'.
@@ -17,6 +18,9 @@ import { escapeHtml } from './escape-html.js';
 import {
   filterLocalLibrary, localLibraryCategories,
 } from '../app/library-storage.js';
+import {
+  isBuiltinLibraryItem, userLibraryItems,
+} from '../model/builtin-library.js';
 
 const FOCUSABLE = [
   'sed-button:not([disabled])',
@@ -216,7 +220,9 @@ export class LibraryDialog extends HTMLElement {
     );
     const rows = shown.map((item) => {
       const { metadata } = item;
+      const builtin = isBuiltinLibraryItem(item);
       const detail = [
+        builtin ? 'Built-in' : '',
         metadata.category,
         `${item.variants.length} variant(s)`,
         metadata.tags.join(', '),
@@ -232,9 +238,9 @@ export class LibraryDialog extends HTMLElement {
         </div>
         <sed-button data-library-insert="${escapeHtml(metadata.id)}">
           Insert</sed-button>
-        <sed-button data-library-delete="${escapeHtml(metadata.id)}"
+        ${builtin ? '' : `<sed-button data-library-delete="${escapeHtml(metadata.id)}"
           aria-label="Delete ${escapeHtml(metadata.name)} from library"
-          title="Delete from local library">✕</sed-button>
+          title="Delete from local library">✕</sed-button>`}
       </div>`;
     }).join('');
     return `
@@ -255,12 +261,15 @@ export class LibraryDialog extends HTMLElement {
         </sed-select>
       </label>
       <div class="library-list">
-        ${rows || '<p class="hint">No library items yet — export '
-          + 'a selection, or import an item/pack JSON.</p>'}
+        ${rows || (this._items.length
+          ? '<p class="hint">No library items match.</p>'
+          : '<p class="hint">No library items yet — export '
+            + 'a selection, or import an item/pack JSON.</p>')}
       </div>
       <div class="library-actions">
         <sed-button data-library-export-pack
-          ${this._items.length ? '' : 'disabled'}>
+          title="Download your own library items as one pack JSON"
+          ${userLibraryItems(this._items).length ? '' : 'disabled'}>
           Export Pack…</sed-button>
         <sed-button data-library-cancel>Close</sed-button>
       </div>`;

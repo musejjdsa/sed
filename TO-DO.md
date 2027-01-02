@@ -19,6 +19,14 @@ approved to build until Sampson explicitly asks for that item.
   import accepts data:image only.~~
 - No full UV unwrap editor planned; face-transform model like JED/JKEdit.
 
+## Built-in Standard Door (ADA) — done in v1.80.0
+- ~~Door is a default library item out of the box: generated in
+  code (src/model/builtin-library.js, ~7 KB) rather than
+  embedding its ~780 KB JSON; always in Insert from Library,
+  marked Built-in, cannot be deleted, not stored locally.
+  Export Pack covers user items only; a local item with the
+  built-in id is shadowed in the picker.~~
+
 ## Library subtree hidden by default — done in v1.79.0
 - ~~Placed library instance is one outliner row (shadow-DOM-like):
   no chevron/internal rows, search matches instance only.

@@ -47,6 +47,10 @@ import {
 import {
   libraryPackFile, parseLibraryFile, slugifyLibraryId,
 } from '../model/library-item.js';
+import {
+  isBuiltinLibraryItem, userLibraryItems,
+  withBuiltinLibraryItems,
+} from '../model/builtin-library.js';
 
 // Internal key kept from before the rename to SED so saved layouts
 // survive; it is never shown in the UI.
@@ -258,14 +262,17 @@ export class ModelerApp extends HTMLElement {
     });
     // Local library (localStorage): exported/imported items are
     // saved here for Insert from Library in future scenes.
-    this.libraryItems = loadLocalLibrary(storage);
+    // Built-in items (builtin-library.js) always head the list.
+    this.libraryItems = withBuiltinLibraryItems(
+      loadLocalLibrary(storage));
     this.querySelector('library-dialog').items = this.libraryItems;
     this.addEventListener('library-export', ({ detail }) => {
       const item = this.store.exportLibraryItem(
         detail.metadata, detail.variantName,
       );
       if (!item) return;
-      this.libraryItems = saveToLocalLibrary(storage, item);
+      this.libraryItems = withBuiltinLibraryItems(
+        saveToLocalLibrary(storage, item));
       this.querySelector('library-dialog').items = this.libraryItems;
       this.downloadJson(
         `${slugifyLibraryId(item.metadata.name)}.json`,
@@ -279,20 +286,26 @@ export class ModelerApp extends HTMLElement {
       if (item) this.store.importLibraryItems([item]);
     });
     this.addEventListener('library-delete', ({ detail }) => {
-      this.libraryItems = deleteFromLocalLibrary(
-        storage, detail.itemId,
-      );
+      if (isBuiltinLibraryItem(detail.itemId)) {
+        this.store.setStatus(
+          'Built-in library items cannot be removed');
+        return;
+      }
+      this.libraryItems = withBuiltinLibraryItems(
+        deleteFromLocalLibrary(storage, detail.itemId));
       this.querySelector('library-dialog').items = this.libraryItems;
       this.store.setStatus('Removed from local library');
     });
     this.addEventListener('library-export-pack', () => {
-      if (!this.libraryItems.length) return;
+      // Built-ins ship with SED; the pack backs up user items.
+      const own = userLibraryItems(this.libraryItems);
+      if (!own.length) return;
       this.downloadJson(
         'sed-library-pack.json',
-        JSON.stringify(libraryPackFile(this.libraryItems), null, 2),
+        JSON.stringify(libraryPackFile(own), null, 2),
       );
       this.store.setStatus(
-        `Exported library pack (${this.libraryItems.length} item(s))`,
+        `Exported library pack (${own.length} item(s))`,
       );
     });
     this.addEventListener('file-stage', ({ detail }) => {
@@ -313,7 +326,8 @@ export class ModelerApp extends HTMLElement {
           + items.map((item) => item.metadata.name).join(', '));
         this.store.setStatus(
           `Library import: parsed ${items.length} item(s), placing…`);
-        this.libraryItems = saveManyToLocalLibrary(storage, items);
+        this.libraryItems = withBuiltinLibraryItems(
+          saveManyToLocalLibrary(storage, items));
         this.querySelector('library-dialog').items = this.libraryItems;
         this.store.importLibraryItems(items);
       } catch (error) {
