@@ -67,6 +67,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   figure.js                 human scale figure sprites (tested)
   selection-area.js         selection coverage/surface area (tested)
   library-item.js           library item schema/variants (tested)
+  builtin-library.js        built-in library items, generated (tested)
 src/app/
   store.js                  state, selection, actions, undo history
   autosave.js               scene autosave to localStorage (tested)
@@ -862,9 +863,15 @@ library. **Add Library Variant…** captures the current subtree
 as another named variant (a door Closed / Open Inward / Open
 Outward). **Import Library Item(s)…** places an item file — or
 a whole pack — in the current view and saves it locally;
-**Insert from Library…** searches/filters the local library by
-name/category/tags, inserts, deletes, or exports every item as
-one pack file. File format (schemaVersion 1; newer versions are
+**Insert from Library…** searches/filters by name/category/tags
+and inserts. It always offers the built-in **Standard Door
+(ADA)** — 36in × 80in off-white slab, lever handles, hinge-left
+and hinge-right Closed / Slightly Open / Open Inward / Open
+Outward variants — marked **Built-in**; built-ins cannot be
+deleted and are not stored locally. Your own items can be
+deleted, or exported as one pack file (built-ins excluded —
+they ship with SED; a local item reusing a built-in id is
+shadowed by the built-in in the picker). File format (schemaVersion 1; newer versions are
 refused with a clear message):
 
 ```json
