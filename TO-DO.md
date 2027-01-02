@@ -30,6 +30,15 @@ approved to build until Sampson explicitly asks for that item.
   for scale); library items carry it.~~
 - Custom bump image still open (option disabled until then).
 
+## Persistent file inputs — done in v1.78.2
+- ~~Library import still silent live in v1.78.1: menu-bar
+  render() rebuilt the file inputs via innerHTML on store
+  changes, detaching the input awaiting the picker's change
+  event. Nav + scene/reference/library inputs are now created
+  once (ensureChrome); render() rewrites only the nav,
+  listeners attach once, activate() clicks the persistent
+  input and logs 'picker opened' before 'selected'.~~
+
 ## Library import fix + file diagnostics — done in v1.78.1
 - ~~Import Library Item(s) silently did nothing: its file-input
   change listener was nested in the Add Reference branch of

@@ -297,13 +297,10 @@ test('regression v1.78.1: library file listener wired in wire()', () => {
   const activate = bar.slice(bar.indexOf('  activate(id) {'),
     bar.indexOf('  wire() {'));
   assert.doesNotMatch(activate, /addEventListener\('change'/);
-  assert.match(activate,
-    /id === 'import-library-items'[\s\S]*?\[data-library-file\]'\)\.click\(\)/);
-  const wire = bar.slice(bar.indexOf('  wire() {'));
-  assert.match(wire,
-    /readText\('\[data-library-file\]', 'import-library-items'/);
-  assert.match(wire, /new CustomEvent\(eventName/);
-  assert.equal(bar.split("'import-library-items'").length - 1, 3);
+  assert.match(activate, /'import-library-items': \['library'/);
+  assert.match(activate, /this\.fileInputs\[key\]\.click\(\)/);
+  assert.match(bar, /'import-library-items', true\]/);
+  assert.match(bar, /new CustomEvent\(eventName/);
   // Every file input reports stages; the app logs parsed/placed.
   assert.match(bar, /new CustomEvent\('file-stage'/);
   for (const label of ['Import scene', 'Reference image',
@@ -321,4 +318,46 @@ test('regression v1.78.1: library file listener wired in wire()', () => {
     assert.match(src, /recordDiagnostic\('(Texture|Reference) image'/);
     assert.match(src, /selected \$\{file\.name\}/);
   }
+});
+
+test('regression v1.78.2: file inputs persistent across render()', () => {
+  // render() rebuilt the file inputs via innerHTML on every
+  // store change; a re-render while the OS picker was open
+  // detached the input awaiting 'change' and the selection
+  // vanished silently (library import still dead live v1.78.1).
+  const bar = fs.readFileSync(
+    new URL('../src/components/menu-bar.js', import.meta.url), 'utf8',
+  );
+  const render = bar.slice(bar.indexOf('  render() {'),
+    bar.indexOf('  titles() {'));
+  // render rewrites only the persistent nav, creates no inputs.
+  assert.match(render, /this\._nav\.innerHTML =/);
+  assert.doesNotMatch(render, /<input|createElement\('input'\)/);
+  assert.doesNotMatch(render, /this\.innerHTML =/);
+  // Inputs are created + wired exactly once, in ensureChrome,
+  // guarded so repeat renders reuse the same nodes.
+  const ensure = bar.slice(bar.indexOf('  ensureChrome() {'),
+    bar.indexOf('  stageFile('));
+  assert.match(ensure, /if \(this\._nav\) return;/);
+  assert.match(ensure, /document\.createElement\('input'\)/);
+  assert.match(ensure, /this\.wireFileInput\(input/);
+  assert.match(ensure, /this\.append\(nav, \.\.\.Object\.values\(this\.fileInputs\)\)/);
+  for (const attr of ['data-import-file', 'data-reference-file',
+    'data-library-file']) assert.match(ensure, new RegExp(attr));
+  // Change/cancel listeners live in wireFileInput (once), not
+  // in wire() (per render) or activate().
+  const wireFile = bar.slice(bar.indexOf('  wireFileInput('),
+    bar.indexOf('  render() {'));
+  assert.match(wireFile, /addEventListener\('change'/);
+  assert.match(wireFile, /addEventListener\('cancel'/);
+  assert.match(wireFile, /'selected'/);
+  const wire = bar.slice(bar.indexOf('  wire() {'));
+  assert.doesNotMatch(wire, /addEventListener\('(change|cancel)'/);
+  // activate clicks the persistent node and logs picker opening,
+  // so 'selected' must follow or the loss is visible.
+  const activate = bar.slice(bar.indexOf('  activate(id) {'),
+    bar.indexOf('  wire() {'));
+  assert.match(activate, /'picker opened'/);
+  assert.match(activate, /this\.fileInputs\[key\]\.click\(\)/);
+  assert.doesNotMatch(activate, /querySelector\('\[data-/);
 });
