@@ -3,6 +3,12 @@
 Surveyed with Sampson 2026-12-24. Ordered roughly by priority. Nothing here is
 approved to build until Sampson explicitly asks for that item.
 
+## Double-encoded scene import — done in v1.81.1
+- ~~Importer unwraps double-encoded scene JSON (JSON string
+  wrapping the scene) instead of failing “version 1 expected”,
+  with status/diagnostic note. Fuji rack generator fixed to
+  write serializeScene's string directly.~~
+
 ## Multi-scene library (IndexedDB) — done in v1.81.0
 - ~~Named scenes in IndexedDB (localStorage fallback), File >
   Scenes… dialog (open/new/duplicate/rename/delete/export,

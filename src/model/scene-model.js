@@ -4237,7 +4237,15 @@ const normalizeHierarchy = (scene) => {
 };
 
 export const deserializeSceneWithReport = (json) => {
-  const data = typeof json === 'string' ? JSON.parse(json) : json;
+  let data = typeof json === 'string' ? JSON.parse(json) : json;
+  // Robustness: a double-encoded scene file (JSON string wrapping
+  // the scene JSON, e.g. a generator stringifying serializeScene's
+  // string output) unwraps instead of failing the import.
+  let unwrappedLayers = 0;
+  while (typeof data === 'string') {
+    data = JSON.parse(data);
+    unwrappedLayers += 1;
+  }
   const isSpaceExport = Array.isArray(data?.objects);
   if (!isSpaceExport
     && (data?.version !== 1 || typeof data.nodes !== 'object' || !Array.isArray(data.roots))) {
@@ -4327,7 +4335,7 @@ export const deserializeSceneWithReport = (json) => {
       });
     }
   }
-  return { scene, repairReport };
+  return { scene, repairReport, unwrappedLayers };
 };
 
 export const deserializeScene = (json) => deserializeSceneWithReport(json).scene;

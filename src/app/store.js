@@ -4500,7 +4500,8 @@ export class Store extends EventTarget {
     }
     // Throws on bad input, scene untouched; a corrupt hierarchy
     // is repaired and reported instead of failing the import.
-    const { scene, repairReport } = deserializeSceneWithReport(json);
+    const { scene, repairReport, unwrappedLayers } =
+      deserializeSceneWithReport(json);
     const repairSummary = hierarchyRepairSummary(repairReport);
     if (this.insetArmed) this.cancelInset();
     this.clearIsolationForSceneReplace();
@@ -4510,11 +4511,16 @@ export class Store extends EventTarget {
     this.pruneMaterialSelection();
     this.clearSelection();
     this.emit('scene');
-    this.setStatus(repairSummary
-      ? `Scene imported — hierarchy repaired: ${repairSummary}`
-      : 'Scene imported');
+    const unwrapNote = unwrappedLayers
+      ? `double-encoded JSON unwrapped (${unwrappedLayers} layer(s))`
+      : null;
+    this.setStatus('Scene imported'
+      + (unwrapNote ? ` — ${unwrapNote}` : '')
+      + (repairSummary
+        ? ` — hierarchy repaired: ${repairSummary}` : ''));
     this.recordDiagnostic('Import scene', 'success',
       `${Object.keys(scene.nodes).length} node(s) imported`
+      + (unwrapNote ? `; ${unwrapNote}` : '')
       + (repairSummary ? `; repaired: ${repairSummary}` : ''));
   }
 }

@@ -118,3 +118,17 @@ test('guard: face flattening to zero area falls back even without vertex collaps
   const data = JSON.parse(serializeScene(scene));
   assert.equal(data.nodes.flat.mesh.vertices[2][1], 0.0000004);
 });
+
+test('double-encoded scene JSON unwraps on import', async () => {
+  const { deserializeSceneWithReport } = await import(
+    '../src/model/scene-model.js');
+  const scene = createScene();
+  addBox(scene, { name: 'Box A', position: [0, 1, 0] });
+  const json = serializeScene(scene);
+  const doubleEncoded = JSON.stringify(json);
+  const { scene: back, unwrappedLayers } =
+    deserializeSceneWithReport(doubleEncoded);
+  assert.equal(unwrappedLayers, 1);
+  assert.equal(Object.values(back.nodes)[0].name, 'Box A');
+  assert.equal(deserializeSceneWithReport(json).unwrappedLayers, 0);
+});
