@@ -163,6 +163,11 @@ export class Store extends EventTarget {
     // layout). Display only — scene hierarchy is untouched.
     // On by default.
     this.nestInstancesInOutliner = true;
+    // Auto-expand library subtrees in the outliner (All
+    // Preferences > General > Outliner; persisted with layout).
+    // Off by default: a placed library item is one row until
+    // right-click Show Subtree (per-instance explicit flag wins).
+    this.autoExpandLibrarySubtrees = false;
     // Isolated view (View > Isolate Selection, Alt+I): null, or
     // { rootIds, label } from model/isolation.js. Editor state
     // only — never scene JSON/autosave/layout. modeler-app owns
@@ -436,6 +441,32 @@ export class Store extends EventTarget {
     if (value === this.nestInstancesInOutliner) return;
     this.nestInstancesInOutliner = value;
     this.emit('outliner');
+  }
+
+  setAutoExpandLibrarySubtrees(auto) {
+    const value = Boolean(auto);
+    if (value === this.autoExpandLibrarySubtrees) return;
+    this.autoExpandLibrarySubtrees = value;
+    this.emit('outliner');
+  }
+
+  // Right-click Show/Hide Subtree on a library instance: sets
+  // the explicit per-instance flag (scene JSON, one undo), so
+  // the preference no longer decides for this instance.
+  setShowLibrarySubtree(id, shown) {
+    const node = this.scene.nodes[id];
+    if (!node?.library?.variants?.length) return null;
+    const value = Boolean(shown);
+    if (node.showLibrarySubtree === value) return value;
+    this.mutate((scene) => {
+      scene.nodes[id].showLibrarySubtree = value;
+    });
+    this.setStatus(value
+      ? `${node.name}: subtree shown in Scene list`
+      : `${node.name}: subtree hidden in Scene list`);
+    this.recordDiagnostic('Library subtree', 'success',
+      `${node.name} subtree ${value ? 'shown' : 'hidden'}`);
+    return value;
   }
 
   // --- isolated view ----------------------------------------------------------

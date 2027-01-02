@@ -28,6 +28,10 @@ export const buildOutlinerContextMenu = (state) => {
     const lockedItems = [
       item('rename', 'Rename', { shortcut: 'F2' }),
       item('toggle-lock', state.lockLabel ?? 'Unlock'),
+      ...(state.isLibraryInstance
+        ? [item('toggle-library-subtree',
+          state.librarySubtreeShown ? 'Hide Subtree' : 'Show Subtree')]
+        : []),
     ];
     if (state.isGroup || state.hasAnyGroup
       || state.isInstanceParent || state.hasAnyInstanceParent) {
@@ -92,6 +96,10 @@ export const buildOutlinerContextMenu = (state) => {
       ? [item('make-single-user', 'Make Single User')] : []),
     item('delete', 'Delete', { shortcut: 'Del' }),
     item('toggle-lock', state.lockLabel ?? 'Lock'),
+    ...(state.isLibraryInstance
+      ? [item('toggle-library-subtree',
+        state.librarySubtreeShown ? 'Hide Subtree' : 'Show Subtree')]
+      : []),
     { separator: true },
   ];
   if (state.rootCount >= 2) {

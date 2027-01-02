@@ -3854,6 +3854,9 @@ const roundedNode = (node) => {
   // Canonical tri-state + synced boolean mirror in every export /
   // autosave / undo snapshot, even for legacy in-memory nodes.
   normalizeNodeVisibility(copy);
+  if (!(copy.library && typeof copy.showLibrarySubtree === 'boolean')) {
+    delete copy.showLibrarySubtree;
+  }
   if (node.kind === 'object' && node.mesh) copy.mesh = roundedMesh(node.mesh);
   // Parametric segment counts persist only while the mesh still
   // matches the generator; a stale param set exports as the
@@ -4179,6 +4182,11 @@ const normalizeHierarchy = (scene) => {
         && Array.isArray(node.library.variants)
         && node.library.variants.length)) {
       delete node.library;
+    }
+    // Explicit Show/Hide Subtree: boolean on a library instance
+    // only; absent follows the auto-expand preference.
+    if (!(node.library && typeof node.showLibrarySubtree === 'boolean')) {
+      delete node.showLibrarySubtree;
     }
     if (node.kind === 'group' && !Array.isArray(node.children)) {
       node.children = [];

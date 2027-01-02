@@ -171,6 +171,8 @@ export class ModelerApp extends HTMLElement {
     this.store.showPerspectiveCamera = this.layout.showPerspectiveCamera;
     this.store.nestInstancesInOutliner =
       this.layout.nestInstancesInOutliner;
+    this.store.autoExpandLibrarySubtrees =
+      this.layout.autoExpandLibrarySubtrees;
     this.store.spotlightGrid = this.layout.spotlightGrid;
     this.store.gridSettings = this.layout.gridSettings;
     this.store.ghostSettings = this.layout.ghostSettings;
@@ -1312,6 +1314,8 @@ export class ModelerApp extends HTMLElement {
       // outliner itself re-renders from the same event.
       this.layout.nestInstancesInOutliner =
         this.store.nestInstancesInOutliner;
+      this.layout.autoExpandLibrarySubtrees =
+        this.store.autoExpandLibrarySubtrees;
       this.saveLayout();
     } else if (kind === 'diagnostics') {
       // Settings persist with the layout; entries/open state don't.

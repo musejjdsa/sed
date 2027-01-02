@@ -48,6 +48,11 @@
 // from planReparent; world transforms are preserved by the
 // store. Escape cancels; a plain click still just selects.
 //
+// Library instances are one row by default (subtree hidden,
+// no chevron; right-click Show/Hide Subtree, or the
+// Auto-expand Library Subtrees preference). Search matches
+// the instance row only while hidden.
+//
 // Context menu: right-click a row selects it (an existing
 // multi-selection containing it is preserved) and opens a themed
 // menu — Rename, Duplicate, Delete, Group/Ungroup (contextual),
@@ -87,6 +92,7 @@ import {
   filteredOutlinerDisplayTree, flattenOutlinerDisplayTree,
   instanceDisplayRelations, isGroupCollapsed, isInstanceCollapsed,
   normalizeCollapsedGroupIds, normalizeCollapsedInstanceIds,
+  isLibraryInstance, isLibrarySubtreeShown,
   normalizeOutlinerFilter, setAllGroupsCollapsed,
   setAllInstancesCollapsed, toggleCollapsedGroup,
   toggleCollapsedInstance,
@@ -307,6 +313,8 @@ export class SceneOutliner extends HTMLElement {
       const shown = flattenOutlinerDisplayTree(
         filteredOutlinerDisplayTree(this._store.scene, {
           nestInstances: this._store.nestInstancesInOutliner !== false,
+          autoExpandLibrarySubtrees:
+            this._store.autoExpandLibrarySubtrees === true,
           filterQuery: this.filterQuery,
         }).tree,
       ).map((entry) => entry.id);
@@ -422,6 +430,10 @@ export class SceneOutliner extends HTMLElement {
       moveTargets: store.moveToGroupTargets(),
       canMoveToRoot: store.canMoveSelectionToRoot(),
       filtering: this.filtering,
+      isLibraryInstance: isLibraryInstance(store.scene.nodes[id]),
+      librarySubtreeShown: isLibrarySubtreeShown(
+        store.scene.nodes[id], store.autoExpandLibrarySubtrees === true,
+      ),
     };
   }
 
@@ -444,6 +456,10 @@ export class SceneOutliner extends HTMLElement {
       // lock the whole selection.
       if (effectiveLocked(store.scene, id)) store.toggleLocked(id);
       else store.lockSelection();
+    } else if (action === 'toggle-library-subtree') {
+      store.setShowLibrarySubtree(id, !isLibrarySubtreeShown(
+        store.scene.nodes[id], store.autoExpandLibrarySubtrees === true,
+      ));
     } else if (action === 'duplicate') store.duplicateSelected();
     else if (action === 'duplicate-linked') store.duplicateLinkedSelected();
     else if (action === 'make-single-user') store.makeSingleUserSelected();
@@ -514,6 +530,7 @@ export class SceneOutliner extends HTMLElement {
       : null;
     const filtered = filteredOutlinerDisplayTree(store.scene, {
       nestInstances: store.nestInstancesInOutliner !== false,
+      autoExpandLibrarySubtrees: store.autoExpandLibrarySubtrees === true,
       collapsedGroupIds: this.collapsedGroupIds,
       collapsedInstanceIds: this.collapsedInstanceIds,
       filterQuery: this.filterQuery,
@@ -532,7 +549,9 @@ export class SceneOutliner extends HTMLElement {
             ? `<span class="swatch figure-swatch">${FIGURE_ICON}</span>`
           : '<span class="swatch group-swatch"></span>';
       const collapsed = entry.groupCollapsed || entry.instanceCollapsed;
-      const collapsible = node.kind === 'group' || entry.isInstanceParent;
+      const libraryHidden = Boolean(entry.librarySubtreeHidden);
+      const collapsible = (node.kind === 'group' && !libraryHidden)
+        || entry.isInstanceParent;
       const collapseKind = node.kind === 'group' ? 'group' : 'instance';
       const children = entry.displayChildren.map(row).join('');
       const maskTarget = node.kind !== 'reference' && node.kind !== 'figure' && node.maskFor
@@ -546,7 +565,7 @@ export class SceneOutliner extends HTMLElement {
         : intersectTarget
           ? `${node.name} — Intersection → ${intersectTarget.name}`
           : node.name;
-      const counts = node.kind === 'group'
+      const counts = node.kind === 'group' && !node.library
         ? groupCounts(store.scene, id) : null;
       const instances = entry.instanceCount;
       const instanceParent = entry.instanceParentId
@@ -576,7 +595,10 @@ export class SceneOutliner extends HTMLElement {
           : node.kind === 'figure'
             ? `${node.variant === 'child' ? 'Child' : 'Adult'} scale figure — Shift-click to add to selection`
           : `${node.kind === 'group' ? 'Group' : 'Object'} — Shift-click to add to selection`)
-        + (node.kind === 'group'
+        + (node.library
+          ? ` — library item${libraryHidden
+            ? ', subtree hidden; right-click Show Subtree' : ', subtree shown; right-click Hide Subtree'}`
+          : node.kind === 'group'
           ? ` — ${formatGroupCountBreakdown(counts)}`
             + ` — ${collapsed ? 'collapsed' : 'expanded'}`
             + `${collapsed ? ' (children hidden in list)' : ''}`
@@ -682,7 +704,7 @@ export class SceneOutliner extends HTMLElement {
               ${instances > 1
                 ? `<span class="instance-badge${entry.isInstanceParent ? ' instance-parent-badge' : ''}${instanceParent ? ' nested-instance-badge' : ''}" aria-label="${escapeHtml(badgeLabel)}">⧉ ×${instances}</span>`
                 : ''}
-              <span class="kind">${escapeHtml(node.kind)}</span>
+              <span class="kind">${escapeHtml(node.library ? 'object' : node.kind)}</span>
             </sed-button>`;
       return `
         <li role="treeitem"

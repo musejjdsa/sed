@@ -87,6 +87,9 @@ export const DEFAULT_LAYOUT = Object.freeze({
   // in the Scene list (display only; actual hierarchy untouched).
   // On by default, including layouts saved before it existed.
   nestInstancesInOutliner: true,
+  // Auto-expand library subtrees in the Scene list. Off by
+  // default, including layouts saved before it existed.
+  autoExpandLibrarySubtrees: false,
   // Instance parents collapsed in the Scene list, by node id.
   collapsedOutlinerInstances: Object.freeze([]),
   // Command-palette recents (command ids, most recent first):
@@ -198,6 +201,7 @@ export const normalizeLayout = (raw, validViews) => {
     pivot: normalizePivot(null),
     collapsedOutlinerGroups: [],
     nestInstancesInOutliner: DEFAULT_LAYOUT.nestInstancesInOutliner,
+    autoExpandLibrarySubtrees: DEFAULT_LAYOUT.autoExpandLibrarySubtrees,
     collapsedOutlinerInstances: [],
     recentCommands: [],
     collapsedInspectorSections: [...DEFAULT_COLLAPSED_INSPECTOR_SECTIONS],
@@ -253,6 +257,9 @@ export const normalizeLayout = (raw, validViews) => {
   );
   if (typeof raw.nestInstancesInOutliner === 'boolean') {
     fallback.nestInstancesInOutliner = raw.nestInstancesInOutliner;
+  }
+  if (typeof raw.autoExpandLibrarySubtrees === 'boolean') {
+    fallback.autoExpandLibrarySubtrees = raw.autoExpandLibrarySubtrees;
   }
   fallback.collapsedOutlinerInstances = normalizeCollapsedInstanceIds(
     raw.collapsedOutlinerInstances,

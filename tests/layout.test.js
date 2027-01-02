@@ -91,6 +91,7 @@ test('normalizeLayout falls back per-part and renormalizes rows', () => {
     pivot: { enabled: false, point: [0, 0, 0] },
     collapsedOutlinerGroups: [],
     nestInstancesInOutliner: true,
+    autoExpandLibrarySubtrees: false,
     collapsedOutlinerInstances: [],
     recentCommands: [],
     collapsedInspectorSections: ['mask', 'pivot'],

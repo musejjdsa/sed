@@ -147,6 +147,10 @@ export class PreferencesDialog extends HTMLElement {
           ${store.nestInstancesInOutliner ? 'checked' : ''}>
           Nest Instances Under Parent
         </sed-checkbox>
+        <sed-checkbox data-auto-expand-library
+          ${store.autoExpandLibrarySubtrees ? 'checked' : ''}>
+          Auto-expand Library Subtrees
+        </sed-checkbox>
         <div class="grid-pop-subtitle">Theme</div>
         <div class="prefs-theme-row" aria-current="true">
           <span class="prefs-theme-check" aria-hidden="true">✓</span> Dark
@@ -311,6 +315,10 @@ export class PreferencesDialog extends HTMLElement {
       this.querySelector('[data-nest-instances]')
         ?.addEventListener('change', (event) => {
           store.setNestInstancesInOutliner(event.target.checked);
+        });
+      this.querySelector('[data-auto-expand-library]')
+        ?.addEventListener('change', (event) => {
+          store.setAutoExpandLibrarySubtrees(event.target.checked);
         });
     }
     if (this._category === 'walkthrough') {

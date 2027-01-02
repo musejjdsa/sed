@@ -115,6 +115,39 @@ export const expandAncestors = (collapsedIds, scene, id) => {
   return collapsedIds.filter((collapsedId) => !ancestors.has(collapsedId));
 };
 
+// --- library subtree visibility ------------------------------------
+// A placed library instance is one object in the list by default
+// (shadow-DOM-like): its internal subtree does not render as rows,
+// has no disclosure chevron, and search does not match inside it.
+// Right-click Show/Hide Subtree sets node.showLibrarySubtree
+// explicitly (persisted in scene JSON); absent means follow the
+// Auto-expand Library Subtrees preference (default off).
+export const isLibraryInstance = (node) => Boolean(
+  node?.kind === 'group' && node.library?.variants?.length,
+);
+export const isLibrarySubtreeShown = (node, autoExpand = false) => (
+  isLibraryInstance(node)
+  && (typeof node.showLibrarySubtree === 'boolean'
+    ? node.showLibrarySubtree : Boolean(autoExpand))
+);
+
+// Ids strictly inside a library instance (never the instance).
+export const libraryInternalIds = (scene) => {
+  const ids = new Set(); const seen = new Set();
+  const walk = (id, inside) => {
+    if (seen.has(id) || !scene?.nodes?.[id]) return;
+    seen.add(id);
+    if (inside) ids.add(id);
+    const node = scene.nodes[id];
+    if (node.kind === 'group') {
+      const childInside = inside || isLibraryInstance(node);
+      for (const child of node.children ?? []) walk(child, childInside);
+    }
+  };
+  for (const root of scene?.roots ?? []) walk(root, false);
+  return ids;
+};
+
 // --- instance display nesting --------------------------------------
 // Objects sharing a meshId are instances. For display only, the
 // earliest-created node in each set is the parent and every other
@@ -146,8 +179,12 @@ const creationOrder = (scene) => {
 // Map meshId -> instance ids in creation order (sets of 2+ only).
 export const collectInstanceSets = (scene) => {
   const byMesh = new Map();
+  // Library-internal objects never nest in the display tree: a
+  // hidden subtree must not leak rows under an outside instance
+  // parent (linked duplicates share internal meshIds).
+  const internal = libraryInternalIds(scene);
   for (const node of Object.values(scene?.nodes ?? {})) {
-    if (node?.kind !== 'object' || !node.meshId) continue;
+    if (node?.kind !== 'object' || !node.meshId || internal.has(node.id)) continue;
     if (!byMesh.has(node.meshId)) byMesh.set(node.meshId, []);
     byMesh.get(node.meshId).push(node.id);
   }
@@ -216,6 +253,7 @@ export const collectInstanceParentIds = (scene) => [
 //     instanceCollapsed }
 export const buildOutlinerDisplayTree = (scene, options = {}) => {
   const nestInstances = options.nestInstances !== false;
+  const autoExpandLibrary = options.autoExpandLibrarySubtrees === true;
   const collapsedGroups = new Set(options.collapsedGroupIds ?? []);
   const collapsedInstances = new Set(options.collapsedInstanceIds ?? []);
   const { parentById: actualParent, indexById } = actualHierarchy(scene);
@@ -228,15 +266,17 @@ export const buildOutlinerDisplayTree = (scene, options = {}) => {
     if (seen.has(id) || !scene?.nodes?.[id]) return null;
     seen.add(id);
     const node = scene.nodes[id];
+    const librarySubtreeHidden = isLibraryInstance(node)
+      && !isLibrarySubtreeShown(node, autoExpandLibrary);
     const groupCollapsed = node.kind === 'group'
-      && collapsedGroups.has(id);
+      && !librarySubtreeHidden && collapsedGroups.has(id);
     const instanceChildren = nestInstances
       ? relations.childrenByParent.get(id) ?? []
       : [];
     const instanceCollapsed = instanceChildren.length > 0
       && collapsedInstances.has(id);
     const displayChildren = [];
-    if (node.kind === 'group' && !groupCollapsed) {
+    if (node.kind === 'group' && !groupCollapsed && !librarySubtreeHidden) {
       for (const child of node.children ?? []) {
         if (nestedElsewhere.has(child)) continue;
         const entry = build(child, depth + 1, id);
@@ -262,6 +302,7 @@ export const buildOutlinerDisplayTree = (scene, options = {}) => {
         ? relations.parentById.get(id) ?? null
         : null,
       groupCollapsed,
+      librarySubtreeHidden,
       instanceCollapsed,
       // Actual group children lifted under an instance parent
       // elsewhere (display only), for the row tooltip.
@@ -335,6 +376,7 @@ export const visibleOutlinerIds = (scene, collapsedIds, options = {}) => (
     nestInstances: options.nestInstances,
     collapsedGroupIds: collapsedIds,
     collapsedInstanceIds: options.collapsedInstanceIds ?? [],
+    autoExpandLibrarySubtrees: options.autoExpandLibrarySubtrees,
     filterQuery: options.filterQuery ?? '',
   }).tree).map((entry) => entry.id)
 );
@@ -413,6 +455,9 @@ export const filteredOutlinerDisplayTree = (scene, options = {}) => {
     nestInstances: options.nestInstances,
     collapsedGroupIds: query ? [] : options.collapsedGroupIds ?? [],
     collapsedInstanceIds: query ? [] : options.collapsedInstanceIds ?? [],
+    // Filtering overrides collapse, never a hidden library
+    // subtree: search matches the instance row only.
+    autoExpandLibrarySubtrees: options.autoExpandLibrarySubtrees,
   });
   return filterOutlinerTree(tree, scene, query);
 };
