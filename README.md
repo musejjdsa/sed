@@ -956,9 +956,16 @@ still operate on its real hierarchy. **Make Single User**
 breaks the link with a deep copy, appearance unchanged; plain
 Duplicate is always independent (instances inside a plain-duplicated
 group stay instances of each other, not of the originals). Deleting
-one instance leaves the others untouched. Sharing survives
-Export/Import, autosave and undo (nodes carry a `meshId`; older scenes
-without one import with a unique mesh per object). Operations whose
+one instance leaves the others untouched. **Duplicate Linked on a
+group** makes a linked group instance (outliner ⛓ ×N badge): copies
+share structure as well as meshes, so adding, removing, renaming or
+reparenting a part inside one copy propagates to every copy, while
+each copy's root name, transform and visibility stay its own.
+Make Single User unlinks a copy (structure and meshes); deleting
+one of two copies unlinks the survivor. Sharing survives
+Export/Import, autosave and undo (nodes carry a `meshId` and each
+shared mesh is written once in a top-level `meshes` table; older
+scenes with inline meshes, or without a meshId, still import). Operations whose
 result would make one instance's geometry diverge from its siblings —
 object cleave, Merge & Weld's and Boolean Union's kept object, a
 mask-bake target, Apply Transforms — make that node single-user

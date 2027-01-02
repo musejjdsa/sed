@@ -16,6 +16,7 @@ import {
   duplicateNode, duplicateLinkedNode,
   makeSingleUser, instanceCount, isInstance, syncSharedMeshes,
   captureSharedMeshState, deleteNode,
+  captureLinkedGroupState, syncLinkedGroups, linkedRootOf,
   translateNodeWorld, serializeScene, deserializeScene,
   deserializeSceneWithReport, hierarchyRepairSummary,
   repairSceneHierarchy, descendantsOf, parentOf,
@@ -1649,6 +1650,7 @@ export class Store extends EventTarget {
     const beforeIds = new Set(Object.keys(this.scene.nodes));
     const snapshot = JSON.parse(JSON.stringify(this.scene));
     const sharedBefore = captureSharedMeshState(this.scene);
+    const linkedBefore = captureLinkedGroupState(this.scene);
     const redoStack = this.redoStack;
     this.beginHistory();
     let result;
@@ -1666,6 +1668,12 @@ export class Store extends EventTarget {
     // Instance edits propagate: whichever instance the mutation
     // replaced mesh/material/params on becomes canonical.
     syncSharedMeshes(this.scene, sharedBefore);
+    // Linked-group structure edits propagate to the other copies
+    // (add/remove/rename/reparent inside one copy), then re-share
+    // any meshes the propagation cloned in.
+    if (syncLinkedGroups(this.scene, linkedBefore)) {
+      syncSharedMeshes(this.scene);
+    }
     this.reportClearedPrimitives(clearStalePrimitiveParams(this.scene));
     const repairSummary = hierarchyRepairSummary(
       repairSceneHierarchy(this.scene),
@@ -1683,8 +1691,12 @@ export class Store extends EventTarget {
   // Mutation during a drag: history was already begun at drag start.
   mutateTransient(fn) {
     const sharedBefore = captureSharedMeshState(this.scene);
+    const linkedBefore = captureLinkedGroupState(this.scene);
     fn(this.scene);
     syncSharedMeshes(this.scene, sharedBefore);
+    if (syncLinkedGroups(this.scene, linkedBefore)) {
+      syncSharedMeshes(this.scene);
+    }
     this.reportClearedPrimitives(clearStalePrimitiveParams(this.scene));
     this.emit('scene');
   }
@@ -2358,8 +2370,10 @@ export class Store extends EventTarget {
   // included) that Make Single User could break out.
   canMakeSingleUser() {
     return !this.selectionLibraryInstanceIds().length
-      && this.selectedObjectIds()
-        .some((id) => isInstance(this.scene, id));
+      && (this.selectedObjectIds()
+        .some((id) => isInstance(this.scene, id))
+        || this.selection.nodes
+          .some((id) => linkedRootOf(this.scene, id)));
   }
 
   makeSingleUserSelected() {

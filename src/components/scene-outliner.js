@@ -81,7 +81,7 @@ import {
 } from './outliner-menu-model.js';
 import { attachSubmenuHover } from './submenu-hover.js';
 import {
-  normalizeNodeSelection, planReparent,
+  linkedGroupCount, normalizeNodeSelection, planReparent,
 } from '../model/scene-model.js';
 import {
   formatGroupCountBadge, formatGroupCountBreakdown, groupCounts,
@@ -568,6 +568,7 @@ export class SceneOutliner extends HTMLElement {
       const counts = node.kind === 'group' && !node.library
         ? groupCounts(store.scene, id) : null;
       const instances = entry.instanceCount;
+      const linkedCopies = linkedGroupCount(store.scene, id);
       const instanceParent = entry.instanceParentId
         ? store.scene.nodes[entry.instanceParentId]
         : null;
@@ -577,7 +578,12 @@ export class SceneOutliner extends HTMLElement {
       const lockedViaId = lockingNodeId(store.scene, id);
       const lockedVia = lockedViaId && lockedViaId !== id
         ? store.scene.nodes[lockedViaId].name : null;
-      const title = (instances > 1
+      const title = (linkedCopies > 1
+        ? `Linked group — ${linkedCopies} copies; structure edits `
+          + '(add/remove/rename/reparent inside) and geometry/material '
+          + 'edits propagate to all copies; root transform/name are '
+          + 'per-copy — Shift-click to add to selection'
+        : instances > 1
         ? `${instanceParent
             ? `Instance of ${instanceParent.name} (shown nested under it; actual hierarchy unchanged)`
             : entry.isInstanceParent
@@ -701,7 +707,9 @@ export class SceneOutliner extends HTMLElement {
               ${counts
                 ? `<span class="group-count-badge" aria-label="${escapeHtml(formatGroupCountBreakdown(counts))}">${escapeHtml(formatGroupCountBadge(counts))}</span>`
                 : ''}
-              ${instances > 1
+              ${linkedCopies > 1
+                ? `<span class="instance-badge linked-group-badge" aria-label="linked group, ${linkedCopies} copies, structure edits propagate">⛓ ×${linkedCopies}</span>`
+                : instances > 1
                 ? `<span class="instance-badge${entry.isInstanceParent ? ' instance-parent-badge' : ''}${instanceParent ? ' nested-instance-badge' : ''}" aria-label="${escapeHtml(badgeLabel)}">⧉ ×${instances}</span>`
                 : ''}
               <span class="kind">${escapeHtml(node.library ? 'object' : node.kind)}</span>
