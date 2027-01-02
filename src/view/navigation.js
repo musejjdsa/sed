@@ -34,15 +34,31 @@ export const navigationCursor = (type) => (
 // owns the Three.js cameras; these formulas stay here so framing a
 // small selection (one face/vertex) can be tested in Node.
 //
-// The minimums match the rig's zoom clamps (ortho frustum height
-// 0.5m, perspective orbit radius 1.5m), so framing a point or a
-// tiny face zooms in as far as manual zoom allows instead of
-// stopping at the old whole-scene minimums.
+// Zoom range (v1.83.1): ortho frustum height 0.02m (2cm, mm-scale
+// detail) to 5000m (city scale); perspective orbit radius 0.05m to
+// 5000m. Frame minimums match the zoom clamps.
+export const ORTHO_MIN_FRUSTUM = 0.02;
+export const ORTHO_MAX_FRUSTUM = 5000;
+export const PERSP_MIN_RADIUS = 0.05;
+export const PERSP_MAX_RADIUS = 5000;
+export const clampOrthoFrustum = (h) => Math.min(ORTHO_MAX_FRUSTUM, Math.max(ORTHO_MIN_FRUSTUM, h));
+export const clampPerspRadius = (r) => Math.min(PERSP_MAX_RADIUS, Math.max(PERSP_MIN_RADIUS, r));
+// Smooth wheel zoom: normalize deltaMode (pixel/line/page), clamp
+// per-event factor so trackpads and notched wheels both feel even.
+export const wheelZoomFactor = (deltaY, deltaMode = 0) => {
+  const px = deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 400 : deltaY;
+  return Math.exp(-Math.max(-240, Math.min(240, px)) * 0.0015);
+};
+// Adaptive clipping planes so depth precision holds at both ends.
+export const perspClipPlanes = (radius) => ({
+  near: Math.max(0.001, radius / 1000),
+  far: Math.max(400, radius * 20),
+});
 export const orthoFrameFrustumHeight = (size, uAxis, vAxis, aspect) => {
   const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
   const extentU = Math.abs(size?.[uAxis] ?? 0);
   const extentV = Math.abs(size?.[vAxis] ?? 0);
-  return Math.max(extentV, extentU / safeAspect, 0.4) * 1.25;
+  return clampOrthoFrustum(Math.max(extentV, extentU / safeAspect, ORTHO_MIN_FRUSTUM / 1.25) * 1.25);
 };
 
 export const perspectiveFrameRadius = (size, aspect, fovDeg = 45) => {
@@ -51,5 +67,5 @@ export const perspectiveFrameRadius = (size, aspect, fovDeg = 45) => {
   const vFov = fovDeg * Math.PI / 180;
   const hFov = 2 * Math.atan(Math.tan(vFov / 2) * safeAspect);
   const fitRadius = (diagonal / 2) / Math.sin(Math.min(vFov, hFov) / 2);
-  return Math.max(fitRadius * 1.05, 1.5);
+  return clampPerspRadius(Math.max(fitRadius * 1.05, PERSP_MIN_RADIUS));
 };

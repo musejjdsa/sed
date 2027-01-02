@@ -5,7 +5,8 @@
 
 import * as THREE from 'three';
 import {
-  orthoFrameFrustumHeight, perspectiveFrameRadius,
+  clampOrthoFrustum, clampPerspRadius, orthoFrameFrustumHeight,
+  perspectiveFrameRadius, perspClipPlanes,
 } from './navigation.js';
 
 const AXIS = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
@@ -73,7 +74,10 @@ export class CameraRig {
         left: -halfW, right: halfW, top: halfH, bottom: -halfH,
       });
       const out = outOfScreen(this.def);
-      this.orthoCamera.position.copy(this.center).addScaledVector(out, 100);
+      const dist = Math.max(100, this.frustumHeight * 2);
+      this.orthoCamera.position.copy(this.center).addScaledVector(out, dist);
+      this.orthoCamera.near = Math.max(0.001, dist - this.frustumHeight * 4 - 100);
+      this.orthoCamera.far = dist + this.frustumHeight * 4 + 1000;
       this.orthoCamera.up.set(...this.def.v);
       this.orthoCamera.lookAt(this.center);
       this.orthoCamera.updateProjectionMatrix();
@@ -85,6 +89,7 @@ export class CameraRig {
         t.z + r * Math.sin(ph) * Math.cos(th),
       );
       this.perspCamera.aspect = this.aspect;
+      Object.assign(this.perspCamera, perspClipPlanes(r));
       this.perspCamera.up.set(0, 1, 0);
       this.perspCamera.lookAt(t);
       this.perspCamera.updateProjectionMatrix();
@@ -139,7 +144,7 @@ export class CameraRig {
   zoom(factor, ndc = { x: 0, y: 0 }) {
     if (this.isOrtho) {
       const before = this.frustumHeight;
-      this.frustumHeight = THREE.MathUtils.clamp(before / factor, 0.5, 200);
+      this.frustumHeight = clampOrthoFrustum(before / factor);
       const applied = before / this.frustumHeight;
       const halfH = before / 2;
       const shiftU = ndc.x * halfH * this.aspect * (1 - 1 / applied);
@@ -148,7 +153,7 @@ export class CameraRig {
         .addScaledVector(new THREE.Vector3(...this.def.u), shiftU)
         .addScaledVector(new THREE.Vector3(...this.def.v), shiftV);
     } else {
-      this.orbitRadius = THREE.MathUtils.clamp(this.orbitRadius / factor, 1.5, 120);
+      this.orbitRadius = clampPerspRadius(this.orbitRadius / factor);
     }
     this.update();
   }
