@@ -59,9 +59,90 @@ export class MenuBar extends HTMLElement {
     this.render();
   }
 
+  // Persistent chrome: the <nav> plus the three file inputs are
+  // created exactly once and never rebuilt. render() only
+  // rewrites the nav's contents. Recreating the inputs in
+  // render()'s innerHTML (the old shape) meant any store change
+  // while the OS picker was open detached the very input
+  // awaiting its 'change' event, and the selection was lost
+  // silently — library import stayed a no-op live in v1.78.1
+  // even with the listener wired. Listeners attach here, once,
+  // to nodes that outlive every re-render.
+  ensureChrome() {
+    if (this._nav) return;
+    const nav = document.createElement('nav');
+    nav.className = 'menu-bar';
+    nav.setAttribute('role', 'menubar');
+    nav.setAttribute('aria-label', 'Main menu');
+    this._nav = nav;
+    this.fileInputs = {};
+    const specs = [
+      ['scene', 'data-import-file', 'application/json,.json',
+        'Import scene', 'import-scene', true],
+      ['reference', 'data-reference-file', 'image/png,image/jpeg',
+        'Reference image', 'add-reference-file', false],
+      ['library', 'data-library-file', 'application/json,.json',
+        'Import library item', 'import-library-items', true],
+    ];
+    for (const [key, attr, accept, label, eventName, asText] of specs) {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.setAttribute(attr, '');
+      input.accept = accept;
+      input.hidden = true;
+      this.wireFileInput(input, { label, eventName, asText });
+      this.fileInputs[key] = input;
+    }
+    this.append(nav, ...Object.values(this.fileInputs));
+  }
+
+  // Every file input reports each stage ('file-stage') so a
+  // silent no-op is impossible to miss: picker opened,
+  // selected, reading, read, then the app logs
+  // parsed/placed/failed. 'cancel' covers dismissing the
+  // picker in browsers that fire it.
+  stageFile(label, name, stage, extra = '') {
+    this.dispatchEvent(new CustomEvent('file-stage', {
+      bubbles: true, detail: { label, name, stage, extra },
+    }));
+  }
+
+  wireFileInput(input, { label, eventName, asText }) {
+    input.addEventListener('cancel', () => {
+      this.stageFile(label, '', 'cancelled');
+    });
+    input.addEventListener('change', async (event) => {
+      const [file] = event.target.files;
+      event.target.value = '';
+      if (!file) {
+        this.stageFile(label, '', 'cancelled');
+        return;
+      }
+      this.stageFile(label, file.name, 'selected', `${file.size} bytes`);
+      if (!asText) {
+        this.dispatchEvent(new CustomEvent(eventName, {
+          bubbles: true, detail: { file },
+        }));
+        return;
+      }
+      try {
+        this.stageFile(label, file.name, 'reading');
+        const text = await file.text();
+        this.stageFile(label, file.name, 'read', `${text.length} chars`);
+        this.dispatchEvent(new CustomEvent(eventName, {
+          bubbles: true,
+          detail: { text, name: file.name, size: file.size },
+        }));
+      } catch (error) {
+        this.stageFile(label, file.name, 'failed', error.message);
+      }
+    });
+  }
+
   render() {
     const store = this._store;
     if (!store) return;
+    this.ensureChrome();
     // Re-rendering on store changes must not drop keyboard focus
     // from an open menu; remember what had it and restore.
     const active = document.activeElement;
@@ -73,9 +154,9 @@ export class MenuBar extends HTMLElement {
           : null)
       : null;
     const menus = buildMenus(menuStateFromStore(store));
-    this.innerHTML = `
-      <nav class="menu-bar" role="menubar" aria-label="Main menu">
-        ${menus.map((menu, index) => `
+    // Only the nav re-renders; the file inputs beside it are
+    // persistent (ensureChrome) and untouched here.
+    this._nav.innerHTML = menus.map((menu, index) => `
         <div class="menu-wrap">
           <button type="button" class="menu-title" role="menuitem"
             data-menu-title="${escapeHtml(menu.id)}" data-menu-index="${index}"
@@ -87,11 +168,7 @@ export class MenuBar extends HTMLElement {
             ${this.openIndex === index ? '' : 'hidden'}>
             ${menu.items.map(itemHtml).join('')}
           </div>
-        </div>`).join('')}
-      </nav>
-      <input type="file" data-import-file accept="application/json,.json" hidden>
-      <input type="file" data-reference-file accept="image/png,image/jpeg" hidden>
-      <input type="file" data-library-file accept="application/json,.json" hidden>`;
+        </div>`).join('');
     this.wire();
     if (focusKey) this.querySelector(focusKey)?.focus();
   }
@@ -144,16 +221,19 @@ export class MenuBar extends HTMLElement {
 
   activate(id) {
     this.close();
-    if (id === 'import-scene') {
-      this.querySelector('[data-import-file]').click();
-      return;
-    }
-    if (id === 'add-reference') {
-      this.querySelector('[data-reference-file]').click();
-      return;
-    }
-    if (id === 'import-library-items') {
-      this.querySelector('[data-library-file]').click();
+    // Click the persistent inputs (ensureChrome), never a
+    // per-render node, and log the picker opening so a lost
+    // selection shows as 'picker opened' with no 'selected'.
+    const pickers = {
+      'import-scene': ['scene', 'Import scene'],
+      'add-reference': ['reference', 'Reference image'],
+      'import-library-items': ['library', 'Import library item'],
+    };
+    if (pickers[id]) {
+      const [key, label] = pickers[id];
+      this.ensureChrome();
+      this.stageFile(label, '', 'picker opened');
+      this.fileInputs[key].click();
       return;
     }
     this.dispatchEvent(new CustomEvent('menu-action', {
@@ -254,57 +334,5 @@ export class MenuBar extends HTMLElement {
         }
       });
     });
-
-    // Every file input reports each stage ('file-stage') so a
-    // silent no-op is impossible to miss: selected, reading,
-    // read, then the app logs parsed/placed/failed.
-    const stage = (label, name, stageName, extra = '') => {
-      this.dispatchEvent(new CustomEvent('file-stage', {
-        bubbles: true, detail: { label, name, stage: stageName, extra },
-      }));
-    };
-    const readText = (selector, eventName, label) => {
-      this.querySelector(selector)
-        .addEventListener('change', async (event) => {
-          const [file] = event.target.files;
-          event.target.value = '';
-          if (!file) {
-            stage(label, '', 'cancelled');
-            return;
-          }
-          stage(label, file.name, 'selected', `${file.size} bytes`);
-          try {
-            stage(label, file.name, 'reading');
-            const text = await file.text();
-            stage(label, file.name, 'read', `${text.length} chars`);
-            this.dispatchEvent(new CustomEvent(eventName, {
-              bubbles: true,
-              detail: { text, name: file.name, size: file.size },
-            }));
-          } catch (error) {
-            stage(label, file.name, 'failed', error.message);
-          }
-        });
-    };
-    readText('[data-import-file]', 'import-scene', 'Import scene');
-    this.querySelector('[data-reference-file]')
-      .addEventListener('change', (event) => {
-        const [file] = event.target.files;
-        event.target.value = '';
-        if (!file) {
-          stage('Reference image', '', 'cancelled');
-          return;
-        }
-        stage('Reference image', file.name, 'selected',
-          `${file.size} bytes`);
-        this.dispatchEvent(new CustomEvent('add-reference-file', {
-          bubbles: true, detail: { file },
-        }));
-      });
-    // Wired here (once per rendered input), not in activate():
-    // Import Library Item(s) only clicks the input there, so a
-    // listener attached in another branch never fires.
-    readText('[data-library-file]', 'import-library-items',
-      'Import library item');
   }
 }
