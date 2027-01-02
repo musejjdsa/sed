@@ -69,6 +69,7 @@ const isQuotaError = (error) => error?.name === 'QuotaExceededError'
 export class Autosaver {
   constructor({
     storage,
+    save = null,
     getSceneJson,
     onError = () => {},
     delay = AUTOSAVE_DELAY_MS,
@@ -77,6 +78,9 @@ export class Autosaver {
     clearTimeoutFn = (id) => clearTimeout(id),
   }) {
     this.storage = storage ?? null;
+    // Optional async save(sceneJson) (IndexedDB scene library);
+    // replaces the localStorage write when provided.
+    this.save = save;
     this.getSceneJson = getSceneJson;
     this.onError = onError;
     this.delay = delay;
@@ -97,7 +101,8 @@ export class Autosaver {
     }, this.delay);
   }
 
-  // Write now if a save is pending. Returns true when storage holds
+  // Write now if a save is pending. Returns true (sync storage)
+  // or a Promise<boolean> (async save) for whether storage holds
   // the current scene afterwards.
   flush() {
     if (this.timer !== null) {
@@ -106,15 +111,8 @@ export class Autosaver {
     }
     if (!this.pending) return !this.failing;
     this.pending = false;
-    if (!this.storage) return false; // no storage: silently session-only
-    try {
-      this.storage.setItem(
-        AUTOSAVE_KEY,
-        encodeAutosave(this.getSceneJson(), this.now()),
-      );
-      this.failing = false;
-      return true;
-    } catch (error) {
+    if (!this.storage && !this.save) return false; // session-only
+    const fail = (error) => {
       if (!this.failing) {
         this.failing = true;
         this.onError(isQuotaError(error)
@@ -122,6 +120,23 @@ export class Autosaver {
           : 'Autosave failed');
       }
       return false;
+    };
+    try {
+      const sceneJson = this.getSceneJson();
+      if (this.save) {
+        return Promise.resolve(this.save(sceneJson)).then(
+          () => { this.failing = false; return true; },
+          fail,
+        );
+      }
+      this.storage.setItem(
+        AUTOSAVE_KEY,
+        encodeAutosave(sceneJson, this.now()),
+      );
+      this.failing = false;
+      return true;
+    } catch (error) {
+      return fail(error);
     }
   }
 }

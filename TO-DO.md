@@ -3,6 +3,19 @@
 Surveyed with Sampson 2026-12-24. Ordered roughly by priority. Nothing here is
 approved to build until Sampson explicitly asks for that item.
 
+## Multi-scene library (IndexedDB) — done in v1.81.0
+- ~~Named scenes in IndexedDB (localStorage fallback), File >
+  Scenes… dialog (open/new/duplicate/rename/delete/export,
+  name/updated/size, storage usage), current scene name in the
+  header, autosave per scene (debounced), switch/new/import save
+  the current scene first, Import creates a new named scene.
+  Legacy single localStorage autosave migrates on first run to
+  “Restored scene”, read-back verified before the old key is
+  removed; corrupt/failed migration keeps the old autosave.
+  Corrupt-hierarchy repair preserved on open. Pure
+  app/scene-library.js (injected adapter); tests in
+  tests/scene-library.test.js.~~
+
 ## 1. Image textures (JED/JKEdit style) — done in v1.76.0
 - ~~Material carries an image texture + default tile size (embedded in
   scene JSON as a data URL, capped 2048px like reference planes); no

@@ -451,6 +451,93 @@ library-dialog {
   }
 }
 
+/* Scenes modal (scenes-dialog.js): multi-scene library. */
+scenes-dialog {
+  & .scenes-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 0.55);
+  }
+  & .scenes-modal {
+    width: min(560px, calc(100vw - 32px));
+    max-height: calc(100vh - 48px);
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 4px);
+    box-shadow: 0 18px 48px rgb(0 0 0 / 0.55);
+    overflow: hidden;
+  }
+  & .scenes-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    & .scenes-title { font-size: 15px; font-weight: 600; }
+    & sed-button { width: 32px; }
+  }
+  & .scenes-body {
+    display: grid;
+    gap: 10px;
+    align-content: start;
+    padding: 14px 16px;
+    overflow-y: auto;
+    font-size: 12px;
+  }
+  & .scenes-list {
+    display: grid;
+    gap: 6px;
+    max-height: 360px;
+    overflow-y: auto;
+  }
+  & .scenes-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    & sed-input { flex: 1; min-width: 0; }
+  }
+  & .scenes-row-current { border-color: var(--accent); }
+  & .scenes-row-text {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+  }
+  & .scenes-row-name { font-weight: 600; }
+  & .scenes-row-detail {
+    color: var(--muted);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  & .scenes-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+  }
+}
+
+/* Current scene name in the header. */
+.current-scene {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
+
 /* Menu bar (menu-bar.js) + outliner context menu
    (scene-outliner.js): dropdown panels themed from the same
    tokens. */

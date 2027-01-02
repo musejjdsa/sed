@@ -51,6 +51,7 @@ export const buildMenus = (state) => [
     id: 'file',
     label: 'File',
     items: [
+      item('scenes', 'Scenes…'),
       item('new-scene', 'New Scene'),
       sep(),
       item('import-scene', 'Import…'),

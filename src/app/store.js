@@ -4434,6 +4434,33 @@ export class Store extends EventTarget {
     this.setStatus(`${node.name} aligned to the ${view} view`);
   }
 
+  // Replace the whole scene (scene-library switch / new /
+  // import-as-new): history and selection reset so undo can
+  // never cross into another scene and autosave over it.
+  replaceScene(scene, { status = null, diagnostic = null } = {}) {
+    if (this.insetArmed) this.cancelInset();
+    this.cancelFaceArrowDrag();
+    this.disarmCleave();
+    this.clearIsolationForSceneReplace();
+    this.scene = scene;
+    this.primitiveAddSequence = 0;
+    ensureSceneMaterials(this.scene);
+    this.selectedMaterialId =
+      Object.keys(this.scene.materials)[0] ?? null;
+    this.selection = emptySelection();
+    this.undoStack = [];
+    this.redoStack = [];
+    this.emit('scene');
+    this.emit('selection');
+    this.emit('history');
+    if (status) this.setStatus(status);
+    if (diagnostic) {
+      this.recordDiagnostic(
+        diagnostic.label, 'success', diagnostic.detail,
+      );
+    }
+  }
+
   // --- import / export ------------------------------------------------------------
   exportScene() {
     return serializeScene(this.scene);
