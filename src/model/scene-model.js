@@ -3920,6 +3920,13 @@ export const serializeScene = (scene) => {
               // aspect stays exact, like reference planes.
             }
             : null,
+          bump: normalized.bump
+            ? {
+              ...normalized.bump,
+              strength: roundSerialized(normalized.bump.strength),
+              scale: roundSerialized(normalized.bump.scale),
+            }
+            : null,
         }];
       }),
     ),

@@ -54,6 +54,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   align.js                  Align/Center in ortho view (tested)
   materials.js              material library + assignment rules (tested)
   textures.js               image textures: planar world UVs (tested)
+  bump.js                   procedural bump presets + normal PNG (tested)
   gltf-export.js            binary glTF (.glb) export (tested)
   walkthrough.js            first-person walk physics/collision (tested)
   wall-in.js                Wall In box planner (tested)
@@ -642,6 +643,21 @@ library file can never point the renderer at a remote image. GLB
 export embeds the image with a repeat sampler and `TEXCOORD_0` from
 the same world-space UVs (textured instances get their own glTF mesh,
 since world UVs differ per placement).
+
+**Bump / relief** (Materials panel > Bump / Relief): a material can
+carry an optional procedural bump preset — None, Orange Peel, Fine
+Grain, Coarse Grain, Brushed, Canvas / Woven, Leather, Concrete or
+Diamond Plate (Custom, for your own image, is reserved and disabled
+for now) — with **Strength** and **Scale** sliders. The heightfield
+is generated from tileable periodic noise, so nothing is stored in
+the scene but `{ preset, strength, scale }`; it rides the same
+world-space planar UVs as image textures, works on an untextured
+material, and the per-face texture transform applies to it too.
+Relief shades in **Rendered** panes only (Solids is unlit flat
+colour; Wireframe stays outline-only). GLB export converts the
+heightfield to a tangent-space normal map (`normalTexture`, with
+`KHR_texture_transform` carrying a non-1 scale), since glTF has no
+bump map. Library items carry bump with their materials.
 
 **Export GLB** (File menu) writes binary glTF 2.0 (`sed-scene.glb`)
 for Blender, Unity, Unreal and web viewers. Hierarchy, names and

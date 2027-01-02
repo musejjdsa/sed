@@ -19,6 +19,17 @@ approved to build until Sampson explicitly asks for that item.
   import accepts data:image only.~~
 - No full UV unwrap editor planned; face-transform model like JED/JKEdit.
 
+## Bump / relief presets — done in v1.77.0
+- ~~Optional material bump: preset dropdown (None, Orange Peel, Fine
+  Grain, Coarse Grain, Brushed, Canvas / Woven, Leather, Concrete,
+  Diamond Plate; Custom present but disabled), strength + scale
+  sliders. Procedural tileable heightfields, no stored image.~~
+- ~~Rendered panes shade it over the world-space planar UVs (works
+  untextured; per-face transform applies); Solids/Wireframe
+  unchanged. GLB converts to a normal map (KHR_texture_transform
+  for scale); library items carry it.~~
+- Custom bump image still open (option disabled until then).
+
 ## 2. Apply Transforms — done in v1.33.0
 - ~~Apply Rotation: bake node rotation into vertices, reset rotation to 0.~~
 - ~~Apply All: rotation + position (scale already baked by inspector/gizmo).~~

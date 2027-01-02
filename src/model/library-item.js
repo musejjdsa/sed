@@ -292,7 +292,9 @@ export const mergeLibraryMaterials = (scene, materials) => {
     && a.metalness === b.metalness && a.opacity === b.opacity
     && a.emissive === b.emissive
     && JSON.stringify(a.texture ?? null)
-      === JSON.stringify(b.texture ?? null);
+      === JSON.stringify(b.texture ?? null)
+    && JSON.stringify(a.bump ?? null)
+      === JSON.stringify(b.bump ?? null);
   for (const raw of materials ?? []) {
     const material = normalizeMaterial(raw, raw.id);
     const exact = Object.values(scene.materials)

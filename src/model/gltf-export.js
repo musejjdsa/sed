@@ -32,6 +32,10 @@
 //     editor renders — so a baked/exported surface keeps its
 //     texture alignment. Textured instances do not share a
 //     glTF mesh: world-space UVs differ per placement.
+//   * Procedural bump presets (bump.js) have no glTF bump map,
+//     so they convert to a tangent-space normal map PNG and
+//     export as normalTexture; a non-1 bump scale rides
+//     KHR_texture_transform (declared in extensionsUsed).
 
 import { triangulateFace } from './mesh-data.js';
 import {
@@ -42,6 +46,9 @@ import {
   faceTextureUV, isTextureImageDataUrl, normalizeFaceTextures,
 } from './textures.js';
 import { faceNormal } from './mesh-data.js';
+import {
+  bumpNormalPngBytes, bumpPreset, normalizeMaterialBump,
+} from './bump.js';
 import { transformDirection, transformPoint } from './mat4.js';
 // worldMatrix lives in scene-model, which does not import this
 // module, so there is no cycle.
@@ -208,7 +215,7 @@ const buildPrimitives = (scene, node, materialIndexFor) => {
   return primitives.length ? { primitives, triangles } : null;
 };
 
-const gltfMaterial = (material, node, textureIndex = null) => {
+const gltfMaterial = (material, node, textureIndex = null, normal = null) => {
   // A null material is the legacy flat-colour fallback: object
   // colour with the library defaults, opaque.
   const source = material
@@ -227,6 +234,17 @@ const gltfMaterial = (material, node, textureIndex = null) => {
       metallicFactor: source.metalness,
       roughnessFactor: source.roughness,
     },
+    ...(normal === null ? {} : {
+      normalTexture: {
+        index: normal.index,
+        scale: 1,
+        ...(normal.scale === 1 ? {} : {
+          extensions: {
+            KHR_texture_transform: { scale: [normal.scale, normal.scale] },
+          },
+        }),
+      },
+    }),
     emissiveFactor: linearColor(source.emissive),
     ...(source.opacity < 1 ? { alphaMode: 'BLEND' } : {}),
   };
@@ -258,6 +276,29 @@ export const buildGlbExport = (scene) => {
     }
     return imageIndices.get(image);
   };
+  // Bump preset -> normal map image/texture, deduped per
+  // preset+strength (scale rides KHR_texture_transform, so it
+  // does not fork the image). Null when no bump / flat.
+  const normalIndices = new Map(); // 'preset|strength' -> texture index
+  let bumpTextureCount = 0;
+  let usesTextureTransform = false;
+  const normalFor = (material) => {
+    const bump = normalizeMaterialBump(material?.bump);
+    if (!bump || bump.strength <= 0) return null;
+    const key = `${bump.preset}|${bump.strength}`;
+    if (!normalIndices.has(key)) {
+      normalIndices.set(key, textures.length);
+      images.push({
+        name: `${bumpPreset(bump.preset)?.label ?? bump.preset} normal`,
+        mimeType: 'image/png',
+        bytes: bumpNormalPngBytes(bump.preset, bump.strength),
+      });
+      textures.push({ sampler: 0, source: images.length - 1 });
+      bumpTextureCount += 1;
+    }
+    if (bump.scale !== 1) usesTextureTransform = true;
+    return { index: normalIndices.get(key), scale: bump.scale };
+  };
   const materialIndexFor = (material, node) => {
     const key = material
       ? `material:${material.id}`
@@ -265,7 +306,7 @@ export const buildGlbExport = (scene) => {
     if (!materialIndices.has(key)) {
       materialIndices.set(key, materials.length);
       materials.push(gltfMaterial(
-        material, node, textureIndexFor(material),
+        material, node, textureIndexFor(material), normalFor(material),
       ));
     }
     return materialIndices.get(key);
@@ -277,9 +318,11 @@ export const buildGlbExport = (scene) => {
   const meshIndexFor = (node) => {
     // World-space texture UVs are baked per placement, so a
     // textured instance gets its own glTF mesh.
-    const textured = (node.mesh?.faces ?? []).some((_, faceIndex) => (
-      faceMaterial(scene, node, faceIndex)?.texture?.image
-    ));
+    const textured = (node.mesh?.faces ?? []).some((_, faceIndex) => {
+      const material = faceMaterial(scene, node, faceIndex);
+      return material?.texture?.image
+        || normalizeMaterialBump(material?.bump);
+    });
     const key = !textured && typeof node.meshId === 'string' && node.meshId
       ? `mesh:${node.meshId}`
       : `node:${node.id}`;
@@ -307,6 +350,7 @@ export const buildGlbExport = (scene) => {
     excludedReferences: 0,
     excludedFigures: 0,
     textures: 0,
+    bumpTextures: 0,
   };
   for (const node of Object.values(nodes)) {
     if (node?.kind === 'reference') summary.excludedReferences += 1;
@@ -468,9 +512,12 @@ export const buildGlbExport = (scene) => {
   summary.materials = materials.length;
   summary.triangles = triangleCount;
   summary.textures = textures.length;
+  summary.bumpTextures = bumpTextureCount;
 
   const gltf = {
     asset: { version: '2.0', generator: 'SED' },
+    ...(usesTextureTransform
+      ? { extensionsUsed: ['KHR_texture_transform'] } : {}),
     scene: 0,
     scenes: [{ name: 'Scene', nodes: roots }],
     ...(gltfNodes.length ? { nodes: gltfNodes } : {}),
