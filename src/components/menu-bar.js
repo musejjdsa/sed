@@ -1,9 +1,10 @@
 // <sed-menu-bar> — File / Edit / Model / View / Preferences.
 // Renders the pure model in menu-model.js; activating an item
 // dispatches a bubbling 'menu-action' ({ id }) that modeler-app
-// handles. Import / Add Reference Image need a file first, so
-// those open the OS picker here and dispatch 'import-scene'
-// ({ text }) / 'add-reference-file' ({ file }) instead.
+// handles. Import / Add Reference Image / Import Library
+// Item(s) need a file first, so those open the OS picker here
+// and dispatch 'import-scene' ({ text }) / 'add-reference-file'
+// ({ file }) / 'import-library-items' ({ text }) instead.
 //
 // Keyboard: Left/Right move between menus, Down opens + enters,
 // Up/Down cycle items, Right opens a submenu, Left closes it,
@@ -148,16 +149,7 @@ export class MenuBar extends HTMLElement {
       return;
     }
     if (id === 'add-reference') {
-      this.querySelector('[data-library-file]')
-      .addEventListener('change', async (event) => {
-        const [file] = event.target.files;
-        event.target.value = '';
-        if (!file) return;
-        this.dispatchEvent(new CustomEvent('import-library-items', {
-          bubbles: true, detail: { text: await file.text() },
-        }));
-      });
-    this.querySelector('[data-reference-file]').click();
+      this.querySelector('[data-reference-file]').click();
       return;
     }
     if (id === 'import-library-items') {
@@ -263,23 +255,56 @@ export class MenuBar extends HTMLElement {
       });
     });
 
-    this.querySelector('[data-import-file]')
-      .addEventListener('change', async (event) => {
-        const [file] = event.target.files;
-        event.target.value = '';
-        if (!file) return;
-        this.dispatchEvent(new CustomEvent('import-scene', {
-          bubbles: true, detail: { text: await file.text() },
-        }));
-      });
+    // Every file input reports each stage ('file-stage') so a
+    // silent no-op is impossible to miss: selected, reading,
+    // read, then the app logs parsed/placed/failed.
+    const stage = (label, name, stageName, extra = '') => {
+      this.dispatchEvent(new CustomEvent('file-stage', {
+        bubbles: true, detail: { label, name, stage: stageName, extra },
+      }));
+    };
+    const readText = (selector, eventName, label) => {
+      this.querySelector(selector)
+        .addEventListener('change', async (event) => {
+          const [file] = event.target.files;
+          event.target.value = '';
+          if (!file) {
+            stage(label, '', 'cancelled');
+            return;
+          }
+          stage(label, file.name, 'selected', `${file.size} bytes`);
+          try {
+            stage(label, file.name, 'reading');
+            const text = await file.text();
+            stage(label, file.name, 'read', `${text.length} chars`);
+            this.dispatchEvent(new CustomEvent(eventName, {
+              bubbles: true,
+              detail: { text, name: file.name, size: file.size },
+            }));
+          } catch (error) {
+            stage(label, file.name, 'failed', error.message);
+          }
+        });
+    };
+    readText('[data-import-file]', 'import-scene', 'Import scene');
     this.querySelector('[data-reference-file]')
       .addEventListener('change', (event) => {
         const [file] = event.target.files;
         event.target.value = '';
-        if (!file) return;
+        if (!file) {
+          stage('Reference image', '', 'cancelled');
+          return;
+        }
+        stage('Reference image', file.name, 'selected',
+          `${file.size} bytes`);
         this.dispatchEvent(new CustomEvent('add-reference-file', {
           bubbles: true, detail: { file },
         }));
       });
+    // Wired here (once per rendered input), not in activate():
+    // Import Library Item(s) only clicks the input there, so a
+    // listener attached in another branch never fires.
+    readText('[data-library-file]', 'import-library-items',
+      'Import library item');
   }
 }

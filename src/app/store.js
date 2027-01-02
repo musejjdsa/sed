@@ -2244,7 +2244,7 @@ export class Store extends EventTarget {
         + 'switch variants in the inspector'
       : `Placed ${ids.length} library items: ${names.join(', ')}`);
     this.recordDiagnostic('Import library item', 'success',
-      names.join(', '));
+      `placed ${names.join(', ')}`);
     return ids;
   }
 
