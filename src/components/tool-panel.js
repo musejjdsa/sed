@@ -259,9 +259,17 @@ export class ToolPanel extends HTMLElement {
     this.querySelector('[data-material-texture-file]')
       ?.addEventListener('change', async (event) => {
         const [file] = event.detail.files;
-        if (!file) return;
+        if (!file) {
+          store.recordDiagnostic('Texture image', 'success', 'cancelled');
+          return;
+        }
+        store.setStatus(`Texture image: selected ${file.name}, reading…`);
+        store.recordDiagnostic('Texture image', 'success',
+          `selected ${file.name} (${file.size} bytes), reading`);
         try {
           const { image, aspect } = await loadReferenceImageFile(file);
+          store.recordDiagnostic('Texture image', 'success',
+            `loaded ${file.name}, applying`);
           const current = store.scene.materials[materialId]?.texture;
           store.updateMaterial(materialId, {
             texture: {
@@ -273,8 +281,13 @@ export class ToolPanel extends HTMLElement {
           });
           store.setStatus(`Texture ${current ? 'replaced' : 'added'} on `
             + `${store.scene.materials[materialId].name}`);
+          store.recordDiagnostic('Texture image', 'success',
+            `applied ${file.name} to `
+            + `${store.scene.materials[materialId].name}`);
         } catch (error) {
           store.setStatus(`Texture image failed: ${error.message}`);
+          store.recordDiagnostic('Texture image', 'failed',
+            `${file.name} ${error.message}`);
         }
       });
     this.querySelector('[data-material-texture-remove]')

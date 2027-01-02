@@ -293,10 +293,24 @@ export class ModelerApp extends HTMLElement {
         `Exported library pack (${this.libraryItems.length} item(s))`,
       );
     });
+    this.addEventListener('file-stage', ({ detail }) => {
+      const where = detail.name ? ` ${detail.name}` : '';
+      const extra = detail.extra ? ` (${detail.extra})` : '';
+      this.store.setStatus(
+        `${detail.label}: ${detail.stage}${where}${extra}`);
+      this.store.recordDiagnostic(detail.label,
+        detail.stage === 'failed' ? 'failed' : 'success',
+        `${detail.stage}${where}${extra}`);
+    });
     this.addEventListener('import-library-items', ({ detail }) => {
       this.recordRecentCommand('import-library-items');
       try {
         const items = parseLibraryFile(detail.text);
+        this.store.recordDiagnostic('Import library item', 'success',
+          `parsed ${items.length} item(s) from ${detail.name ?? 'file'}: `
+          + items.map((item) => item.metadata.name).join(', '));
+        this.store.setStatus(
+          `Library import: parsed ${items.length} item(s), placing…`);
         this.libraryItems = saveManyToLocalLibrary(storage, items);
         this.querySelector('library-dialog').items = this.libraryItems;
         this.store.importLibraryItems(items);
@@ -404,16 +418,29 @@ export class ModelerApp extends HTMLElement {
     this.addEventListener('add-reference-file', async ({ detail }) => {
       this.recordRecentCommand('add-reference');
       try {
-        this.store.addReferencePlane(await loadReferenceImageFile(detail.file));
+        this.store.setStatus(
+          `Reference image: reading ${detail.file.name}…`);
+        const loaded = await loadReferenceImageFile(detail.file);
+        this.store.recordDiagnostic('Reference image', 'success',
+          `loaded ${detail.file.name}, placing plane`);
+        this.store.addReferencePlane(loaded);
+        this.store.recordDiagnostic('Reference image', 'success',
+          `placed ${detail.file.name}`);
       } catch (error) {
         this.store.setStatus(`Reference image failed: ${error.message}`);
+        this.store.recordDiagnostic('Reference image', 'failed',
+          `${detail.file?.name ?? ''} ${error.message}`.trim());
       }
     });
     this.addEventListener('export-scene', () => this.exportScene());
     this.addEventListener('import-scene', ({ detail }) => {
       this.recordRecentCommand('import-scene');
       try {
+        this.store.setStatus(
+          `Import scene: parsing ${detail.name ?? 'file'}…`);
         this.store.importScene(detail.text);
+        this.store.recordDiagnostic('Import scene', 'success',
+          `parsed and loaded ${detail.name ?? 'file'}`);
         this.activePane().controller.frame({ announce: false, useSelection: false });
       } catch (error) {
         this.store.setStatus(`Import failed: ${error.message}`);

@@ -30,6 +30,17 @@ approved to build until Sampson explicitly asks for that item.
   for scale); library items carry it.~~
 - Custom bump image still open (option disabled until then).
 
+## Library import fix + file diagnostics — done in v1.78.1
+- ~~Import Library Item(s) silently did nothing: its file-input
+  change listener was nested in the Add Reference branch of
+  menu-bar activate(), so the clicked input had no listener.
+  Listener now wired in wire() like scene import/reference.~~
+- ~~Every file input (library import, scene import, reference
+  add/replace, material texture) reports selected / reading /
+  read-or-loaded / parsed / placed-or-applied / failed /
+  cancelled to status + diagnostics, so no stage fails
+  silently.~~
+
 ## Add primitives in current view — done in v1.78.0
 - ~~Add Box/Sphere/Cylinder/Plane/Circle land within the active
   pane's current view: first add centred, successive adds step

@@ -286,3 +286,39 @@ test('UI wiring: menus, dialog, inspector variant dropdown', () => {
   assert.match(inspector, /data-library-variant/);
   assert.match(inspector, /setLibraryVariant/);
 });
+
+test('regression v1.78.1: library file listener wired in wire()', () => {
+  // The change listener was nested in activate()'s add-reference
+  // branch, so Import Library Item(s) clicked an input with no
+  // listener and silently did nothing.
+  const bar = fs.readFileSync(
+    new URL('../src/components/menu-bar.js', import.meta.url), 'utf8',
+  );
+  const activate = bar.slice(bar.indexOf('  activate(id) {'),
+    bar.indexOf('  wire() {'));
+  assert.doesNotMatch(activate, /addEventListener\('change'/);
+  assert.match(activate,
+    /id === 'import-library-items'[\s\S]*?\[data-library-file\]'\)\.click\(\)/);
+  const wire = bar.slice(bar.indexOf('  wire() {'));
+  assert.match(wire,
+    /readText\('\[data-library-file\]', 'import-library-items'/);
+  assert.match(wire, /new CustomEvent\(eventName/);
+  assert.equal(bar.split("'import-library-items'").length - 1, 3);
+  // Every file input reports stages; the app logs parsed/placed.
+  assert.match(bar, /new CustomEvent\('file-stage'/);
+  for (const label of ['Import scene', 'Reference image',
+    'Import library item']) assert.match(bar, new RegExp(label));
+  const app = fs.readFileSync(
+    new URL('../src/components/modeler-app.js', import.meta.url), 'utf8',
+  );
+  assert.match(app, /addEventListener\('file-stage'/);
+  assert.match(app, /parsed \$\{items\.length\} item/);
+  assert.match(app, /Reference image: reading/);
+  assert.match(app, /Import scene: parsing/);
+  for (const path of ['../src/components/tool-panel.js',
+    '../src/components/inspector-panel.js']) {
+    const src = fs.readFileSync(new URL(path, import.meta.url), 'utf8');
+    assert.match(src, /recordDiagnostic\('(Texture|Reference) image'/);
+    assert.match(src, /selected \$\{file\.name\}/);
+  }
+});

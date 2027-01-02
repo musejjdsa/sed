@@ -1022,13 +1022,27 @@ export class InspectorPanel extends HTMLElement {
     const store = this._store;
     this.querySelector('[data-ref-replace]').addEventListener('change', async (event) => {
       const [file] = event.detail.files;
-      if (!file) return;
+      if (!file) {
+        store.recordDiagnostic('Reference image', 'success',
+          'replace cancelled');
+        return;
+      }
+      store.setStatus(
+        `Reference image: selected ${file.name}, reading…`);
+      store.recordDiagnostic('Reference image', 'success',
+        `replace selected ${file.name} (${file.size} bytes), reading`);
       try {
         const { image, aspect } = await loadReferenceImageFile(file);
+        store.recordDiagnostic('Reference image', 'success',
+          `loaded ${file.name}, applying to ${node.name}`);
         store.updateReference(node.id, { image, aspect, crop: null });
         store.setStatus(`Replaced image on ${node.name} (width kept, height refit)`);
+        store.recordDiagnostic('Reference image', 'success',
+          `replaced image on ${node.name} with ${file.name}`);
       } catch (error) {
         store.setStatus(`Reference image failed: ${error.message}`);
+        store.recordDiagnostic('Reference image', 'failed',
+          `${file.name} ${error.message}`);
       }
     });
     this.querySelector('[data-ref-width]').addEventListener('change', (event) => {
