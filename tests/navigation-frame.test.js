@@ -145,8 +145,8 @@ test('frame bounds: reference plane corners, hidden rules', () => {
 
 test('camera fit: small selections zoom in past old scene minimums', () => {
   // A point (single vertex): minimums match the manual zoom clamps.
-  assert.equal(orthoFrameFrustumHeight([0, 0, 0], 0, 1, 1), 0.5);
-  assert.equal(perspectiveFrameRadius([0, 0, 0], 1), 1.5);
+  assert.equal(orthoFrameFrustumHeight([0, 0, 0], 0, 1, 1), 0.02);
+  assert.equal(perspectiveFrameRadius([0, 0, 0], 1), 0.05);
   // A 2x2 face fits tighter than a whole 2m cube / starter scene.
   const faceRadius = perspectiveFrameRadius([2, 2, 0], 1);
   const cubeRadius = perspectiveFrameRadius([2, 2, 2], 1);
@@ -155,4 +155,20 @@ test('camera fit: small selections zoom in past old scene minimums', () => {
   // Ortho fit uses the view-plane axes and aspect.
   assert.equal(orthoFrameFrustumHeight([4, 2, 9], 0, 1, 2), 2.5);
   assert.equal(orthoFrameFrustumHeight([4, 2, 9], 2, 1, 1), 11.25);
+});
+
+test('zoom range: clamps, wheel factor, clip planes (v1.83.1)', async () => {
+  const nav = await import('../src/view/navigation.js');
+  assert.equal(nav.clampOrthoFrustum(0.001), 0.02);
+  assert.equal(nav.clampOrthoFrustum(99999), 5000);
+  assert.equal(nav.clampPerspRadius(0.001), 0.05);
+  assert.equal(nav.clampPerspRadius(99999), 5000);
+  assert.ok(nav.wheelZoomFactor(-100) > 1);
+  assert.ok(nav.wheelZoomFactor(100) < 1);
+  assert.equal(nav.wheelZoomFactor(-10000), nav.wheelZoomFactor(-240));
+  assert.ok(Math.abs(nav.wheelZoomFactor(-6.25, 1) - nav.wheelZoomFactor(-100)) < 1e-12);
+  assert.ok(nav.perspClipPlanes(0.05).near < 0.01);
+  assert.ok(nav.perspClipPlanes(5000).far >= 100000);
+  assert.equal(orthoFrameFrustumHeight([0,0,0],0,1,1), 0.02);
+  assert.equal(perspectiveFrameRadius([0,0,0],1), 0.05);
 });

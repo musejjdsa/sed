@@ -39,7 +39,7 @@ import {
   faceArrowSnapIncrement, faceArrowDragDistance,
 } from '../view/gizmo.js';
 import { elementKey, MODE_HINTS } from './store.js';
-import { navigationDragType } from '../view/navigation.js';
+import { navigationDragType, wheelZoomFactor } from '../view/navigation.js';
 import { cursorFor } from '../view/cursor.js';
 import { formatLength, formatLengthVector } from '../model/units.js';
 import { effectiveLocked } from '../model/locking.js';
@@ -517,7 +517,7 @@ export class Controller {
     this.hooks.onActivate?.();
     this.pickCycle.reset(); // camera moved: the stack changed
     event.preventDefault();
-    const factor = Math.exp(-event.deltaY * 0.0015);
+    const factor = wheelZoomFactor(event.deltaY, event.deltaMode);
     this.rig.zoom(factor, this.view.ndcFromEvent(event));
     this.view.rebuildGrid();
     this.view.rebuildOverlay();

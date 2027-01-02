@@ -3,6 +3,11 @@
 Surveyed with Sampson 2026-12-24. Ordered roughly by priority. Nothing here is
 approved to build until Sampson explicitly asks for that item.
 
+## Zoom range — done in v1.83.1
+- ~~Ortho frustum 0.02m–5000m, perspective radius 0.05m–5000m (was
+  0.5–200m / 1.5–120m); smooth wheel zoom to cursor with deltaMode
+  normalization; adaptive near/far planes; frame minimums match.~~
+
 ## Linked groups — done in v1.83.0
 - ~~Duplicate Linked on a group creates a linked group instance:
   copies share linkedGroupId + per-node linkKeys, so structural
