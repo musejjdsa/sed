@@ -204,7 +204,8 @@ test('context menu: locked row is row-local, unlocked offers Lock', () => {
     ...base, locked: true, lockLabel: 'Unlock (locked via Walls)',
   }).filter((i) => i.id).map((i) => i.id);
   assert.deepEqual(lockedIds, [
-    'rename', 'toggle-lock', 'move-up', 'move-down',
+    'rename', 'toggle-lock', 'copy-transforms', 'paste-transforms',
+    'move-up', 'move-down',
     'bring-to-front', 'send-to-back',
   ]);
   const unlocked = buildOutlinerContextMenu({

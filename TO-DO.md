@@ -3,6 +3,16 @@
 Surveyed with Sampson 2026-12-24. Ordered roughly by priority. Nothing here is
 approved to build until Sampson explicitly asks for that item.
 
+## Copy / Paste Transforms — done in v1.84.0
+- ~~Outliner right-click **Copy Transforms** / **Paste
+  Transforms**: copy one item's local position/rotation/scale,
+  paste onto the selection (object/group/reference/figure/
+  library instance) as one undo. Paste disabled with an empty
+  clipboard; locked rows can be copied from but not pasted
+  onto. Scale pastes only onto library instances (ordinary
+  scale is baked; skipped scale is reported). Status +
+  diagnostics on both.~~
+
 ## Zoom range — done in v1.83.1
 - ~~Ortho frustum 0.02m–5000m, perspective radius 0.05m–5000m (was
   0.5–200m / 1.5–120m); smooth wheel zoom to cursor with deltaMode

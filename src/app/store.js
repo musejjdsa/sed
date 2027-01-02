@@ -255,6 +255,11 @@ export class Store extends EventTarget {
     // Texture copy/paste clipboard (materials.js): material +
     // per-face transform, mode-aware. Editor state, not serialized.
     this.textureClipboard = null;
+    // Copy/Paste Transforms clipboard (outliner context menu):
+    // { sourceName, position, rotationDeg, scale|null } copied
+    // from one node, pasted onto one or more. Editor state,
+    // not serialized; survives scene switches.
+    this.transformClipboard = null;
     // Set by modeler-app: () => ({ view, viewHeight, viewWidth,
     // aspect, center, u/v or camera basis }) for the active pane,
     // so a new reference plane can face that view, fitted to 90% of
@@ -468,6 +473,109 @@ export class Store extends EventTarget {
     this.recordDiagnostic('Library subtree', 'success',
       `${node.name} subtree ${value ? 'shown' : 'hidden'}`);
     return value;
+  }
+
+  // --- copy / paste transforms (outliner context menu) ----------------------
+  // Copy one node's local transform (position / rotationDeg /
+  // scale). Scale exists only on library instances (ordinary
+  // nodes bake scale into geometry), so it is null for them.
+  // The custom pivot is global editor state, not per-node, so
+  // it is not part of a copied transform.
+  copyTransforms(id) {
+    const node = this.scene.nodes[id];
+    if (!node) return null;
+    this.transformClipboard = {
+      sourceName: node.name,
+      position: [...(node.position ?? [0, 0, 0])],
+      rotationDeg: [...(node.rotationDeg ?? [0, 0, 0])],
+      scale: node.scale ? [...node.scale] : null,
+    };
+    const { position, rotationDeg, scale } = this.transformClipboard;
+    this.setStatus(`Copied transforms from ${node.name}`);
+    this.recordDiagnostic('Copy transforms', 'success',
+      `${node.name}: position [${position.join(', ')}], `
+      + `rotation [${rotationDeg.join(', ')}]deg`
+      + (scale ? `, scale [${scale.join(', ')}]` : ''));
+    return this.transformClipboard;
+  }
+
+  canPasteTransforms() {
+    return Boolean(this.transformClipboard);
+  }
+
+  // Paste the copied transform onto each target (object /
+  // group / reference / figure / library instance) as one
+  // undo step. Locked and library-internal targets are
+  // refused. Scale pastes onto library instances (a null
+  // copied scale resets them to 1); ordinary targets keep
+  // their baked geometry, so a non-identity copied scale is
+  // skipped for them and reported.
+  pasteTransforms(ids) {
+    const clip = this.transformClipboard;
+    if (!clip) {
+      this.setStatus('Paste Transforms refused — copy transforms first');
+      this.recordDiagnostic('Paste transforms', 'refused',
+        'transform clipboard is empty');
+      return 0;
+    }
+    const targets = [...new Set(ids ?? [])].filter((id) => (
+      this.scene.nodes[id]
+      && !effectiveLocked(this.scene, id)
+      && !isLibraryInternal(this.scene, id)
+    ));
+    if (!targets.length) {
+      this.setStatus('Paste Transforms refused — no unlocked target');
+      this.recordDiagnostic('Paste transforms', 'refused',
+        'no unlocked, non-library-internal target');
+      return 0;
+    }
+    const same = (a, b) => a?.length === b?.length
+      && a.every((value, axis) => value === b[axis]);
+    const scaleFor = (id) => (isLibraryInstance(this.scene, id)
+      ? [...(clip.scale ?? [1, 1, 1])] : null);
+    const changed = targets.filter((id) => {
+      const node = this.scene.nodes[id];
+      const scale = scaleFor(id);
+      return !same(node.position, clip.position)
+        || !same(node.rotationDeg, clip.rotationDeg)
+        || (scale !== null && !same(node.scale ?? [1, 1, 1], scale));
+    });
+    if (!changed.length) {
+      this.setStatus(targets.length === 1
+        ? `${this.scene.nodes[targets[0]].name} already has `
+          + `the transforms copied from ${clip.sourceName}`
+        : `All ${targets.length} targets already have the `
+          + `transforms copied from ${clip.sourceName}`);
+      this.recordDiagnostic('Paste transforms', 'refused',
+        'targets already match the copied transform');
+      return 0;
+    }
+    const skippedScale = clip.scale
+      && clip.scale.some((value) => value !== 1)
+      ? changed.filter((id) => !isLibraryInstance(this.scene, id)).length
+      : 0;
+    this.mutate((scene) => {
+      for (const id of changed) {
+        const node = scene.nodes[id];
+        node.position = [...clip.position];
+        node.rotationDeg = [...clip.rotationDeg];
+        const scale = scaleFor(id);
+        if (scale !== null) node.scale = scale;
+      }
+    });
+    const names = changed.map((id) => this.scene.nodes[id].name);
+    this.setStatus(
+      `Pasted transforms from ${clip.sourceName} onto `
+      + (names.length === 1 ? names[0] : `${names.length} items`)
+      + (skippedScale
+        ? ` (scale skipped for ${skippedScale} non-library `
+          + `${skippedScale === 1 ? 'item' : 'items'} — scale is baked)`
+        : ''),
+    );
+    this.recordDiagnostic('Paste transforms', 'success',
+      `${clip.sourceName} -> ${names.join(', ')}`
+      + (skippedScale ? `; scale skipped x${skippedScale}` : ''));
+    return changed.length;
   }
 
   // --- isolated view ----------------------------------------------------------
