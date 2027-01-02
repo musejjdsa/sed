@@ -70,7 +70,8 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   builtin-library.js        built-in library items, generated (tested)
 src/app/
   store.js                  state, selection, actions, undo history
-  autosave.js               scene autosave to localStorage (tested)
+  autosave.js               debounced autosave (tested)
+  scene-library.js          multi-scene library, IndexedDB (tested)
   library-storage.js        browser-local library (tested)
   diagnostics.js            action log ring buffer + formatting (tested)
   controller.js             per-pane pointer/keyboard: picking, dragging
@@ -1157,9 +1158,18 @@ saved in Export/Import JSON (image embedded, downscaled to at most
 2048px), and old scenes with per-view reference images import as
 planes facing their views.
 
-Undo/redo: `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`). File > New Scene
-resets to the starter scene (undoable; autosave then holds the new
-scene). When the scene is empty (everything deleted, or an empty
+Undo/redo: `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`). Scenes live in a
+multi-scene library in IndexedDB (File > **Scenes…**: open, new,
+duplicate, rename, delete, export; name/updated/size listed, storage
+usage shown; the current scene name sits in the header). Switching,
+New Scene and Import all save the current scene first, and Import
+creates a new named scene instead of overwriting — so a main scene
+and object files can be edited side by side. Undo history never
+crosses scenes. The pre-v1.81 single `localStorage` autosave migrates
+on first run into a scene named “Restored scene”, verified in
+IndexedDB before the old slot is removed; any failure leaves the old
+autosave untouched. Where IndexedDB is unavailable the library falls
+back to `localStorage` (same UI, ~5 MB quota). When the scene is empty (everything deleted, or an empty
 scene imported — empty groups don't count as content), Perspective
 panes show a faint centred starter prompt — Add Box (B), Import,
 Reference Image — which disappears as soon as any object or
@@ -1168,15 +1178,15 @@ files exported before the rename import unchanged; serialized
 coordinates round to 6 decimal places, with a per-mesh guard that
 keeps sub-micron sliver geometry unrounded rather than collapsing
 it). The open scene
-also autosaves to `localStorage` after every change (debounced, and
-flushed when the tab hides/closes), so a refresh restores it;
+also autosaves into its library record after every change (debounced,
+and flushed when the tab hides/closes), so a refresh restores it;
 selection, mode and undo history are not persisted. A corrupt
 hierarchy in an autosave or imported scene (missing group children,
 orphan nodes, duplicate claims, cycles) is repaired on load —
 missing references dropped, orphans recovered to the roots,
 repair-emptied groups removed — with the repair noted in the
 status bar and diagnostics, and the repaired scene written back
-to autosave; serialization repairs in place first, so a corrupt
+to its library record; serialization repairs in place first, so a corrupt
 hierarchy is never persisted. If storage is
 full (large embedded reference images), the status bar says so once
 and editing continues unsaved until a save succeeds again.

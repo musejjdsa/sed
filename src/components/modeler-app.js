@@ -6,11 +6,15 @@
 // keyboard shortcuts, the toolbar view buttons, Frame and the reference
 // panel then act on that pane / its view type. Pane view choices,
 // rendering modes, separator positions, the active pane and the
-// Normals checkbox persist in localStorage, as does the scene
-// itself (autosave after every change; see src/app/autosave.js).
+// Normals checkbox persist in localStorage; scenes live in the
+// IndexedDB multi-scene library (src/app/scene-library.js),
+// autosaved after every change (src/app/autosave.js).
 
 import { Store, VIEWS } from '../app/store.js';
 import { Autosaver, loadAutosave } from '../app/autosave.js';
+import {
+  decodeSceneRecord, openSceneLibrary, storageEstimate,
+} from '../app/scene-library.js';
 import { Controller } from '../app/controller.js';
 import { CameraRig } from '../view/cameras.js';
 import { ThreeView } from '../view/three-view.js';
@@ -26,7 +30,9 @@ import {
   restoreCameraRig, snapshotCameraRig,
 } from '../model/isolation.js';
 import { buildGlbExport } from '../model/gltf-export.js';
-import { sceneBoundsWorld } from '../model/scene-model.js';
+import {
+  createStarterScene, sceneBoundsWorld, serializeScene,
+} from '../model/scene-model.js';
 import {
   applyWalkLook, chooseWalkSpawn, collectWalkTriangles,
   createWalkthrough, setWalkFly, setWalkScale, stepWalkScalePreset,
@@ -77,11 +83,13 @@ const loadLayout = () => {
 };
 
 export class ModelerApp extends HTMLElement {
-  connectedCallback() {
+  async connectedCallback() {
     if (this.store) return; // already wired
     this.innerHTML = `
       <header>
         <h1>SED</h1>
+        <span class="current-scene" data-current-scene
+          title="Current scene (File > Scenes…)"></span>
         <view-toolbar></view-toolbar>
       </header>
       <tool-options-bar></tool-options-bar>
@@ -142,25 +150,66 @@ export class ModelerApp extends HTMLElement {
       <preferences-dialog></preferences-dialog>
       <wall-in-dialog></wall-in-dialog>
       <library-dialog></library-dialog>
+      <scenes-dialog></scenes-dialog>
       <command-palette></command-palette>
       <pie-menu></pie-menu>`;
 
     this.store = new Store();
-    // Restore the autosaved scene (if any) before panes are built,
-    // so first render shows it. A corrupt autosave falls back to
-    // the starter scene with a status note, never a crash.
+    // Multi-scene library (IndexedDB; localStorage fallback).
+    // First run migrates the legacy single autosave into a named
+    // scene, verified before the legacy key is removed — see
+    // scene-library.js. Awaited before panes are built so the
+    // first render shows the current scene and no edit can race
+    // the load.
     const storage = safeStorage();
-    const autosave = loadAutosave(storage);
-    if (autosave.status === 'ok') this.store.scene = autosave.scene;
-    this.initialStatus = autosave.status === 'ok'
-      ? (autosave.repairSummary
-        ? `Restored autosaved scene — hierarchy repaired: ${autosave.repairSummary}`
-        : 'Restored autosaved scene')
-      : autosave.status === 'corrupt'
-        ? 'Autosave unreadable — started with a fresh scene'
-        : null;
+    this.suppressAutosave = false;
+    this.sceneLibrary = await openSceneLibrary({ storage });
+    const init = await this.sceneLibrary.init({
+      starterSceneJson: serializeScene(createStarterScene()),
+    });
+    let repairSummary = null;
+    try {
+      const decoded = decodeSceneRecord(init.record);
+      this.store.scene = decoded.scene;
+      repairSummary = decoded.repairSummary;
+    } catch {
+      // Current record unreadable: keep it in the library for
+      // export/recovery, start a fresh scene beside it rather
+      // than overwriting it.
+      const fresh = await this.sceneLibrary.create(
+        'Untitled scene', serializeScene(createStarterScene()),
+      );
+      await this.sceneLibrary.open(fresh.id);
+      this.store.scene = createStarterScene();
+      this.initialStatus = 'Saved scene unreadable — started a '
+        + 'new scene (the old one is still in File > Scenes…)';
+    }
+    if (init.legacyKept && !init.legacyCorrupt) {
+      // Migration could not verify storage: open the legacy
+      // autosave directly (its key is untouched) so nothing is
+      // lost; autosave retries into the library from here.
+      const legacy = loadAutosave(storage);
+      if (legacy.status === 'ok') {
+        this.store.scene = legacy.scene;
+        repairSummary = legacy.repairSummary;
+      }
+    }
+    this.initialStatus ??= init.migrated
+      ? `Restored your scene as “${init.record.name}” `
+        + '(File > Scenes… for more)'
+      : init.legacyCorrupt
+        ? 'Autosave unreadable — started with a fresh scene '
+          + '(old autosave kept)'
+        : repairSummary
+          ? `Restored scene “${this.sceneLibrary.current.name}” `
+            + `— hierarchy repaired: ${repairSummary}`
+          : `Scene “${this.sceneLibrary.current.name}”`;
     this.autosaver = new Autosaver({
-      storage,
+      save: async (sceneJson) => {
+        if (this.suppressAutosave) return;
+        await this.sceneLibrary.saveCurrent(sceneJson);
+        this.refreshScenesDialog();
+      },
       getSceneJson: () => this.store.exportScene(),
       onError: (message) => this.store.setStatus(message),
     });
@@ -169,6 +218,7 @@ export class ModelerApp extends HTMLElement {
       if (document.visibilityState === 'hidden') this.autosaver.flush();
     });
     window.addEventListener('beforeunload', () => this.autosaver.flush());
+    this.updateCurrentSceneLabel();
     this.layout = loadLayout();
     // Before panes/toolbar are built, so first render honours them.
     this.store.showNormals = this.layout.showNormals;
@@ -184,13 +234,19 @@ export class ModelerApp extends HTMLElement {
     this.store.pivot = this.layout.pivot;
     this.store.walkScale = this.layout.walkScale;
     this.store.unitSystem = this.layout.unitSystem;
-    if (autosave.status === 'ok' && autosave.repairSummary) {
-      this.store.recordDiagnostic('Autosave restore', 'success',
-        `hierarchy repaired: ${autosave.repairSummary}`);
-      // Overwrite the corrupt autosave with the repaired scene now,
-      // so the next refresh starts clean even with no further edits.
+    if (repairSummary) {
+      this.store.recordDiagnostic('Scene restore', 'success',
+        `hierarchy repaired: ${repairSummary}`);
+      // Write the repaired scene back now, so the next refresh
+      // starts clean even with no further edits.
       this.autosaver.schedule();
       this.autosaver.flush();
+    }
+    if (init.migrated) {
+      this.store.recordDiagnostic('Scene migration', 'success',
+        `legacy autosave migrated to “${init.record.name}” `
+        + `(${this.sceneLibrary.backend}), verified before `
+        + 'removing the old slot');
     }
     // Top-bar/View-menu Grid mirrors the active pane's toggle.
     this.store.grid = {
@@ -229,7 +285,7 @@ export class ModelerApp extends HTMLElement {
     for (const selector of ['view-toolbar', 'tool-options-bar', 'tool-panel',
       'scene-outliner', 'inspector-panel', 'preferences-dialog',
       'diagnostics-panel', 'command-palette', 'pie-menu',
-      'wall-in-dialog', 'library-dialog']) {
+      'wall-in-dialog', 'library-dialog', 'scenes-dialog']) {
       this.querySelector(selector).store = this.store;
     }
     this.querySelector('command-palette').recentIds =
@@ -257,6 +313,22 @@ export class ModelerApp extends HTMLElement {
       this.saveLayout();
     });
 
+    this.addEventListener('scene-open', ({ detail }) => {
+      this.switchToScene(detail.id);
+    });
+    this.addEventListener('scene-new', () => this.newSceneInLibrary());
+    this.addEventListener('scene-duplicate', ({ detail }) => {
+      this.duplicateScene(detail.id);
+    });
+    this.addEventListener('scene-rename', ({ detail }) => {
+      this.renameScene(detail.id, detail.name);
+    });
+    this.addEventListener('scene-delete', ({ detail }) => {
+      this.deleteScene(detail.id);
+    });
+    this.addEventListener('scene-export', ({ detail }) => {
+      this.exportLibraryScene(detail.id);
+    });
     this.addEventListener('wall-in-open', () => {
       this.querySelector('wall-in-dialog').open();
     });
@@ -451,17 +523,7 @@ export class ModelerApp extends HTMLElement {
     this.addEventListener('export-scene', () => this.exportScene());
     this.addEventListener('import-scene', ({ detail }) => {
       this.recordRecentCommand('import-scene');
-      try {
-        this.store.setStatus(
-          `Import scene: parsing ${detail.name ?? 'file'}…`);
-        this.store.importScene(detail.text);
-        this.store.recordDiagnostic('Import scene', 'success',
-          `parsed and loaded ${detail.name ?? 'file'}`);
-        this.activePane().controller.frame({ announce: false, useSelection: false });
-      } catch (error) {
-        this.store.setStatus(`Import failed: ${error.message}`);
-        this.store.recordDiagnostic('Import scene', 'failed', error.message);
-      }
+      this.importSceneAsNew(detail);
     });
 
     this.store.addEventListener('change', ({ detail }) => this.onStoreChange(detail.kind));
@@ -1262,7 +1324,7 @@ export class ModelerApp extends HTMLElement {
       // Every scene change autosaves (debounced in Autosaver);
       // import/undo/redo emit 'scene' too, so they persist as well.
       if (kind === 'scene') {
-        this.autosaver.schedule();
+        if (!this.suppressAutosave) this.autosaver.schedule();
         this.updateEmptyState();
       }
       for (const pane of this.panes) pane.view.rebuild();
@@ -1447,10 +1509,8 @@ export class ModelerApp extends HTMLElement {
   onMenuAction(id) {
     const store = this.store;
     const actions = {
-      'new-scene': () => {
-        store.newScene();
-        this.activePane().controller.frame({ announce: false, useSelection: false });
-      },
+      scenes: () => this.openScenesDialog(),
+      'new-scene': () => this.newSceneInLibrary(),
       'export-scene': () => this.exportScene(),
       'export-glb': () => this.exportGlb(),
       'export-library-item': () => this.openLibraryExport(),
@@ -1574,6 +1634,218 @@ export class ModelerApp extends HTMLElement {
     this.store.setStatus('Layout reset');
   }
 
+  // --- multi-scene library ------------------------------------------------
+  updateCurrentSceneLabel() {
+    const name = this.sceneLibrary?.current?.name ?? '';
+    const el = this.querySelector('[data-current-scene]');
+    if (el) el.textContent = name;
+    document.title = name ? `SED — ${name}` : 'SED';
+  }
+
+  async refreshScenesDialog() {
+    const dialog = this.querySelector('scenes-dialog');
+    if (!dialog || !this.sceneLibrary) return;
+    dialog.data = {
+      scenes: this.sceneLibrary.records,
+      currentId: this.sceneLibrary.currentId,
+      usage: await storageEstimate(this.sceneLibrary),
+      backend: this.sceneLibrary.backend,
+    };
+  }
+
+  async openScenesDialog() {
+    await this.sceneLibrary.refresh();
+    await this.refreshScenesDialog();
+    this.querySelector('scenes-dialog').open();
+  }
+
+  // Force-save the open scene into its library record now
+  // (switch/new/import save the current scene first). Returns
+  // false when the save failed, so callers can abort the switch
+  // instead of losing edits.
+  async saveCurrentScene() {
+    this.autosaver.pending = false;
+    if (this.autosaver.timer !== null) {
+      clearTimeout(this.autosaver.timer);
+      this.autosaver.timer = null;
+    }
+    try {
+      await this.sceneLibrary.saveCurrent(this.store.exportScene());
+      this.refreshScenesDialog();
+      return true;
+    } catch (error) {
+      this.store.setStatus(`Could not save current scene: ${error.message}`);
+      this.store.recordDiagnostic('Scene save', 'failed', error.message);
+      return false;
+    }
+  }
+
+  // Load a library record into the editor (history reset via
+  // replaceScene so undo never crosses scenes).
+  async loadLibraryScene(id, status) {
+    const { record, scene, repairSummary } =
+      await this.sceneLibrary.open(id);
+    this.suppressAutosave = true;
+    try {
+      this.store.replaceScene(scene, {
+        status: repairSummary
+          ? `${status} — hierarchy repaired: ${repairSummary}`
+          : status,
+        diagnostic: {
+          label: 'Open scene',
+          detail: `${record.name} [${record.id}]`
+            + (repairSummary ? `; repaired: ${repairSummary}` : ''),
+        },
+      });
+    } finally {
+      this.suppressAutosave = false;
+    }
+    this.updateCurrentSceneLabel();
+    this.refreshScenesDialog();
+    this.activePane().controller.frame({
+      announce: false, useSelection: false,
+    });
+    if (repairSummary) {
+      this.autosaver.schedule();
+      this.autosaver.flush();
+    }
+    return record;
+  }
+
+  async switchToScene(id) {
+    if (id === this.sceneLibrary.currentId) return;
+    if (!await this.saveCurrentScene()) return;
+    try {
+      const record = this.sceneLibrary.records
+        .find((r) => r.id === id);
+      await this.loadLibraryScene(
+        id, `Scene “${record?.name ?? ''}”`,
+      );
+    } catch (error) {
+      this.store.setStatus(`Could not open scene: ${error.message}`);
+      this.store.recordDiagnostic('Open scene', 'failed', error.message);
+    }
+  }
+
+  async newSceneInLibrary() {
+    if (!await this.saveCurrentScene()) return;
+    try {
+      const record = await this.sceneLibrary.create(
+        'Untitled scene', serializeScene(createStarterScene()),
+      );
+      await this.loadLibraryScene(
+        record.id, `New scene “${record.name}”`,
+      );
+    } catch (error) {
+      this.store.setStatus(`Could not create scene: ${error.message}`);
+    }
+  }
+
+  async duplicateScene(id) {
+    if (id === this.sceneLibrary.currentId
+      && !await this.saveCurrentScene()) return;
+    try {
+      const record = await this.sceneLibrary.duplicate(id);
+      this.store.setStatus(`Duplicated as “${record.name}”`);
+      this.refreshScenesDialog();
+    } catch (error) {
+      this.store.setStatus(`Duplicate failed: ${error.message}`);
+    }
+  }
+
+  async renameScene(id, name) {
+    try {
+      const record = await this.sceneLibrary.rename(id, name);
+      this.store.setStatus(`Scene renamed to “${record.name}”`);
+      this.updateCurrentSceneLabel();
+      this.refreshScenesDialog();
+    } catch (error) {
+      this.store.setStatus(`Rename failed: ${error.message}`);
+      this.refreshScenesDialog();
+    }
+  }
+
+  async deleteScene(id) {
+    const record = this.sceneLibrary.records.find((r) => r.id === id);
+    const wasCurrent = id === this.sceneLibrary.currentId;
+    try {
+      await this.sceneLibrary.remove(id);
+      this.store.recordDiagnostic('Delete scene', 'success',
+        record?.name ?? id);
+      if (wasCurrent) {
+        const next = this.sceneLibrary.records[0];
+        if (next) {
+          await this.loadLibraryScene(
+            next.id, `Deleted “${record.name}” — scene “${next.name}”`,
+          );
+        } else {
+          const fresh = await this.sceneLibrary.create(
+            'Untitled scene', serializeScene(createStarterScene()),
+          );
+          await this.loadLibraryScene(
+            fresh.id, `Deleted “${record.name}” — new scene`,
+          );
+        }
+      } else {
+        this.store.setStatus(`Deleted “${record?.name ?? 'scene'}”`);
+        this.refreshScenesDialog();
+      }
+    } catch (error) {
+      this.store.setStatus(`Delete failed: ${error.message}`);
+    }
+  }
+
+  async exportLibraryScene(id) {
+    try {
+      if (id === this.sceneLibrary.currentId) {
+        if (!await this.saveCurrentScene()) return;
+      }
+      const record = id === this.sceneLibrary.currentId
+        ? this.sceneLibrary.current
+        : await this.sceneLibrary.adapter.get(id);
+      if (!record) throw new Error('Scene not found');
+      const filename = `${slugifyLibraryId(record.name) || 'sed-scene'}.json`;
+      this.downloadJson(
+        filename,
+        JSON.stringify(JSON.parse(record.sceneJson), null, 2),
+      );
+      this.store.setStatus(`Exported “${record.name}” as ${filename}`);
+      this.store.recordDiagnostic('Export scene', 'success',
+        `${record.name} exported as ${filename}`);
+    } catch (error) {
+      this.store.setStatus(`Export failed: ${error.message}`);
+    }
+  }
+
+  // File > Import…: the imported file becomes a NEW named scene
+  // in the library (previous scene saved first and kept), so
+  // editing an object file never overwrites the main scene.
+  async importSceneAsNew({ text, name }) {
+    if (!await this.saveCurrentScene()) return;
+    try {
+      this.store.setStatus(`Import scene: parsing ${name ?? 'file'}…`);
+      this.suppressAutosave = true;
+      try {
+        this.store.importScene(text);
+      } finally {
+        this.suppressAutosave = false;
+      }
+      const baseName = (name ?? 'Imported scene')
+        .replace(/\.json$/i, '').trim() || 'Imported scene';
+      const record = await this.sceneLibrary.create(
+        baseName, this.store.exportScene(),
+      );
+      await this.loadLibraryScene(
+        record.id, `Imported as scene “${record.name}”`,
+      );
+      this.store.recordDiagnostic('Import scene', 'success',
+        `parsed and loaded ${name ?? 'file'} as “${record.name}”`);
+    } catch (error) {
+      this.store.setStatus(`Import failed: ${error.message}`);
+      this.store.recordDiagnostic('Import scene', 'failed', error.message);
+    }
+  }
+
   downloadJson(filename, text) {
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1615,7 +1887,7 @@ export class ModelerApp extends HTMLElement {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'sed-scene.json';
+    link.download = `${slugifyLibraryId(this.sceneLibrary?.current?.name ?? '') || 'sed-scene'}.json`;
     link.click();
     URL.revokeObjectURL(url);
     this.store.setStatus('Scene exported as JSON');

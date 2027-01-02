@@ -366,7 +366,7 @@ test('File menu offers Export GLB; app downloads sed-scene.glb', () => {
   const file = menus.find((menu) => menu.id === 'file');
   assert.deepEqual(
     file.items.filter((item) => item.id).map((item) => item.id),
-    ['new-scene', 'import-scene', 'export-scene', 'export-glb',
+    ['scenes', 'new-scene', 'import-scene', 'export-scene', 'export-glb',
       'export-library-item', 'add-library-variant',
       'import-library-items', 'insert-from-library'],
   );
