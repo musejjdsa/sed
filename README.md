@@ -63,6 +63,7 @@ src/model/                  pure logic — no DOM, no Three.js, unit-tested
   visibility.js             tri-state On/Ghost/Off visibility (tested)
   locking.js                selection locks, group-effective (tested)
   duplicate-placement.js    duplicate lands in current view (tested)
+  add-placement.js          Add primitives land in current view (tested)
   figure.js                 human scale figure sprites (tested)
   selection-area.js         selection coverage/surface area (tested)
   library-item.js           library item schema/variants (tested)
@@ -798,7 +799,16 @@ Z blue.
 
 Objects: Add Box (`B`), Sphere (`P`), Cylinder (`Y`), Plane (`L`),
 Circle (`K`) — all editable shared-vertex meshes — Duplicate
-(`Ctrl+D`), Duplicate Linked (`Alt+D`), Delete (`Del`). Duplicates
+(`Ctrl+D`), Duplicate Linked (`Alt+D`), Delete (`Del`). A new
+primitive lands within the active pane's current view: centred
+first, successive adds stepping sideways along the view's right
+(step shrunk to keep the whole primitive in frame in a narrow
+view) so they don't stack. Solids rest on y = 0 and Plane/Circle
+lie on y = 0 when the ground is in frame; a view moved away from
+the ground centres the primitive on the view instead. Ortho depth
+(the facing-axis coordinate) comes from the view centre, Top view
+grounds at its centre x/z, and Perspective places at the orbit
+target's x/z. Pure model in add-placement.js. Duplicates
 take the first free numbered suffix (`Box (1)`, `Box (2)`, …),
 including group descendants and materials; duplicating `Box (1)`
 continues the series rather than appending another suffix.
